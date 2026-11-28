@@ -3,11 +3,97 @@ from types import SimpleNamespace
 
 import libcst as cst
 import pandas as pd
+import pytest
 
-from modelx_cython import read_notes
+from modelx_cython import helpers, read_notes
 from modelx_cython.frame_reads import PROVIDER, FrameReads, audit_subtables, without_fallbacks
-from modelx_cython.helpers import module_name
+from modelx_cython.helpers import module_name, omit_unused_prepared_tables
 from modelx_cython.usage import CellsResolver
+from modelx_cython.vectors import PROVIDER as VECTOR_PROVIDER
+
+
+def test_unused_table_provider_preserves_other_imports_and_declarations(tmp_path):
+    table, vector = map(module_name, (PROVIDER, VECTOR_PROVIDER))
+    module = tmp_path / '_mx_classes.py'
+    declaration = tmp_path / '_mx_classes.pxd'
+    vector_import = f'from cython.cimports.{tmp_path.name} import {vector}\n'
+    declarations = f'from {tmp_path.name} cimport {vector}\ncdef {vector}.F64Vec result\n'
+    module.write_bytes((f'from cython.cimports.{tmp_path.name} import {table}\n' + vector_import).encode())
+    declaration.write_bytes(declarations.encode())
+    providers = {PROVIDER, VECTOR_PROVIDER}
+
+    omit_unused_prepared_tables(providers, tmp_path, {module})
+
+    assert providers == {VECTOR_PROVIDER}
+    assert module.read_bytes() == ('\n' + vector_import).encode()
+    assert declaration.read_bytes() == declarations.encode()
+
+
+def test_table_declaration_dependency_retains_earlier_package_cimport(tmp_path):
+    table = module_name(PROVIDER)
+    producer = tmp_path / '_mx_classes.py'
+    nested = tmp_path / '_m_Projection'
+    nested.mkdir()
+    declaration = nested / '_mx_classes.pxd'
+    import_source = f'from cython.cimports.{tmp_path.name} import {table}\n'
+    producer.write_bytes(import_source.encode())
+    declaration.write_bytes(f'from {tmp_path.name} cimport {table}\ncdef {table}.PreparedRef hold\n'.encode())
+    providers = {PROVIDER}
+
+    omit_unused_prepared_tables(providers, tmp_path, {producer})
+
+    assert providers == {PROVIDER}
+    assert producer.read_bytes() == import_source.encode()
+
+
+@pytest.mark.parametrize('edge', [b'from foreign cimport use_table\n', b'include "foreign.pxi"\n', None])
+def test_table_provider_survives_unresolved_edge_in_a_shipped_provider_header(tmp_path, monkeypatch, edge):
+    table = module_name(PROVIDER)
+    producer = tmp_path / '_mx_classes.py'
+    import_source = f'from cython.cimports.{tmp_path.name} import {table}\n'.encode()
+    producer.write_bytes(import_source)
+    providers = {PROVIDER, VECTOR_PROVIDER}
+    read_resource = helpers.read_resource
+
+    def transitive_header(package, name):
+        if (package, name) == ('modelx_cython', '_float_sum_state.pxd'):
+            if edge is None:
+                raise FileNotFoundError(name)
+            return read_resource(package, name) + b'\n' + edge
+        return read_resource(package, name)
+
+    monkeypatch.setattr(helpers, 'read_resource', transitive_header)
+    omit_unused_prepared_tables(providers, tmp_path, {producer})
+
+    assert providers == {PROVIDER, VECTOR_PROVIDER}
+    assert producer.read_bytes() == import_source
+
+
+def test_table_provider_survives_an_external_model_cimport(tmp_path):
+    table = module_name(PROVIDER)
+    producer = tmp_path / '_mx_classes.py'
+    import_source = f'from cython.cimports.{tmp_path.name} import {table}\n'.encode()
+    producer.write_bytes(import_source)
+    (tmp_path / '_mx_classes.pxd').write_bytes(b'from foreign cimport use_table\n')
+    providers = {PROVIDER}
+
+    omit_unused_prepared_tables(providers, tmp_path, {producer})
+
+    assert providers == {PROVIDER}
+    assert producer.read_bytes() == import_source
+
+
+def test_table_provider_is_not_omitted_with_an_unproven_custom_provider(tmp_path):
+    table = module_name(PROVIDER)
+    producer = tmp_path / '_mx_classes.py'
+    import_source = f'from cython.cimports.{tmp_path.name} import {table}\n'.encode()
+    producer.write_bytes(import_source)
+    providers = {PROVIDER, 'third_party.native_helper'}
+
+    omit_unused_prepared_tables(providers, tmp_path, {producer})
+
+    assert providers == {PROVIDER, 'third_party.native_helper'}
+    assert producer.read_bytes() == import_source
 
 
 def _table_note(op, observation, count):

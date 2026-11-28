@@ -57,6 +57,7 @@ from modelx_cython.entry_pipeline import lower_entries
 from modelx_cython.scopes import shared_facts
 from modelx_cython.formula_passes import lower_formula_semantics
 from modelx_cython.helpers import install as install_helpers
+from modelx_cython.helpers import omit_unused_prepared_tables
 from modelx_cython.build import cell_functions, create_setup
 from modelx_cython.syntax import read_literal
 
@@ -379,10 +380,12 @@ def main_handler(args: argparse.Namespace, stdout: IO[str], stderr: IO[str]) -> 
         policy = spec.policy
 
         # Phase 3: transform and write out
+        from modelx_cython.frame_reads import PROVIDER as table_provider
         runtime_path = model_path / (MX_SYS_MOD + '.py')
         runtime_syntax = cst.parse_module(runtime_path.read_text(encoding='utf-8'))
 
         helper_providers = set()
+        table_cimports = set()
         dense_entries = {}
         formula_entries = {}
         translated_modules = {}
@@ -399,6 +402,8 @@ def main_handler(args: argparse.Namespace, stdout: IO[str], stderr: IO[str]) -> 
             translated_modules[u.fqname] = EntryModule(trans.transformed, function_origins=trans.function_origins,
                                                      entry_domains=trans.entry_domains)
             helper_providers.update(trans.helper_providers)
+            if table_provider in trans.helper_providers:
+                table_cimports.add(u.abs_src_path)
             if trans.dense_entries:
                 dense_entries[u.module_info.fqname] = trans.dense_entries
             if trans.formula_entries:
@@ -411,8 +416,6 @@ def main_handler(args: argparse.Namespace, stdout: IO[str], stderr: IO[str]) -> 
             from modelx_cython.frame_reads import audit_subtables
             audit_subtables(module_infos, translated_modules, resolver)
 
-        provider_sources = install_helpers(helper_providers, model_path)
-        modules.extend(provider_sources)
         with shared_facts():    # passes read the facts of formulas they leave unchanged again
             translated_modules = lower_entries(translated_modules, dense_entries, formula_entries, policy)
         cell_sources = {}
@@ -431,6 +434,11 @@ def main_handler(args: argparse.Namespace, stdout: IO[str], stderr: IO[str]) -> 
             u.abs_src_path.write_text(reparse_check.check(state.syntax, name=u.rel_src_path.as_posix()),
                                       encoding='utf-8')
             cell_sources[u.rel_src_path.as_posix()] = cell_functions(state, u.module_info)
+        # The provider registers the frame binder for the entire package. A real reader
+        # in any module requires the original cimports and their registration order.
+        omit_unused_prepared_tables(helper_providers, model_path, table_cimports)
+        provider_sources = install_helpers(helper_providers, model_path)
+        modules.extend(provider_sources)
         create_setup(model_name, modules=modules, setup_file=setup_file, source_root=work_dir,
                      source_modules=(runtime_syntax, *(state.syntax for state in translated_modules.values())),
                      cell_sources=cell_sources, providers=provider_sources)
