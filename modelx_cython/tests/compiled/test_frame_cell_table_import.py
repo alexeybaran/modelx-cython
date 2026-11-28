@@ -13,7 +13,7 @@ import modelx as mx
 import pandas as pd
 import pytest
 
-from modelx_cython.frame_reads import PROVIDER
+from modelx_cython.frame_reads import PREPARE_MIN_EVALUATIONS, PROVIDER
 from modelx_cython.helpers import module_name
 
 PROBE = textwrap.dedent('''\
@@ -135,7 +135,7 @@ def test_prepared_provider_requires_a_reader_in_the_package(tmp_path, keyed_read
         'm.Data.points()\n'
         'm.Data.scalar()\n'
         'for i in (1, 2):\n'
-        '    for t in (0, 1):\n'
+        f'    for t in range({PREPARE_MIN_EVALUATIONS}):\n'
         '        m.Policies.Projection[i].rate(t)\n', encoding='utf-8')
     command = [sys.executable, '-m', 'modelx_cython', 'exported', '--sample', 'sample.py', '--no-spec']
     subprocess.run(command, cwd=tmp_path, check=True, capture_output=True)
