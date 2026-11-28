@@ -59,6 +59,7 @@ classifiers=[
 
 
 [project.optional-dependencies]
+free-threaded = ["Cython>=3.3.2"]
 tables = ["pandas>=2.2.2"]
 
 
@@ -66,9 +67,6 @@ tables = ["pandas>=2.2.2"]
 Homepage = "https://modelx.io"
 Documentation = "https://docs.modelx.io"
 Repository = "https://github.com/fumitoh/modelx-cython.git"
-
-[project.optional-dependencies]
-free-threaded = ["Cython>=3.3.2"]
 
 [project.scripts]
 mx2cy = "modelx_cython.cli:entry_point_main"
