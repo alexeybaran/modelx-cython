@@ -146,6 +146,10 @@ def test_prepared_provider_requires_a_reader_in_the_package(tmp_path, keyed_read
     producer = (package / '_mx_classes.py').read_text(encoding='utf-8')
     reader = (package / '_m_Policies' / '_mx_classes.py').read_text(encoding='utf-8')
     assert '_mx_table_cells.bind_frame(' in producer
+    report = json.loads((package / '_mx_table_reads.json').read_text(encoding='utf-8'))
+    assert ('Data.points' in report['_prepared_at_bind']) is keyed_read
+    if not keyed_read:
+        assert not report['_prepared_at_bind']
     assert (f'{alias}.pyx' in setup) is keyed_read
     for suffix in ('.pyx', '.pxd'):
         assert (package / (alias + suffix)).is_file() is keyed_read

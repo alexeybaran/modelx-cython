@@ -463,7 +463,7 @@ def main_handler(args: argparse.Namespace, stdout: IO[str], stderr: IO[str]) -> 
                 path_of(cls, cell.name) for info in module_infos.values() for cls in info.classes.values()
                 if cls.name not in cls.visitor.itemspace_classes
                 for cell in cls.cells.values() if not cell.has_args() and cell.has_formula_def
-                and frame_cell(cls, cell))
+                and frame_cell(cls, cell)) if table_provider in helper_providers else []
             (model_path / '_mx_table_reads.json').write_text(json.dumps(reads, indent=1, sort_keys=True),
                                                              encoding='utf-8')
         if getattr(logger, 'read_notes_by_text', None) is not None:
