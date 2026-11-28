@@ -1,4 +1,4 @@
-name: Regional compiler qualification - Windows compiled suite retry
+name: Regional compiler qualification - macOS compiled check
 
 on:
   push:
@@ -11,25 +11,20 @@ permissions:
 env:
   COMPILER_SHA: 59e8036531bc870cb4cc61c45a66ac11df06ccd8
   MODELX_SHA: f83a55a0ca3b7f15896184234f2b8fd06a1da215
-  SEC_LIFELIB_SHA: 20d4daef3281d538b3fbda6d0fb951fcceb3a6f4
+  LIFELIB_SHA: 20d4daef3281d538b3fbda6d0fb951fcceb3a6f4
   PYTHONIOENCODING: utf-8
+  PYTHONFAULTHANDLER: '1'
 
 jobs:
   qualify:
-    name: ${{ matrix.suite }} / ${{ matrix.os }} / ${{ matrix.python }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 150
+    name: macOS 3.11 / Cython ${{ matrix.cython }}
+    runs-on: macos-26
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest]
-        python: ['3.10', '3.11', '3.12', '3.13', '3.14', '3.13t', '3.14t']
-        suite: [runtime]
+        cython: ['3.2.4', '3.3.2']
     steps:
-      - name: Select the lifelib pin
-        id: model
-        shell: bash
-        run: echo "lifelib=$SEC_LIFELIB_SHA" >> "$GITHUB_OUTPUT"
       - name: Check out compiler
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -48,116 +43,51 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: alexeybaran/lifelib
-          ref: ${{ steps.model.outputs.lifelib }}
+          ref: ${{ env.LIFELIB_SHA }}
           path: lifelib
           persist-credentials: false
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
-          python-version: ${{ matrix.python }}
-      - name: Verify exact clean source checkouts
+          python-version: '3.11.9'
+          architecture: arm64
+      - name: Verify and install exact revisions
         shell: bash
         env:
-          LIFELIB_SHA: ${{ steps.model.outputs.lifelib }}
+          CYTHON_VERSION: ${{ matrix.cython }}
         run: |
           for entry in "compiler $COMPILER_SHA" "modelx $MODELX_SHA" "lifelib $LIFELIB_SHA"; do
             read -r project expected <<< "$entry"
-            actual=$(git -C "$project" rev-parse HEAD)
-            test "$actual" = "$expected"
+            test "$(git -C "$project" rev-parse HEAD)" = "$expected"
             test -z "$(git -C "$project" status --porcelain)"
-            echo "$project $actual" >> "$GITHUB_STEP_SUMMARY"
+            echo "$project $expected" >> "$GITHUB_STEP_SUMMARY"
           done
-      - name: Install exact packages with normal dependency resolution
-        id: install
-        shell: bash
-        env:
-          FREE_THREADED: ${{ endsWith(matrix.python, 't') }}
-        run: |
-          compiler='./compiler[tables]'
-          cython=3.2.4
-          if [[ "$FREE_THREADED" == true ]]; then
-            compiler='./compiler[tables,free-threaded]'
-            cython=3.3.2
-            export PYTHON_GIL=0
-            echo 'PYTHON_GIL=0' >> "$GITHUB_ENV"
-          fi
-          echo "CYTHON_VERSION=$cython" >> "$GITHUB_ENV"
-          mkdir -p receipts
-          python -m pip install --only-binary scipy,libcst,numpy,pandas --report receipts/install.json \
-            ./modelx "$compiler" ./lifelib "Cython==$cython" 'pytest==8.4.2' pytest-xdist openpyxl psutil
+          python -m pip install --only-binary scipy,libcst,numpy,pandas \
+            ./modelx "./compiler[tables]" ./lifelib "Cython==$CYTHON_VERSION" \
+            'numpy==2.4.6' 'pandas==3.1.1' 'libcst==1.9.0' 'pytest==8.4.2' pytest-xdist openpyxl psutil
           python -m pip check
-      - name: Check installed revisions, runtime and package resources
-        id: installed
-        working-directory: ${{ runner.temp }}
+          python -c 'import Cython, platform, sys; print(sys.version, platform.machine(), Cython.__version__); assert platform.machine() == "arm64"'
+      - name: Run existing compiled vector-key check
         shell: bash
-        env:
-          FREE_THREADED: ${{ endsWith(matrix.python, 't') }}
+        working-directory: ${{ runner.temp }}
         run: |
-          python - <<'PY'
-          import importlib
-          import json
-          import os
+          compiler="$GITHUB_WORKSPACE/compiler"
+          compiled="$compiler/modelx_cython/tests/compiled"
+          integration="$compiler/integration_tests"
+          python - "$compiler" "$compiled" "$integration" <<'PY'
+          import subprocess
           import sys
-          import sysconfig
-          from importlib import metadata
-          from pathlib import Path
+          import pytest
 
-          work = Path(os.environ['GITHUB_WORKSPACE']).resolve()
-          for package, checkout in [('modelx_cython', 'compiler'), ('modelx', 'modelx'), ('lifelib', 'lifelib')]:
-              module = importlib.import_module(package)
-              dist = metadata.distribution(package)
-              imported = Path(module.__file__).resolve()
-              assert imported.is_relative_to(Path(dist.locate_file('')).resolve())
-              assert not imported.is_relative_to(work)
-              direct_url = json.loads(dist.read_text('direct_url.json'))['url']
-              assert direct_url.casefold() == (work / checkout).as_uri().casefold(), direct_url
-              print(package, dist.version, direct_url)
-          assert metadata.version('modelx') == '0.33.1.dev0'
-          assert metadata.version('Cython') == os.environ['CYTHON_VERSION']
-          free_threaded = bool(sysconfig.get_config_var('Py_GIL_DISABLED'))
-          assert free_threaded == (os.environ['FREE_THREADED'] == 'true')
-          if free_threaded:
-              assert not sys._is_gil_enabled()
-          print(sys.version, 'free-threaded:', free_threaded)
+          class ChildOutput:
+              def pytest_exception_interact(self, node, call, report):
+                  error = call.excinfo.value
+                  if isinstance(error, subprocess.CalledProcessError) and error.stderr:
+                      report.sections.append(("Captured child stderr", error.stderr[-5000:]))
 
-          resources = (
-              '_float_sum_state.pxd', '_mx_native_collect.pxd', '_mx_native_collect.pyx',
-              'runtime/_native_streams.pxd',
-              'runtime/_native_vectors.pxd', 'runtime/_native_vectors.pyx', 'runtime/_tables.pxd',
-              'runtime/_tables.pyx', 'runtime/LICENSE.lifelib.txt',
-          )
-          compiler = metadata.distribution('modelx-cython')
-          wheel_files = {str(file) for file in compiler.files}
-          for resource in resources:
-              path = f'modelx_cython/{resource}'
-              assert path in wheel_files and compiler.locate_file(path).is_file(), resource
-          with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as env:
-              for name, folder in [('COMPILER', 'compiler'), ('MODELX', 'modelx'), ('LIFELIB', 'lifelib'), ('RECEIPTS', 'receipts')]:
-                  print(f'{name}_PATH={(work / folder).as_posix()}', file=env)
+          compiler, compiled, integration = sys.argv[1:]
+          raise SystemExit(pytest.main([
+              '--import-mode=importlib', '--rootdir', compiler, '-p', 'no:cacheprovider',
+              '-o', f"pythonpath='{compiled}' '{integration}' '{integration}/table_matrix'",
+              '-q', '-rfEs', integration + '/test_table_fuzz.py::test_fuzz_vector_keys_compiled_equals_live',
+          ], plugins=[ChildOutput()]))
           PY
-      - name: Compiled and integration suites
-        id: compiled
-        if: ${{ !cancelled() && steps.installed.outcome == 'success' && matrix.suite == 'runtime' }}
-        working-directory: ${{ runner.temp }}
-        shell: bash
-        env:
-          PYTEST_ADDOPTS: ${{ matrix.os == 'windows-latest' && '--basetemp=C:/t' || '' }}
-        run: |
-          compiled="$COMPILER_PATH/modelx_cython/tests/compiled"
-          integration="$COMPILER_PATH/integration_tests"
-          python -m pytest --import-mode=importlib --rootdir "$COMPILER_PATH" -p no:cacheprovider \
-            -o "pythonpath='$compiled' '$integration' '$integration/table_matrix'" -n 2 --dist loadfile \
-            -q -rfEs --ignore="$compiled/test_value_storage.py" "$compiled" "$integration" \
-            --junitxml="$RECEIPTS_PATH/compiled.xml"
-      - name: Upload receipts
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: ${{ matrix.suite }}-${{ matrix.os }}-${{ matrix.python }}
-          path: |
-            receipts/*.xml
-            receipts/install.json
-      - name: Report individual stage outcomes
-        if: always()
-        shell: bash
-        run: |
-          echo 'Install ${{ steps.install.outcome }}, installed sources ${{ steps.installed.outcome }}, compiled and integration ${{ steps.compiled.outcome }}' >> "$GITHUB_STEP_SUMMARY"
