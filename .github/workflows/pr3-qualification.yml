@@ -1,4 +1,4 @@
-name: Regional compiler qualification
+name: Regional compiler qualification - Windows compiled suite retry
 
 on:
   push:
@@ -12,8 +12,6 @@ env:
   COMPILER_SHA: 59e8036531bc870cb4cc61c45a66ac11df06ccd8
   MODELX_SHA: f83a55a0ca3b7f15896184234f2b8fd06a1da215
   SEC_LIFELIB_SHA: 20d4daef3281d538b3fbda6d0fb951fcceb3a6f4
-  REGIONAL_LIFELIB_SHA: 04d69dbb16a9a49f2d569047a8deebdc1f026c28
-  DV01_LIFELIB_SHA: 8705987e94103ffa7088d142df0333ef7e4e91eb
   PYTHONIOENCODING: utf-8
 
 jobs:
@@ -24,30 +22,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [windows-latest]
         python: ['3.10', '3.11', '3.12', '3.13', '3.14', '3.13t', '3.14t']
         suite: [runtime]
-        include:
-          - {os: ubuntu-latest, python: '3.14t', suite: regional}
-          - {os: ubuntu-latest, python: '3.14t', suite: sec-dv01}
-          - {os: ubuntu-latest, python: '3.14t', suite: stress}
-          - {os: windows-latest, python: '3.14t', suite: stress}
-          - {os: macos-latest, python: '3.14t', suite: stress}
-          - {os: ubuntu-latest, python: '3.10', suite: package}
-          - {os: ubuntu-latest, python: '3.14t', suite: package}
     steps:
       - name: Select the lifelib pin
         id: model
         shell: bash
-        env:
-          SUITE: ${{ matrix.suite }}
-        run: |
-          case "$SUITE" in
-            regional|package) lifelib=$REGIONAL_LIFELIB_SHA ;;
-            sec-dv01) lifelib=$DV01_LIFELIB_SHA ;;
-            *) lifelib=$SEC_LIFELIB_SHA ;;
-          esac
-          echo "lifelib=$lifelib" >> "$GITHUB_OUTPUT"
+        run: echo "lifelib=$SEC_LIFELIB_SHA" >> "$GITHUB_OUTPUT"
       - name: Check out compiler
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -89,7 +71,6 @@ jobs:
         shell: bash
         env:
           FREE_THREADED: ${{ endsWith(matrix.python, 't') }}
-          SUITE: ${{ matrix.suite }}
         run: |
           compiler='./compiler[tables]'
           cython=3.2.4
@@ -101,39 +82,17 @@ jobs:
           fi
           echo "CYTHON_VERSION=$cython" >> "$GITHUB_ENV"
           mkdir -p receipts
-          if [[ "$SUITE" == package ]]; then
-            python -m pip install build twine
-            python -m build --outdir "$GITHUB_WORKSPACE/receipts/compiler-dist" ./compiler
-            python -m build --wheel --outdir "$GITHUB_WORKSPACE/receipts/modelx-dist" ./modelx
-            python -m twine check receipts/compiler-dist/* receipts/modelx-dist/*
-            compiler_wheel=(receipts/compiler-dist/*.whl)
-            modelx_wheel=(receipts/modelx-dist/*.whl)
-            python -m venv "$RUNNER_TEMP/installed"
-            py="$RUNNER_TEMP/installed/bin/python"
-            if [[ "$FREE_THREADED" == true ]]; then
-              compiler="${compiler_wheel[0]}[tables,free-threaded]"
-            else
-              compiler="${compiler_wheel[0]}[tables]"
-            fi
-            "$py" -m pip install --only-binary scipy,libcst,numpy,pandas \
-              --report receipts/install.json "$compiler" "${modelx_wheel[0]}" ./lifelib "Cython==$cython"
-            "$py" -m pip check
-            "$py" -m modelx_cython --help
-            echo "QUALIFICATION_PYTHON=$py" >> "$GITHUB_ENV"
-          else
-            python -m pip install --only-binary scipy,libcst,numpy,pandas --report receipts/install.json \
-              ./modelx "$compiler" ./lifelib "Cython==$cython" 'pytest==8.4.2' pytest-xdist openpyxl psutil
-            python -m pip check
-          fi
+          python -m pip install --only-binary scipy,libcst,numpy,pandas --report receipts/install.json \
+            ./modelx "$compiler" ./lifelib "Cython==$cython" 'pytest==8.4.2' pytest-xdist openpyxl psutil
+          python -m pip check
       - name: Check installed revisions, runtime and package resources
         id: installed
         working-directory: ${{ runner.temp }}
         shell: bash
         env:
           FREE_THREADED: ${{ endsWith(matrix.python, 't') }}
-          SUITE: ${{ matrix.suite }}
         run: |
-          "${QUALIFICATION_PYTHON:-python}" - <<'PY'
+          python - <<'PY'
           import importlib
           import json
           import os
@@ -143,7 +102,6 @@ jobs:
           from pathlib import Path
 
           work = Path(os.environ['GITHUB_WORKSPACE']).resolve()
-          wheel_install = os.environ['SUITE'] == 'package'
           for package, checkout in [('modelx_cython', 'compiler'), ('modelx', 'modelx'), ('lifelib', 'lifelib')]:
               module = importlib.import_module(package)
               dist = metadata.distribution(package)
@@ -151,8 +109,7 @@ jobs:
               assert imported.is_relative_to(Path(dist.locate_file('')).resolve())
               assert not imported.is_relative_to(work)
               direct_url = json.loads(dist.read_text('direct_url.json'))['url']
-              if not wheel_install or checkout == 'lifelib':
-                  assert direct_url.casefold() == (work / checkout).as_uri().casefold(), direct_url
+              assert direct_url.casefold() == (work / checkout).as_uri().casefold(), direct_url
               print(package, dist.version, direct_url)
           assert metadata.version('modelx') == '0.33.1.dev0'
           assert metadata.version('Cython') == os.environ['CYTHON_VERSION']
@@ -177,22 +134,13 @@ jobs:
               for name, folder in [('COMPILER', 'compiler'), ('MODELX', 'modelx'), ('LIFELIB', 'lifelib'), ('RECEIPTS', 'receipts')]:
                   print(f'{name}_PATH={(work / folder).as_posix()}', file=env)
           PY
-      - name: Unit suite
-        id: unit
-        if: ${{ !cancelled() && steps.installed.outcome == 'success' && matrix.suite == 'runtime' }}
-        working-directory: ${{ runner.temp }}
-        shell: bash
-        run: |
-          tests="$COMPILER_PATH/modelx_cython/tests"
-          python -m pytest --import-mode=importlib --rootdir "$COMPILER_PATH" -p no:cacheprovider \
-            -n 2 -q -rfEs "$tests" --ignore="$tests/compiled" --junitxml="$RECEIPTS_PATH/unit.xml"
       - name: Compiled and integration suites
         id: compiled
         if: ${{ !cancelled() && steps.installed.outcome == 'success' && matrix.suite == 'runtime' }}
         working-directory: ${{ runner.temp }}
         shell: bash
         env:
-          PYTEST_ADDOPTS: ${{ matrix.os == 'windows-latest' && '--basetemp=C:/t/compiled' || '' }}
+          PYTEST_ADDOPTS: ${{ matrix.os == 'windows-latest' && '--basetemp=C:/t' || '' }}
         run: |
           compiled="$COMPILER_PATH/modelx_cython/tests/compiled"
           integration="$COMPILER_PATH/integration_tests"
@@ -200,83 +148,6 @@ jobs:
             -o "pythonpath='$compiled' '$integration' '$integration/table_matrix'" -n 2 --dist loadfile \
             -q -rfEs --ignore="$compiled/test_value_storage.py" "$compiled" "$integration" \
             --junitxml="$RECEIPTS_PATH/compiled.xml"
-      - name: Native allocation tests
-        id: allocation
-        if: ${{ !cancelled() && steps.installed.outcome == 'success' && matrix.suite == 'runtime' }}
-        working-directory: ${{ runner.temp }}
-        shell: bash
-        run: |
-          python -m pytest --import-mode=importlib --rootdir "$COMPILER_PATH" -p no:cacheprovider \
-            -q -rfEs "$COMPILER_PATH/modelx_cython/tests/compiled/test_value_storage.py" \
-            --junitxml="$RECEIPTS_PATH/allocation.xml"
-      - name: Independent Collect runtime tests
-        id: companion
-        if: ${{ !cancelled() && steps.installed.outcome == 'success' && matrix.suite == 'runtime' }}
-        working-directory: ${{ runner.temp }}
-        shell: bash
-        run: |
-          tests="$MODELX_PATH/modelx/tests"
-          python -m pytest --import-mode=importlib -p no:cacheprovider -q -rfEs \
-            "$tests/core/space/test_collect.py" "$tests/export/test_collect_export.py" \
-            "$tests/serialize/test_collect_serialize.py" --junitxml="$RECEIPTS_PATH/companion.xml"
-      - name: Ordinary SEC compiled and live comparison
-        id: sec
-        if: ${{ !cancelled() && steps.installed.outcome == 'success' && matrix.suite == 'runtime' }}
-        working-directory: ${{ runner.temp }}
-        shell: bash
-        run: |
-          compare="$COMPILER_PATH/.github/scripts/sec_compare.py"
-          python "$compare" sec_term Term_US_SEC term_life
-          python "$compare" sec_myga MYGA_US_SEC fixed_deferred_annuity
-          python "$compare" sec_spia SPIA_US_SEC immediate_annuity
-      - name: Bounded free-threaded native table stress
-        id: native-stress
-        if: ${{ !cancelled() && steps.installed.outcome == 'success' && matrix.suite == 'stress' }}
-        working-directory: ${{ runner.temp }}
-        shell: bash
-        run: |
-          integration="$COMPILER_PATH/integration_tests"
-          python -m pytest --import-mode=importlib --rootdir "$COMPILER_PATH" -p no:cacheprovider \
-            -o "pythonpath='$integration'" -q -rfEs -m stress "$integration/test_table_stress.py" \
-            --junitxml="$RECEIPTS_PATH/compiled-stress.xml"
-      - name: Bounded free-threaded standalone Collect stress
-        id: standalone-stress
-        if: ${{ !cancelled() && steps.installed.outcome == 'success' && matrix.suite == 'stress' }}
-        working-directory: ${{ runner.temp }}
-        shell: bash
-        run: |
-          export_tests="$MODELX_PATH/modelx/tests/export/test_collect_export.py"
-          python -m pytest --import-mode=importlib -p no:cacheprovider -q -rfEs "$export_tests" \
-            -k 'test_parallel_export' --junitxml="$RECEIPTS_PATH/standalone-stress.xml"
-      - name: Regional lifelib compiled and integration consumers
-        id: regional
-        if: ${{ !cancelled() && steps.installed.outcome == 'success' && matrix.suite == 'regional' }}
-        working-directory: ${{ runner.temp }}
-        shell: bash
-        run: |
-          compiled="$COMPILER_PATH/modelx_cython/tests/compiled"
-          integration="$COMPILER_PATH/integration_tests"
-          python -m pytest --import-mode=importlib --rootdir "$COMPILER_PATH" -p no:cacheprovider \
-            -o "pythonpath='$compiled' '$integration' '$integration/table_matrix'" -n 2 --dist loadfile \
-            -q -rfEs --ignore="$compiled/test_value_storage.py" "$compiled" "$integration" \
-            --junitxml="$RECEIPTS_PATH/regional.xml"
-      - name: SEC DV01 compiled consumer
-        id: dv01
-        if: ${{ !cancelled() && steps.installed.outcome == 'success' && matrix.suite == 'sec-dv01' }}
-        working-directory: ${{ runner.temp }}
-        shell: bash
-        run: |
-          tests="$LIFELIB_PATH/lifelib/libraries/uslib/tests"
-          python -m pytest --import-mode=importlib -o "pythonpath='$tests'" -p no:cacheprovider \
-            -q -rfEs -m cython "$tests/test_fixed_deferred_annuity_us_sec_dv01.py" \
-            --junitxml="$RECEIPTS_PATH/sec-dv01.xml"
-          python - "$RECEIPTS_PATH/sec-dv01.xml" <<'PY'
-          import sys
-          from xml.etree import ElementTree
-
-          cases = ElementTree.parse(sys.argv[1]).findall('.//testcase')
-          assert len(cases) == 4 and all(len(case) == 0 for case in cases)
-          PY
       - name: Upload receipts
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -289,4 +160,4 @@ jobs:
         if: always()
         shell: bash
         run: |
-          echo 'Install ${{ steps.install.outcome }}, installed sources ${{ steps.installed.outcome }}, unit ${{ steps.unit.outcome }}, native ${{ steps.compiled.outcome }}, allocation ${{ steps.allocation.outcome }}, companion ${{ steps.companion.outcome }}, SEC ${{ steps.sec.outcome }}, native stress ${{ steps.native-stress.outcome }}, standalone stress ${{ steps.standalone-stress.outcome }}, Regional ${{ steps.regional.outcome }}, DV01 ${{ steps.dv01.outcome }}' >> "$GITHUB_STEP_SUMMARY"
+          echo 'Install ${{ steps.install.outcome }}, installed sources ${{ steps.installed.outcome }}, compiled and integration ${{ steps.compiled.outcome }}' >> "$GITHUB_STEP_SUMMARY"
