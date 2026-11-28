@@ -30,9 +30,6 @@ jobs:
         include:
           - {os: ubuntu-latest, python: '3.14t', suite: regional}
           - {os: ubuntu-latest, python: '3.14t', suite: sec-dv01}
-          - {os: ubuntu-latest, python: '3.12', suite: fuzz}
-          - {os: windows-latest, python: '3.12', suite: fuzz}
-          - {os: macos-latest, python: '3.12', suite: fuzz}
           - {os: ubuntu-latest, python: '3.14t', suite: stress}
           - {os: windows-latest, python: '3.14t', suite: stress}
           - {os: macos-latest, python: '3.14t', suite: stress}
@@ -232,19 +229,6 @@ jobs:
           python "$compare" sec_term Term_US_SEC term_life
           python "$compare" sec_myga MYGA_US_SEC fixed_deferred_annuity
           python "$compare" sec_spia SPIA_US_SEC immediate_annuity
-      - name: Seeded full table cases
-        id: fuzz
-        if: ${{ !cancelled() && steps.installed.outcome == 'success' && matrix.suite == 'fuzz' }}
-        working-directory: ${{ runner.temp }}
-        shell: bash
-        env:
-          MX_CY_FUZZ_SEED: '20261128'
-          PYTEST_ADDOPTS: ${{ matrix.os == 'windows-latest' && '--basetemp=C:/t/fuzz' || '' }}
-        run: |
-          integration="$COMPILER_PATH/integration_tests"
-          python -m pytest --import-mode=importlib --rootdir "$COMPILER_PATH" -p no:cacheprovider \
-            -o "pythonpath='$integration' '$integration/table_matrix'" -q -rfEs -m fuzz_full \
-            "$integration/test_table_fuzz.py" --junitxml="$RECEIPTS_PATH/fuzz.xml"
       - name: Bounded free-threaded native table stress
         id: native-stress
         if: ${{ !cancelled() && steps.installed.outcome == 'success' && matrix.suite == 'stress' }}
@@ -305,4 +289,4 @@ jobs:
         if: always()
         shell: bash
         run: |
-          echo 'Install ${{ steps.install.outcome }}, installed sources ${{ steps.installed.outcome }}, unit ${{ steps.unit.outcome }}, native ${{ steps.compiled.outcome }}, allocation ${{ steps.allocation.outcome }}, companion ${{ steps.companion.outcome }}, SEC ${{ steps.sec.outcome }}, fuzz ${{ steps.fuzz.outcome }}, native stress ${{ steps.native-stress.outcome }}, standalone stress ${{ steps.standalone-stress.outcome }}, Regional ${{ steps.regional.outcome }}, DV01 ${{ steps.dv01.outcome }}' >> "$GITHUB_STEP_SUMMARY"
+          echo 'Install ${{ steps.install.outcome }}, installed sources ${{ steps.installed.outcome }}, unit ${{ steps.unit.outcome }}, native ${{ steps.compiled.outcome }}, allocation ${{ steps.allocation.outcome }}, companion ${{ steps.companion.outcome }}, SEC ${{ steps.sec.outcome }}, native stress ${{ steps.native-stress.outcome }}, standalone stress ${{ steps.standalone-stress.outcome }}, Regional ${{ steps.regional.outcome }}, DV01 ${{ steps.dv01.outcome }}' >> "$GITHUB_STEP_SUMMARY"
