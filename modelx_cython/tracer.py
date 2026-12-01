@@ -491,7 +491,15 @@ class RuntimeRefInfo(RuntimeValueInfo):
 
 class RuntimeParamInfo(RuntimeValueInfo):
     """Runtime type information for an itemspace parameter value."""
-    pass
+
+    @classmethod
+    def unsampled(cls):
+        """A parameter the sample gave no value: its ``type_`` is ``None``, so it is declared ``object``."""
+        info = cls.__new__(cls)
+        info.type_ = None
+        info.mx_class = ''
+        info.is_math = False
+        return info
 
 
 
@@ -977,13 +985,15 @@ class MxCallTraceLogger(CallTraceLogger):
         self._traces.clear()
         self._kept.clear()
         self._cached.clear()
-        self._get_params()
+        model = self._get_params()
         # Collection receivers are absent from the retained ItemSpace tree.
         for cls, assigned in self._assigned_params.items():
             params = self.param_info.setdefault(cls, {})
             for name, info in assigned.items():
                 params.setdefault(name, info)
         self._assigned_params.clear()
+        if model is not None:
+            self._add_unsampled_params(model)
 
         if self.new_name:
             self._update_model_name()
@@ -1017,16 +1027,48 @@ class MxCallTraceLogger(CallTraceLogger):
                     v.mx_class = replace_first_name(v.mx_class, self.new_name)
             self.param_info[replace_first_name(key, self.new_name)] = params
 
-    def _get_params(self):
-        """Find the model instance in the ``_mx_model`` module and walk
-        each of its top-level spaces to collect itemspace parameters."""
+    def _get_model(self):
+        """The model instance in the ``_mx_model`` module."""
         module = sys.modules[self.module + "." + MX_MODEL_MOD]
         base_cls = getattr(sys.modules[self.module + "." + MX_SYS_MOD], BASE_MODEL)
         model_cls = next(v for v in module.__dict__.values() if isinstance(v, type) and issubclass(v, base_cls))
-        model = next(v for v in module.__dict__.values() if isinstance(v, model_cls))
+        return next(v for v in module.__dict__.values() if isinstance(v, model_cls))
 
+    def _get_params(self):
+        """Find the model instance in the ``_mx_model`` module, walk
+        each of its top-level spaces to collect itemspace parameters, and
+        return the model."""
+        model = self._get_model()
         for space in model._mx_spaces.values():
             self._walk_space(space, {})
+        return model
+
+    def _add_unsampled_params(self, model):
+        """Add the parameters the sample gave no value as unsampled.
+
+        The class of a Space holds its own parameters and, in the items of
+        an enclosing parameterized Space, the parameters of that Space too
+        (``_mx_copy_params``). A parameter is known from the items the
+        sample created; for a Space the sample made no item of, it is
+        missing, and the compiled class would have no attribute to assign it
+        to when an item is created after the build. It is declared
+        ``object`` instead, from the parameter names of the export.
+        """
+        def walk(space, names):
+            cls = type(space)
+            if hasattr(space, "__call__"):
+                names = names + tuple(getattr(
+                    sys.modules[cls.__module__], SPACE_PARAMS + "_" + cls.__name__[len(SPACE_PREF):]))
+            if names:
+                params = self.param_info.setdefault(cls.__module__ + "." + cls.__name__, {})
+                for name in names:
+                    if name not in params:
+                        params[name] = RuntimeParamInfo.unsampled()
+            for child in space._mx_spaces.values():
+                walk(child, names)
+
+        for space in model._mx_spaces.values():
+            walk(space, ())
 
     def _walk_space(self, top_space, params):
         """Recursively record itemspace parameter values as
