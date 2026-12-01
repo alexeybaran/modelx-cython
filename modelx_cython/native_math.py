@@ -15,7 +15,7 @@ import libcst as cst
 from .consts import CY_MOD, MX_SELF, MX_SYS_MOD
 from .scopes import OPAQUE_SCOPES
 
-NAMES = ('erf', 'exp', 'isinf', 'log', 'sqrt')
+NAMES = ('erf', 'exp', 'expm1', 'isinf', 'log', 'log1p', 'sqrt')
 
 
 class _MathCalls(cst.CSTTransformer):

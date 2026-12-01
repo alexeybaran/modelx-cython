@@ -1,7 +1,7 @@
 """Calls of the math module through a Reference compile to the C library behind an identity check.
 
-A Reference that held the standard math module in the sample has its log, exp, sqrt, erf and isinf
-calls on C numbers lowered (native_math.py). Values, domain errors, overflow, infinities and NaN equal
+A Reference that held the standard math module in the sample has its log, log1p, exp, expm1, sqrt,
+erf and isinf calls on C numbers lowered (native_math.py). Values, domain errors, overflow, infinities and NaN equal
 live; a Reference rebound to another module after compilation calls that module's member; a user
 module held by a Reference named ``math`` is never lowered.
 """
@@ -17,6 +17,7 @@ import pytest
 CELLS = {
     "lg": "lambda x: math.log(x)", "ex": "lambda x: math.exp(x)", "sq": "lambda x: math.sqrt(x)",
     "ef": "lambda x: math.erf(x)", "ii": "lambda x: math.isinf(x)",
+    "em": "lambda x: math.expm1(x)", "lp": "lambda x: math.log1p(x)",
     "big": "lambda: math.log(huge)",          # an int beyond 64 bits: math's own exact method
     "bs": "def bs(x):\n    d = math.log(x / 2.0) + 0.5 * math.sqrt(x)\n"
           "    return 0.5 * (1.0 + math.erf(float(d) / math.sqrt(2.0))) * math.exp(-x)\n",
@@ -33,8 +34,9 @@ PROBE = textwrap.dedent('''\
             return [type(error).__name__, str(error)]
     m = importlib.import_module(sys.argv[1]).mx_model
     out = []
-    for name in ("lg", "ex", "sq", "ef", "ii"):
-        for x in (2.0, 0.0, -1.0, -0.0, inf, -inf, nan, 710.0, -800.0, 5e-324, 3):
+    for name in ("lg", "ex", "sq", "ef", "ii", "em", "lp"):
+        for x in (2.0, 0.0, -1.0, -0.0, inf, -inf, nan, 710.0, -800.0, 5e-324, 3,
+                  -2.0, 1e-10, -1e-10, -0.9999999999999999, 709.7, -5e-324):
             out.append([name, repr(x), outcome(lambda: getattr(type(m)().S, name)(x))])
     out.append(["bs", outcome(lambda: type(m)().S.bs(1.5))])
     out.append(["big", outcome(lambda: type(m)().S.big())])
@@ -71,7 +73,8 @@ def built(tmp_path_factory):
     env = dict(os.environ, PYTHONPATH=str(work))
     subprocess.run([sys.executable, "-c", script], cwd=work, env=env, check=True)
     (work / "sample.py").write_text("from exported import mx_model as m\nfor x in (0.5, 1.5, 2.0):\n"
-                                    "    m.S.lg(x); m.S.ex(x); m.S.sq(x); m.S.ef(x); m.S.ii(x); m.S.bs(x); m.U.lg(x)\nm.S.big()\n")
+                                    "    m.S.lg(x); m.S.ex(x); m.S.sq(x); m.S.ef(x); m.S.ii(x); m.S.em(x); m.S.lp(x)\n"
+                                    "    m.S.bs(x); m.U.lg(x)\nm.S.big()\n")
     (work / "spec.py").write_text("{}")
     run = subprocess.run([sys.executable, "-m", "modelx_cython", "exported", "--sample", "sample.py",
                           "--spec", "spec.py"], cwd=work, env=env, capture_output=True, text=True, timeout=900)
@@ -88,7 +91,7 @@ def built(tmp_path_factory):
 def test_calls_are_lowered_only_for_the_standard_math_module(built):
     work, _ = built
     source = (work / "exported_cy" / "_mx_classes.py").read_text(encoding="utf-8")
-    for name in ("log", "exp", "sqrt", "erf", "isinf"):
+    for name in ("log", "exp", "sqrt", "erf", "isinf", "expm1", "log1p"):
         # the Reference passes as a borrowed pointer (no reference count of the shared module per call)
         assert f"_mx_sys._mx_math_{name}(_mx_cy.cast(_mx_cy.p_void, self.math), self, 'math', x, 'S." in source, name
     assert "_mx_sys._mx_math_log(_mx_cy.cast(_mx_cy.p_void, self.math), self, 'math', self.huge, 'S.big')" in source
@@ -106,6 +109,11 @@ def test_values_and_errors_equal_live(built):
     assert [case for case in compiled if case[0] == "lg" and case[1] == "0.0"] == [
         ["lg", "0.0", ["ValueError", wording]]]
     assert ["ex", "710.0", ["OverflowError", "math range error"]] in compiled
+    assert ["em", "710.0", ["OverflowError", "math range error"]] in compiled
+    assert ["em", "1e-10", ["value", repr(math.expm1(1e-10))]] in compiled   # not exp(x) - 1
+    assert ["lp", "-0.0", ["value", "-0.0"]] in compiled
+    assert [case[2][0] for case in compiled if case[0] == "lp" and case[1] in ("-1.0", "-2.0")] == [
+        "ValueError", "ValueError"]
     assert ["big", ["value", repr(math.log(10 ** 400))]] in compiled
     assert compiled[-4:-1] == [["user module named math", ["value", "42.0"]], ["back to math", ["value", "0.6931471805599453"]],
                                ["usermath", ["value", "42.0"]]]

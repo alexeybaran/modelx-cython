@@ -365,6 +365,7 @@ cdef extern from *:
     """
     void *_mx_stdlib_math
 from libc.math cimport erf as _mx_c_erf, exp as _mx_c_exp, log as _mx_c_log, sqrt as _mx_c_sqrt
+from libc.math cimport expm1 as _mx_c_expm1, log1p as _mx_c_log1p
 from libc.math cimport isinf as _mx_c_isinf
 from cpython.float cimport PyFloat_CheckExact, PyFloat_AS_DOUBLE
 from cpython.ref cimport Py_INCREF
@@ -418,6 +419,24 @@ cdef inline double _mx_math_exp(void *module, object space, str ref, _mx_math_ar
         if _mx_c_isfinite(result):  # overflow raises, inf and NaN: math's own call
             return result
     return _mx_math_value(getattr(space, ref).exp(x), 'exp', path)
+
+
+cdef inline double _mx_math_expm1(void *module, object space, str ref, _mx_math_arg x, str path) except? -1.0:
+    cdef double v, result
+    if module == _mx_stdlib_math and _mx_math_real(x, &v):
+        result = _mx_c_expm1(v)
+        if _mx_c_isfinite(result):  # overflow raises, inf and NaN: math's own call
+            return result
+    return _mx_math_value(getattr(space, ref).expm1(x), 'expm1', path)
+
+
+cdef inline double _mx_math_log1p(void *module, object space, str ref, _mx_math_arg x, str path) except? -1.0:
+    cdef double v
+    if module == _mx_stdlib_math and _mx_math_real(x, &v) and v > -1.0:
+        if v == 0.0:
+            return v            # as math.log1p: the sign of a zero argument is kept on every platform
+        return _mx_c_log1p(v)   # v <= -1 raises and NaN returns NaN in math's own call
+    return _mx_math_value(getattr(space, ref).log1p(x), 'log1p', path)
 
 
 cdef inline double _mx_math_sqrt(void *module, object space, str ref, _mx_math_arg x, str path) except? -1.0:
