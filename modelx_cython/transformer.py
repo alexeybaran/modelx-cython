@@ -1475,24 +1475,27 @@ class ModuleTransformer(m.MatcherDecoratableTransformer, ParentScopeAddin):
 def _releasing_delitem(node, cls_name):
     """Deleting an item also breaks the item's references to itself.
 
-    The exported ``__delitem__`` is ``del self._mx_itemspaces[item]``. An item holds itself in
+    The exported ``__delitem__`` ends with ``del self._mx_itemspaces[item]``. An item holds itself in
     ``_space`` and ``_mx_roots``, so without this it is freed only by the cyclic GC. The removed item,
     when it is a compiled item without child Spaces or items of its own, is cleared
     (``_mx_cells``, ``_mx_roots``, ``_space``) by ``item_roots.release_item``, which the
     whole-model clear shares; it is then freed by its reference count.
-    Any other body is left as exported. The KeyError for a missing key is unchanged (``dict.pop``).
+    The statements before it (a single-parameter Space turns a 1-tuple subscript into its key) are
+    kept as exported. Any other body is left as exported. The KeyError for a missing key is unchanged
+    (``dict.pop``).
     """
     body = node.body.body
     params = node.params.params
-    if len(body) != 1 or len(params) != 2 or not isinstance(body[0], cst.SimpleStatementLine):
+    if not body or len(params) != 2 or not isinstance(body[-1], cst.SimpleStatementLine):
         return node
-    stmt = body[0].body[0] if len(body[0].body) == 1 else None
+    stmt = body[-1].body[0] if len(body[-1].body) == 1 else None
     key = params[1].name.value
     expected = cst.parse_statement(f"del {MX_SELF}._mx_itemspaces[{key}]\n").body[0]
     if stmt is None or not stmt.deep_equals(expected):
         return node
     source = f"{item_roots.release_item(cls_name)}({MX_SELF}._mx_itemspaces.pop({key}))\n"
-    return node.with_changes(body=node.body.with_changes(body=cst.parse_module(source).body))
+    return node.with_changes(body=node.body.with_changes(
+        body=tuple(body[:-1]) + tuple(cst.parse_module(source).body)))
 
 
 from modelx_cython import item_roots
