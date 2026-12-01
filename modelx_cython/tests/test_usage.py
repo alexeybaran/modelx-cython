@@ -1,7 +1,9 @@
+from types import SimpleNamespace
+
 import libcst as cst
 import pytest
 
-from modelx_cython.usage import CellsResolver, UsageClassifier
+from modelx_cython.usage import CellsResolver, UsageClassifier, build_resolver
 
 MOD = "M._mx_classes"
 CLS = MOD + "._c_S"
@@ -296,3 +298,40 @@ def test_wrapper_revisited_twice():
         clf = make_classifier()
         clf.classify_module(MOD, wrapper)
         assert not clf.result()[ARR].only_element_access
+
+
+@pytest.mark.parametrize("body", [
+    "return self.path.arr2()[t] * 2",               # element access, then whole-value use
+    "return self.np.sum(self.path.arr2()[t:])",     # a slice passed on
+    "return self.path.arr2()",
+])
+def test_unknown_ref_poisons(body):
+    # a ref the sample saw as None (a dynamic Reference read from its Space) may hold a space
+    clf = UsageClassifier(
+        {ARR2: 1},
+        CellsResolver(
+            {A_CLS: {"use": A_CLS + "._f_use"}, B_CLS: {"arr2": ARR2}},
+            {A_CLS: {"path": None, "np": ""}},
+            {},
+        ),
+    )
+    verdict = classify(clf, CROSS_TMPL.format(body=body))[ARR2]
+    assert not verdict.only_element_access
+    assert any("unresolvable reference chain" in site for site in verdict.unsafe_sites)
+
+
+def test_build_resolver_ref_kinds():
+    # None or never sampled: unknown (None); a space: its class; anything else: not a space ("")
+    def ref(type_, mx_class=""):
+        return SimpleNamespace(type_=type_, mx_class=mx_class)
+    cls_info = SimpleNamespace(
+        fqname=A_CLS, cells={}, spaces=[],
+        refs={"path": ref(type(None)), "unseen": ref(None), "np": ref(type(SimpleNamespace)),
+              "k": ref(int), "data": ref(object, B_CLS)})
+    info = SimpleNamespace(classes={"_c_A": cls_info})
+    resolver = build_resolver({"M._mx_classes": info})
+    assert resolver._refs[A_CLS] == {
+        "path": None, "unseen": None, "np": "", "k": "", "data": B_CLS}
+    assert resolver.resolve_chain(A_CLS, ["path", "arr2"]) == ("unknown", "arr2")
+    assert resolver.resolve_chain(A_CLS, ["np", "sum"]) == ("not_cells", "")
+    assert not resolver.is_scalar_ref(A_CLS, ["path", "k"])

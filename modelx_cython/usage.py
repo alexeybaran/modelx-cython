@@ -97,7 +97,9 @@ class CellsResolver:
 
     * ``cells_by_class``: public cells name -> cells fqname
     * ``refs_by_class``: ref or space-param name -> mx_class fqname of the
-      space the ref holds, or "" for non-space refs (modules, tables, scalars)
+      space the ref holds, "" for non-space refs (modules, tables, scalars),
+      or None when the sample does not tell what the ref holds (see
+      :func:`build_resolver`)
     * ``spaces_by_class``: child space attribute name -> child class fqname
     * ``scalar_refs_by_class``: names of refs whose sampled values are plain
       numbers, i.e. provably safe to use as subscript indices
@@ -158,8 +160,8 @@ class CellsResolver:
             ``(NOT_CELLS, "")`` when the chain passes through a
             non-space ref or ends on a non-cells attribute;
             ``(UNKNOWN, <called name>)`` when a link cannot be resolved
-            (unparsed module or untracked attribute such as
-            ``_parent``).
+            (unparsed module, untracked attribute such as ``_parent``,
+            or a ref the sample saw as ``None`` or never saw).
         """
         cur = cls_fqname
         for attr in chain[:-1]:
@@ -172,6 +174,8 @@ class CellsResolver:
             refs = self._refs.get(cur, {})
             if attr in refs:
                 mx_class = refs[attr]
+                if mx_class is None:
+                    return UNKNOWN, chain[-1]   # may hold a space the sample did not see
                 if not mx_class:
                     return NOT_CELLS, ""    # non-space ref (np, tables, params)
                 if mx_class in self._cells:
@@ -527,11 +531,24 @@ def collect_candidates(module_infos) -> Tuple[Dict[str, int], Set[str]]:
     return candidates, array_returning
 
 
+def _ref_class(ref) -> Optional[str]:
+    """The ``refs_by_class`` entry of a ref: see :func:`build_resolver`."""
+    if ref.mx_class:
+        return ref.mx_class
+    if ref.type_ is None or ref.type_ is type(None):
+        return None
+    return ""
+
+
 def build_resolver(module_infos) -> CellsResolver:
     """Build a :class:`CellsResolver` over ``{fqname: ModuleInfo}``.
 
     For each parsed class, collects its cells' public-name-to-fqname
-    mapping, each ref's mx_class fqname (or ``""`` for non-space refs),
+    mapping, each ref's mx_class fqname (``""`` for non-space refs, None
+    for a ref sampled as ``None`` or never sampled: a dynamic Reference is
+    ``None`` in the Space the sample reads it from and holds a space only
+    in its items, so a call through it cannot be ruled out as a call of a
+    cells),
     the refs whose sampled values are plain numbers, and each child
     space attribute mapped to the fqname of the child's class, derived
     from the package layout: children of the model class live in
@@ -561,8 +578,7 @@ def build_resolver(module_infos) -> CellsResolver:
                     results = locked_scalar_results if cells.is_locked else unlocked_scalar_results
                     results[cells.fqname] = cells.get_rettype_expr(c_style=True)
             refs_by_class[cls_info.fqname] = {
-                name: (ref.mx_class or "")
-                for name, ref in cls_info.refs.items()
+                name: _ref_class(ref) for name, ref in cls_info.refs.items()
             }
             scalar_refs_by_class[cls_info.fqname] = {
                 name for name, ref in cls_info.refs.items()
