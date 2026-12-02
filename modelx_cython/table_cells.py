@@ -29,6 +29,105 @@ RUNTIME = '_mx_table_cells'
 IMPORT = f'from modelx_cython.runtime import table_cells as {RUNTIME}\n'
 
 
+def table_cells(cls_info):
+    """Names of the zero-argument cells whose value is bound to a native table."""
+    result = {}
+    for name, cells in cls_info.cells.items():
+        if (cells.is_special() or cells.has_args() or not cells.has_formula_def
+                or cells.body_has_closure or cells.called_with_kwargs or cells.formula_is_generator):
+            continue
+        if frame_cell(cls_info, cells):
+            result[name] = cells
+    return result
+
+
+class _BindFrame(cst.CSTTransformer):
+    """T-4/T-4.2: in the C entry of a frame cell, prepare the computed frame where it is stored (``self._v_<name> =
+    val``), under the cell's lock, and publish the prepared table in ``_mx_ptable_<name>`` (then its flag
+    ``_mx_ptready_<name>``, released as the cell's own ``_has_`` flag is): a table is prepared when it is bound,
+    and an item binds it with one field read (``_mx_prepared_<name>``)."""
+
+    def __init__(self, name, locked):
+        super().__init__()
+        self.name, self.locked = name, locked
+        self.target = f'self._v_{name}'
+
+    def leave_IndentedBlock(self, original, updated):
+        body = []
+        for statement in updated.body:
+            if (isinstance(statement, cst.SimpleStatementLine) and len(statement.body) == 1
+                    and isinstance(statement.body[0], cst.Assign)
+                    and cst.Module(body=()).code_for_node(statement.body[0].targets[0].target) == self.target):
+                body.extend(_statements(_publish(self.name, 'val', self.locked), cst.Module(body=()).config_for_parsing))
+            body.append(statement)
+        return updated.with_changes(body=body)
+
+
+def _publish(name, value, locked):
+    """Statements that prepare ``value`` and publish it as the frame cell's prepared table (T-4.2)."""
+    flag = (f'{MX_SYS_MOD}._mx_store_flag({CY_MOD}.address(self._mx_ptready_{name}), True)' if locked
+            else f'self._mx_ptready_{name} = True')
+    return f'self._mx_ptable_{name} = {RUNTIME}.bind_frame(self, {value})\n{flag}\n'
+
+
+def _prepared_method(name, mapping, locked):
+    """``_mx_prepared_<name>()``: the prepared table of a frame cell for the items that read it (T-4.2). The fast
+    path reads the published flag (acquire) and the field; else the cell is computed, which publishes it."""
+    if locked:
+        ready = f'{MX_SYS_MOD}._mx_load_flag({CY_MOD}.address(self._mx_ptready_{name}))'
+        return (f'@{CY_MOD}.cfunc\n'
+                f'def _mx_prepared_{name}(self) -> object:\n'
+                f'    if {ready}:\n'
+                f'        table = self._mx_ptable_{name}     # read once: a clear may reset the field meanwhile\n'
+                f'        if table is not None:\n'
+                f'            return table\n'
+                f'    value = self.{mapping[name]}()\n'
+                f'    with self._mx_lock:\n'
+                f'        if not self._mx_ptready_{name}:      # cleared since it was bound: bind the frame again\n'
+                f'            ' + _publish(name, 'value', True).replace('\n', '\n            ').rstrip() + '\n'
+                f'        return self._mx_ptable_{name}\n')
+    return (f'@{CY_MOD}.cfunc\n'
+            f'def _mx_prepared_{name}(self) -> object:\n'
+            f'    if not self._mx_ptready_{name}:\n'
+            f'        value = self.{mapping[name]}()\n'
+            f'        if not self._mx_ptready_{name}:\n'
+            f'            ' + _publish(name, 'value', False).replace('\n', '\n            ').rstrip() + '\n'
+            f'    return self._mx_ptable_{name}\n')
+
+
+def data_frame_cells(cls_info):
+    """T-4.2: the frame cells of a class without items whose prepared table is held in the class (renamed cells)."""
+    if cls_info.name in cls_info.visitor.itemspace_classes:
+        return {}
+    mapping = module_renames(cls_info.module)[cls_info.name]
+    return {n: c for n, c in table_cells(cls_info).items() if n in mapping and frame_cell(cls_info, c)}
+
+
+def item_frame_cells(cls_info):
+    """T-4.2: the frame cells of an item class (a frame each item computes for itself)."""
+    if cls_info.name not in cls_info.visitor.itemspace_classes:
+        return {}
+    mapping = module_renames(cls_info.module)[cls_info.name]
+    return {n: c for n, c in table_cells(cls_info).items() if n in mapping and frame_cell(cls_info, c)}
+
+
+def pxd_declarations(cls_info):
+    """The .pxd lines of the T-4.2 members of a class."""
+    lines = []
+    for name in data_frame_cells(cls_info):
+        lines += [f'cdef object _mx_ptable_{name}\n', f'cdef bint _mx_ptready_{name}\n',
+                  f'cdef object _mx_prepared_{name}(self)\n']
+    return lines
+
+
+def frame_cell(cls_info, cells):
+    """T-3: a zero-argument cell whose traced value is a pandas DataFrame or Series, compiled with prepared
+    tables: it is a table cell whose value is the frame itself (assigned as it is, never converted)."""
+    policy = getattr(getattr(getattr(cls_info, 'module', None), 'spec', None), 'policy', None)
+    return (bool(getattr(policy, 'prepared_tables', False))
+            and getattr(getattr(cells, '_rt', None), 'frame_schema', None) is not None)
+
+
 def enum_cells(cls_info):
     """``{name: (module, qualname)}`` of the cells whose C result is the value of an admitted IntEnum (D103)."""
     from modelx_cython.enums import _traced_enum
@@ -42,6 +141,12 @@ def enum_cells(cls_info):
         if enum is not None:
             result[name] = enum
     return result
+
+
+def path_of(cls_info, name):
+    owners = [part[len(MODULE_PREF):] for part in cls_info.module.fqname.split('.')[1:-1]]
+    owners.append(cls_info.name[len(SPACE_PREF):])
+    return '.'.join((*owners, name))
 
 
 CELL_PREF, REF_PREF = '_mx_cell_', '_mx_ref_'
@@ -64,7 +169,7 @@ def renames(module):
     result = {}
     for cls_name, cls_info in module.classes.items():
         mapping = {}
-        for name in (*enum_cells(cls_info),):
+        for name in (*table_cells(cls_info), *enum_cells(cls_info)):
             if owners[name] == {cls_name}:
                 mapping[name] = CELL_PREF + name
         result[cls_name] = mapping
@@ -84,17 +189,35 @@ def _statements(text, config):
     return cst.parse_module(text, config=config).body
 
 
+def _renew_on_new_model(cls_info, init, config):
+    """In a Space class without items of a model that reads frames: its ``__init__``, when the Space is a top-level
+    Space of a new model (its parent is the model), starts a new generation of prepared tables (runtime
+    ``table_cells.new_model``)."""
+    params = [p.name.value for p in init.params.params]
+    if (cls_info.name in cls_info.visitor.itemspace_classes or params[:2] != ['self', 'parent']
+            or not any(frame_cell(c, cells) for c in cls_info.module.classes.values()
+                       for cells in table_cells(c).values())):
+        return init
+    hook = _statements(f'if parent is self._model:\n    {RUNTIME}.new_model(self)\n', config)
+    return init.with_changes(body=init.body.with_changes(body=(*init.body.body, *hook)))
+
+
 def rewrite_class(cls_info, node, config):
     """Add the members described in the module docstring to a generated Space class."""
     mapping = module_renames(cls_info.module)[cls_info.name]
+    tables = {n: c for n, c in table_cells(cls_info).items() if n in mapping}
     enums = {n: e for n, e in enum_cells(cls_info).items() if n in mapping}
     body = []
     init_names = set()
     for statement in node.body.body:
         if isinstance(statement, cst.FunctionDef):
             name = statement.name.value
-            if name in enums:
+            if name in tables or name in enums:
                 statement = statement.with_changes(name=cst.Name(mapping[name]))
+                if (name in tables and frame_cell(cls_info, tables[name])
+                        and cls_info.name not in cls_info.visitor.itemspace_classes):
+                    # T-4: prepared when bound (Data-like); T-4.2: published for the items that read it
+                    statement = statement.visit(_BindFrame(name, tables[name].is_locked))
             elif name == '__init__':
                 for line in statement.body.body:
                     if not isinstance(line, cst.SimpleStatementLine):
@@ -102,15 +225,30 @@ def rewrite_class(cls_info, node, config):
                     for small in line.body:
                         if isinstance(small, cst.Assign) and isinstance(small.targets[0].target, cst.Attribute):
                             init_names.add(small.targets[0].target.attr.value)
+                statement = _renew_on_new_model(cls_info, statement, config)
         body.append(statement)
 
     lines = []
+    for name, cells in tables.items():
+        path = path_of(cls_info, name)
+        if frame_cell(cls_info, cells) and cls_info.name not in cls_info.visitor.itemspace_classes:
+            lines.append(_prepared_method(name, mapping, cells.is_locked))
+        lines.append(
+            f'@property\n'
+            f'def {name}(self):\n'
+            f'    return {RUNTIME}.TableCell(self, {name!r}, {path!r})\n')
     for name, (module, qualname) in enums.items():
         params = ', '.join(cls_info.cells[name].params)
         lines.append(
             f'def {name}(self{", " if params else ""}{params}):\n'
             f'    """The live IntEnum member (D103); compiled code calls ``{mapping[name]}``."""\n'
             f'    return {RUNTIME}.enum_member({module!r}, {qualname!r}, self.{mapping[name]}({params}))\n')
+    if tables:
+        get = ['def _mx_table_cell_value(self, name):']
+        for name, cells in tables.items():
+            get += [f'    if name == {name!r}:', f'        return self.{mapping[name]}()']
+        get.append('    raise KeyError(name)')
+        lines.append('\n'.join(get) + '\n')
     added = []
     for text in lines:
         for statement in _statements(text, config):
