@@ -217,7 +217,7 @@ class FrameReads:
         self.held_string_selector = None
 
     def note_of(self, node):
-        return self.notes.get(normal(_code(node)))
+        return None     # table reads take no decision from the sample's notes (the audit reads the text)
 
     def audit(self, native_node):
         """The table reads and pandas operations this formula leaves on pandas, from its text alone (no sample).
