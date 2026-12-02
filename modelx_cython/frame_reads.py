@@ -68,6 +68,24 @@ def _several(part):
     return isinstance(part, (*SEVERAL_ROWS, cst.StarredElement))
 
 
+def _mask(part):
+    """A key part that is a comparison or a boolean mask (``T['sa'] > x``, ``(a > x) & (b < y)``, ``~m`` of one): it
+    selects rows (or columns) by a condition, never one label, so the read is pandas' own."""
+    if isinstance(part, cst.Comparison):
+        return True
+    if isinstance(part, cst.BinaryOperation) and isinstance(part.operator, (cst.BitAnd, cst.BitOr, cst.BitXor)):
+        return _mask(part.left) or _mask(part.right)
+    if isinstance(part, cst.UnaryOperation) and isinstance(part.operator, (cst.BitInvert, cst.Not)):
+        return _mask(part.expression)
+    return False
+
+
+def _masked_key(parts):
+    """Whether a part of the key, or of a tuple display that is the key, is a mask (see ``_mask``)."""
+    return any(_mask(part) or isinstance(part, cst.Tuple) and any(
+        isinstance(element, cst.Element) and _mask(element.value) for element in part.elements) for part in parts)
+
+
 def _code(node):
     return cst.Module(body=()).code_for_node(node)
 
@@ -2668,6 +2686,10 @@ class _Rewrite(cst.CSTTransformer):
             return updated.with_changes(value=self._pandas_value(updated.value))
         parts = _index_parts(original)
         if parts is None:
+            return updated
+        if _masked_key(parts):
+            # a comparison or boolean mask in the key selects rows by a condition: pandas' own selection
+            self._record(original, 'pandas', value, SEVERAL_ROWS_WHY)
             return updated
         note = o.note_of(original)
         if note is not None:
