@@ -60,11 +60,14 @@ def prepare(module):
         # classes are reached as ``self.<Ref>.<Class>`` (definition key 'Ref.Class').
         modules = tuple(name for name, ref in cls.refs.items()
                         if name not in getattr(cls, 'spaces', ()) and name not in names
-                        and getattr(ref, 'module_enums', None))
+                        and (getattr(ref, 'module_enums', None) or getattr(ref, 'module_constants', None)))
         cls.readonly_refs = names + modules
         definitions = [(name, cls.refs[name].enum) for name in names]
         definitions += [(f'{name}.{cls_name}', enum) for name in modules
                         for cls_name, enum in cls.refs[name].module_enums.items()]
+        # a module of int constants (a label family): ``self.<Ref>.<NAME>`` is the constant, as a member is
+        definitions += [(name, (None, name, dict(cls.refs[name].module_constants))) for name in modules
+                        if cls.refs[name].module_constants]
         for name in (*names, *modules):
             if storage(name) in cls.refs:
                 raise ValueError(f'{cls.fqname}: reserved enum storage name {storage(name)}')
@@ -668,6 +671,10 @@ def _register_modules(cls, names, function):
             expected = {enum[1]: enum[2] for enum in held.values()}
             calls.append(cst.parse_statement(
                 f'{RUNTIME}.register_module_enums(self, self.{storage(name)}, {expected!r})\n'))
+        constants = getattr(cls.refs[name], 'module_constants', None)
+        if constants:
+            calls.append(cst.parse_statement(
+                f'{RUNTIME}.check_module_constants(self.{storage(name)}, {constants!r})\n'))
     if not calls:
         return function
     return function.with_changes(body=function.body.with_changes(body=(*function.body.body, *calls)))

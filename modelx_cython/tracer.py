@@ -310,14 +310,18 @@ class RuntimeCellsInfo:     # TODO: Create base class RuntimeBaseMemberInfo
         values = [int(member) for member in tp]
         if not values or not all(-(1 << 63) <= v < (1 << 63) for v in values):
             return
-        low, high = min(values), max(values)
+        self.widen_to_family(arg, min(values), max(values))
+        self.enum_args[arg] = (tp.__module__, tp.__qualname__, len(values))
+
+    def widen_to_family(self, arg, low, high):
+        """Widen a traced integer argument's domain to ``[low, high]``: the values of the label family it
+        takes (an IntEnum class, or a module of int constants), not only the ones the sample used."""
         self.max_args[arg] = max(self.max_args[arg], high)
         self.min_args[arg] = min(self.min_args.get(arg, 0), low)
         self.observed_min_args[arg] = min(self.observed_min_args.get(arg, low), low)
         self.observed_max_args[arg] = max(self.observed_max_args.get(arg, high), high)
         if low < 0:
             self.has_negative_args = True
-        self.enum_args[arg] = (tp.__module__, tp.__qualname__, len(values))
 
     def _init_ret_type(self, traces):
         """Merge observed return types into one ReturnTypeInfo,
@@ -575,6 +579,11 @@ class RuntimeValueInfo:
                               if _enum_safe(cls) and _enum_info(cls) is not None
                               and cls.__module__ == value.__name__}
                              if _model_module(value) else {})
+        # a module of plain int constants (a label family, modelx new_module): its public ints, by name
+        self.module_constants = ({name: constant for name, constant in vars(value).items()
+                                  if type(constant) is int and not name.startswith('_')
+                                  and -(1 << 31) <= constant < (1 << 31)}
+                                 if _model_module(value) else {})
 
     @classmethod
     def init_mxobj(cls, value, module):

@@ -80,6 +80,15 @@ def register_module_enums(space, module, expected):
             _module_enums[package, qualname] = cls
 
 
+def check_module_constants(module, expected):
+    """A module Reference of int constants (a label family) is bound: the constants the build compiled to C
+    constants must have their build values. A module edited after the build raises."""
+    found = {name: getattr(module, name, None) for name in expected}
+    if found != expected or any(type(value) is not int for value in found.values()):
+        raise TypeError('a label module differs from the one the model was compiled with: '
+                        f'{sorted(name for name in expected if found[name] != expected[name])}; rebuild the model')
+
+
 def module_enum_member(space, qualname, value):
     """``enum_member`` for an IntEnum class held in a model module, which has no importable module name."""
     cls = _module_enums[type(space).__module__.split('.')[0], qualname]

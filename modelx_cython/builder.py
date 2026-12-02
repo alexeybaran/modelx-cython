@@ -827,6 +827,7 @@ class CombinedRefInfo:
     enum = None
     enum_safe = False
     module_enums = {}       # a module Reference: {class name: (module, qualname, members)} of its IntEnum classes
+    module_constants = {}   # a module Reference: {name: value} of its int constants (a label family)
 
     def __init__(self, module,
                  cls,
@@ -842,6 +843,7 @@ class CombinedRefInfo:
             self.enum = getattr(rt_info, 'enum', None)
             self.enum_safe = getattr(rt_info, 'enum_safe', False)
             self.module_enums = getattr(rt_info, 'module_enums', {})
+            self.module_constants = getattr(rt_info, 'module_constants', {})
 
             if rt_info.mx_class:
                 if rt_info.mx_class.startswith(module + "."):
@@ -975,12 +977,23 @@ class ClassInfo:
                 lx_info, rt_info,
                 self.module.spec.get_spec(self.fqname).get(TransSpec.CELLS, {}).get(name, {})
             )
+            if rt_info and not uncached and rt_info.max_args and name in formula_defs:
+                _widen_to_families(rt_info, formula_defs[name], self._constant_families())
             if rt_info and not uncached and rt_info.max_args:
                 self._record_max_args(self._cells_max_args, tuple(rt_info.max_args),
                                       rt_info.max_args, lx_info.fqname)
                 if not lx_info.is_special():
                     self._record_max_args(self._associative_max_args, tuple(lx_info.params),
                                           rt_info.max_args, lx_info.fqname)
+
+    def _constant_families(self):
+        """{Reference: {name: value}} of the module References of the class holding int constants."""
+        families = {}
+        for name, lx_info in self.visitor.ref_info.get(self.name, {}).items():
+            constants = getattr(self.logger.ref_info.get(lx_info.fqname), 'module_constants', None)
+            if constants:
+                families[name] = constants
+        return families
 
     @staticmethod
     def _record_max_args(observed, signature, maxima, cell):
@@ -1192,3 +1205,47 @@ class ModuleInfo:
         return result
 
 
+
+
+def _widen_to_families(rt_info, formula, families):
+    """A parameter of a Cell compared in its formula (``==``, ``!=``, ``in`` a tuple) with a constant of one
+    module family (``timing == AvTiming.BEF_WD``) takes the family's values: its traced domain is widened
+    to the family's range, so the cache covers every label of the family, as an IntEnum argument's does."""
+    import libcst as cst
+    if not families:
+        return
+    def family(node):
+        if (isinstance(node, cst.Attribute) and isinstance(node.value, cst.Attribute)
+                and isinstance(node.value.value, cst.Name) and node.value.value.value == 'self'
+                and node.value.attr.value in families and node.attr.value in families[node.value.attr.value]):
+            return node.value.attr.value
+        return None
+    found = {}
+    params = set(rt_info.max_args)
+    for node in _walk(formula):
+        if not (isinstance(node, cst.Comparison) and len(node.comparisons) == 1):
+            continue
+        comp = node.comparisons[0]
+        sides = ((node.left, comp.comparator), (comp.comparator, node.left))
+        if isinstance(comp.operator, (cst.Equal, cst.NotEqual)):
+            for one, other in sides:
+                if isinstance(one, cst.Name) and one.value in params and family(other):
+                    found.setdefault(one.value, set()).add(family(other))
+        elif (isinstance(comp.operator, (cst.In, cst.NotIn)) and isinstance(node.left, cst.Name)
+                and node.left.value in params and isinstance(comp.comparator, cst.Tuple)):
+            names = {family(e.value) for e in comp.comparator.elements if isinstance(e, cst.Element)}
+            if len(names) == 1 and None not in names:
+                found.setdefault(node.left.value, set()).update(names)
+    for param, names in found.items():
+        if len(names) == 1:
+            values = families[names.pop()].values()
+            rt_info.widen_to_family(param, min(values), max(values))
+
+
+def _walk(node):
+    import libcst as cst
+    stack = [node]
+    while stack:
+        item = stack.pop()
+        yield item
+        stack.extend(item.children if isinstance(item, cst.CSTNode) else ())

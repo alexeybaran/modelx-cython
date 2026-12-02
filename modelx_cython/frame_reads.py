@@ -1155,7 +1155,8 @@ class FrameReads:
             return False
         if '.' in key[1]:       # an IntEnum class of a module Reference
             return definition_enum(self.cls_info, key[1]) is not None
-        return bool(getattr(getattr(self.cls_info, 'refs', {}).get(key[1]), 'enum', None))
+        ref = getattr(self.cls_info, 'refs', {}).get(key[1])
+        return bool(getattr(ref, 'enum', None)) or key[2] in getattr(ref, 'module_constants', {})
 
     def code_field(self, hold, level, part, emit=None):
         """The item field holding the code of ``part`` (``emit``, the part with its own reads lowered, is what the hold
