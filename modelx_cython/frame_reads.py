@@ -220,79 +220,35 @@ class FrameReads:
         return self.notes.get(normal(_code(node)))
 
     def audit(self, native_node):
-        """The table reads the sample saw in this formula that were not lowered: (expression, reason, ...)."""
-        from .read_notes import scalar_table_read
-        out = []
-        declined = {normal(entry['expression']): entry.get('reason') for entry in self.declined}
-        lowered = [normal(_code(node)) for node in self.lowered_nodes]
+        """The table reads and pandas operations this formula leaves on pandas, from its text alone (no sample).
 
-        inlined = {normal(code): (name if isinstance(name, str) else getattr(name, 'name', str(name)))
-                   for code, name in self.row_names.items()}
-        inlined.update({normal(_code(expr)): name for name, expr in self.prefix_cells.items()})
-        renames = getattr(self.cells, 'vector_loop_renames', {})
-        targets = re.compile(r'\b(?:' + '|'.join(map(re.escape, renames)) + r')\b') if renames else None
-
-        def as_written(text):
-            if targets is not None:
-                text = targets.sub(lambda match: renames[match[0]], text)
-            # A row cell inlined before this pass was a `self.<cell>()` call in the sample.
-            for code, name in inlined.items():
-                text = text.replace(code, f'self.{name}()')
-            return text
-        exact = set(lowered) | {as_written(text) for text in lowered}
-        replaced = _ReadSources()
-        for node in self.lowered_nodes:
-            node.visit(replaced)
-        candidates = replaced.texts | self.lowered_text
-        candidates |= {as_written(text) for text in candidates}
-        native_sources = None
-        declined.update({as_written(e): why for e, why in declined.items()})
-        for text, note in sorted(self.notes.items()):
-            reads = note['table_reads']
-            if not reads or text in exact:
+        ``native_node`` is the formula as compiled without the pandas fallbacks of its lowered reads: every read of a
+        traced frame in it runs on pandas. Each is listed with whether its Cell takes arguments (a per-step Cell, whose
+        reads left on pandas the build warns about) and why it was left there; a read of the rows or cells of a frame
+        (``.loc``, ``.at``, ``.iloc``, ``.iat``, a subscript of a row) is a read, anything else on the frame (a column
+        selection, ``.index``, a method) a pandas operation. A read compiled behind a run-time test (a native path and
+        its pandas fallback) is not here: the build report of lowered reads lists it (``_mx_table_reads.json``)."""
+        from .admission import table_read_sites
+        declined = [(normal(entry['expression']), entry.get('reason')) for entry in self.declined
+                    if entry.get('form') == 'pandas']
+        per_step = bool(self.cells.has_args())
+        out, seen = [], set()
+        for site in table_read_sites(native_node, self.resolver, self.cls_info):
+            text = normal(site.read)
+            if text in seen:
                 continue
-            if text in candidates:
-                # A nested read can survive as a key or as part of a lowered loop body.
-                if native_sources is None:
-                    source = _ReadSources()
-                    native_node.visit(source)
-                    native_sources = source.texts | {as_written(text) for text in source.texts}
-                if text not in native_sources:
-                    continue
-            reason = declined.get(normal(text[:160]))
-            operation = reason is None and not any(scalar_table_read(op, o) for op, o in reads)
+            seen.add(text)
+            read = site.kind in ('loc', 'at', 'row') or (
+                site.kind == 'attribute' and isinstance(site.node, cst.Attribute) and site.node.attr.value in ('iloc', 'iat'))
+            reason = next((why for expression, why in declined if expression and expression in text), None)
             if reason is None and self.cells.name in self.prefix_cells:
                 reason = ('a row or sub-table cell: its readers take the row directly; the cell itself runs on pandas '
                           'only when its own value is asked for')
-            entry = {'expression': text[:200], 'seen': sorted({repr(o) for _, o in reads}),
-                     'evaluations': note['table_count'], 'per_step': bool(self.cells.has_args()),
-                     'reason': reason or 'no rule recognises this form'}
-            if operation:
+            entry = {'expression': text[:200], 'per_step': per_step,
+                     'reason': reason or ('no rule recognises this form' if read else 'a pandas operation')}
+            if not read:
                 entry['pandas_operation'] = True
             out.append(entry)
-        # a read of a table the text shows but the sample never reached: declined from the text alone
-        for entry in self.declined:
-            text = normal(entry['expression'])
-            if entry.get('form') == 'pandas' and text not in self.notes and as_written(text) not in self.notes:
-                out.append({'expression': text[:200], 'seen': [], 'evaluations': 0, 'per_step': bool(self.cells.has_args()),
-                            'reason': 'not reached by the sample; ' + (entry.get('reason') or 'left on pandas')})
-        # every other read this pass declined (left on pandas with a reason) that the sample reached: also reported,
-        # so no compile-time choice of pandas is silent (a note that is not a table read by its observations, or a
-        # text inside a lowered expression)
-        reported = {normal(e['expression']) for e in out}
-        for entry in self.declined:
-            text = normal(entry['expression'])
-            if entry.get('form') != 'pandas' or text[:200] in reported or text in exact:
-                continue
-            note = self.notes.get(text) or self.notes.get(as_written(text))
-            if note is None:
-                continue
-            reported.add(text[:200])
-            out.append({'expression': text[:200], 'seen': sorted(repr(o) for o in note['seen']),
-                        'evaluations': note['count'], 'per_step': bool(self.cells.has_args()),
-                        'reason': entry.get('reason') or 'left on pandas'})
-        self.unsampled_lowered = sum(1 for text in lowered if text not in self.notes
-                                     and as_written(text) not in self.notes)
         return out
 
     # ------------------------------------------------------------------ facts

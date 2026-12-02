@@ -1,6 +1,11 @@
-"""A per-step pandas read warns at build time and appears in the read audit.
+"""The reporting contract of table reads, from the model text (no sample decides it):
 
-Strict table mode rejects the per-step read. Per-policy reads appear only in the audit.
+(i) a read left on pandas in a per-step Cell (one with arguments) warns at build time, naming the Cell, and is in
+the read audit; strict table mode turns it into a build failure. A read left on pandas in a per-policy Cell is only
+in the audit. Pandas operations (a column selection, ``.index``, a method) are listed apart.
+(ii) a read compiled behind a run-time test (native path and pandas fallback) is listed in the build report of
+lowered reads, with its Cell, and gives no warning.
+(iii) nothing is counted at run time.
 """
 import json
 import os
@@ -75,12 +80,18 @@ def test_mask_read_in_a_per_step_cell_warns(tmp_path, strict_tables):
     entries = {cell.rsplit('.', 1)[-1]: es for cell, es in audit.items() if cell != '_summary'}
     for cell, per_step in [('masked', True), ('once', False)]:
         reads = [entry for entry in entries[cell] if not entry.get('pandas_operation')]
-        assert [entry['per_step'] for entry in reads] == [per_step], audit
+        assert [(entry['per_step'], entry['reason']) for entry in reads] == [
+            (per_step, 'a key part selects several rows')], audit
+        assert "T.loc[T['sa'] > " in reads[0]['expression'], audit
         operations = [entry for entry in entries[cell] if entry.get('pandas_operation')]
         assert [(entry['expression'], entry['per_step']) for entry in operations] == [("T['sa']", per_step)], audit
-    assert audit['_summary']['left_on_pandas_per_step'] == 1, audit
-    assert audit['_summary']['pandas_operations_per_step'] == 2, audit
-    assert audit['_summary']['pandas_operations_per_policy'] == 1, audit
-    assert [read['form'] for cell, reads in lowered.items() if cell.endswith('.nested_key') for read in reads] == ['L1']
-    assert [(entry['expression'], entry['evaluations'], entry.get('pandas_operation'))
-            for entry in entries['nested_key']] == [('T.index.get_loc(t)', 3, True)]
+    assert 'evaluations' not in json.dumps(audit) and 'sample' not in json.dumps(audit['_summary']), audit
+    assert audit['_summary'] == {'lowered': 1, 'left_on_pandas_per_step': 1, 'left_on_pandas_per_policy': 1,
+                                 'pandas_operations_per_step': 2, 'pandas_operations_per_policy': 2}, audit
+    # Data.points copies its Reference (a per-policy pandas operation of a sub-table cell)
+    assert [entry['expression'] for entry in entries['points']] == ['self.raw.copy()'], audit
+    # (ii) the guarded read of nested_key: in the build report of lowered reads, not in the audit, no warning
+    guarded = [read for cell, reads in lowered.items() if cell.endswith('.nested_key') for read in reads]
+    assert [read['form'] for read in guarded] == ['L1'] and guarded[0].get('pandas_when'), lowered
+    assert [(entry['expression'], entry.get('pandas_operation')) for entry in entries['nested_key']] == [
+        ('T.index.get_loc(t)', True)], audit

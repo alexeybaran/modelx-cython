@@ -412,7 +412,7 @@ def main_handler(args: argparse.Namespace, stdout: IO[str], stderr: IO[str]) -> 
             u.abs_init_path.write_text("from . cimport _mx_classes", encoding="utf-8")
             modules.append(u.rel_src_path)
 
-        if getattr(logger, 'read_notes_by_text', None) is not None:
+        if policy.prepared_tables:
             from modelx_cython.frame_reads import audit_subtables
             audit_subtables(module_infos, translated_modules, resolver)
 
@@ -466,21 +466,20 @@ def main_handler(args: argparse.Namespace, stdout: IO[str], stderr: IO[str]) -> 
                 and frame_cell(cls, cell)) if table_provider in helper_providers else []
             (model_path / '_mx_table_reads.json').write_text(json.dumps(reads, indent=1, sort_keys=True),
                                                              encoding='utf-8')
-        if getattr(logger, 'read_notes_by_text', None) is not None:
+        if policy.prepared_tables:      # the reads left on pandas, from the model text (contract: per-step ones warn)
             audit = {path_of(cls, cell.name): cell.read_audit
                      for info in module_infos.values() for cls in info.classes.values()
                      for cell in cls.cells.values() if getattr(cell, 'read_audit', None)}
             cells_all = [cell for info in module_infos.values() for cls in info.classes.values() for cell in cls.cells.values()]
+            # guarded: compiled behind a run-time test, listed in _mx_table_reads.json (no warning)
             lowered = sum(1 for cell in cells_all for e in (getattr(cell, 'frame_reads', None) or ()) if 'reason' not in e)
-            unsampled = sum(getattr(cell, 'read_unsampled_lowered', 0) for cell in cells_all)
             entries = [e for v in audit.values() for e in v]
             operations = [e for e in entries if e.get('pandas_operation')]
             reads = [e for e in entries if not e.get('pandas_operation')]
             audit['_summary'] = {
-                'lowered': lowered, 'lowered_not_reached_by_the_sample': unsampled,
-                'left_on_pandas_per_step': sum(1 for e in reads if e['per_step'] and e['evaluations']),
-                'left_on_pandas_per_policy': sum(1 for e in reads if not e['per_step'] and e['evaluations']),
-                'left_on_pandas_not_reached_by_the_sample': sum(1 for e in reads if not e['evaluations']),
+                'lowered': lowered,
+                'left_on_pandas_per_step': sum(1 for e in reads if e['per_step']),
+                'left_on_pandas_per_policy': sum(1 for e in reads if not e['per_step']),
                 'pandas_operations_per_step': sum(1 for e in operations if e['per_step']),
                 'pandas_operations_per_policy': sum(1 for e in operations if not e['per_step'])}
             (model_path / '_mx_read_audit.json').write_text(json.dumps(audit, indent=1, sort_keys=True), encoding='utf-8')

@@ -5,7 +5,7 @@ import libcst as cst
 import pandas as pd
 import pytest
 
-from modelx_cython import helpers, read_notes
+from modelx_cython import helpers
 from modelx_cython.frame_reads import PROVIDER, FrameReads, audit_subtables, without_fallbacks
 from modelx_cython.helpers import module_name, omit_unused_prepared_tables
 from modelx_cython.usage import CellsResolver
@@ -96,26 +96,6 @@ def test_table_provider_is_not_omitted_with_an_unproven_custom_provider(tmp_path
     assert producer.read_bytes() == import_source
 
 
-def _table_note(op, observation, count):
-    return {'seen': {observation}, 'count': count, 'table_reads': {(op, observation)}, 'table_count': count}
-
-
-def test_renamed_comprehension_target_matches_sample_notes():
-    cell = SimpleNamespace(name='rates', has_args=lambda: True, vector_loop_renames={'_mx_v10_ci': 'i'})
-    cls = SimpleNamespace(name='_c_Projection')
-    expression = 's.loc[s.index[i], "rate"]'
-    observation = ('loc:table:Data.rates', ('num', 'str'), 'float', 'rate')
-    resolver = SimpleNamespace(read_notes={('_c_Projection', '_f_rates'): {
-        expression: _table_note('sub', observation, 3),
-    }})
-    reads = FrameReads(resolver, cls, cell, set(), None, builtin_int=True)
-    reads.lowered_nodes = [cst.parse_expression(source) for source in (
-        's.loc[s.index[_mx_v10_ci], "rate"]', 'other.loc[8, "rate"]',
-    )]
-    assert reads.audit(cst.parse_statement('return 0.0\n')) == []
-    assert reads.unsampled_lowered == 1
-
-
 def test_subtable_audit_checks_readers_across_spaces():
     def cell(cls, name, **kwargs):
         return SimpleNamespace(fqname=f'm.{cls}._f_{name}', **kwargs)
@@ -151,41 +131,48 @@ class _c_Cross:
     assert all(not entry['per_step'] and 'sub-table' in entry['reason'] for entry in receiver.read_audit)
 
 
-def test_audit_counts_only_pandas_operations_at_an_items_loop_source():
-    class _c_Data:
-        def series(self):
-            return pd.Series([0.5, 0.25], index=[1, 2])
-
-    cls = SimpleNamespace(name='_c_Projection')
+def _audit_harness(**refs):
+    """A FrameReads of a per-step Cell ``rates`` of ``_c_Projection`` whose References hold pandas objects."""
+    cls = SimpleNamespace(name='_c_Projection', fqname='m._c_Projection',
+                          refs={name: SimpleNamespace(type_=kind) for name, kind in refs.items()})
     cell = SimpleNamespace(name='rates', has_args=lambda: True)
-    site = (cls.name, '_f_rates', 'series.items()')
-    with read_notes.recording('unused'):
-        series = read_notes.r_call((cls.name, '_f_rates', 'self.data.series()', 'call'), _c_Data(), 'series')
-        for _ in range(4):
-            source = read_notes.r_call((*site, 'call'), series, 'items')
-            assert list(read_notes.r_it((*site, 'it'), source)) == [(1, 0.5), (2, 0.25)]
-        assert read_notes.COUNTS[(*site, 'call')] == read_notes.COUNTS[(*site, 'it')] == 4
-        resolver = SimpleNamespace(read_notes=read_notes.by_text())
-    reads = FrameReads(resolver, cls, cell, set(), None, builtin_int=True)
-    native = cst.parse_statement('for key, rate in series.items():\n    pass\n')
-    assert [(entry['expression'], entry['evaluations'], entry['pandas_operation'])
-            for entry in reads.audit(native)] == [('series.items()', 4, True)]
+    resolver = SimpleNamespace(pandas_results={}, resolve_chain=lambda owner, chain: (None, None))
+    return FrameReads(resolver, cls, cell, set(), None, builtin_int=True)
 
 
-def test_audit_keeps_the_pandas_operation_evaluated_as_a_native_key():
-    cls = SimpleNamespace(name='_c_Projection')
-    cell = SimpleNamespace(name='rates', has_args=lambda: True)
-    key = 'source.index.get_loc(t)'
-    eliminated = 'offsets.index.max()'
-    expression = f'table.loc[{key} + {eliminated}, "rate"]'
-    resolver = SimpleNamespace(read_notes={(cls.name, '_f_rates'): {
-        key: _table_note('call', ('index:table:Data.source', 'get_loc', 'int'), 3),
-        eliminated: _table_note('call', ('index:table:Data.offsets', 'max', 'int'), 3),
-        expression: _table_note('sub', ('loc:table:Data.rates', ('num', 'str'), 'float', 'rate'), 3),
-    }})
-    reads = FrameReads(resolver, cls, cell, set(), None, builtin_int=True)
-    reads.lowered_nodes = [cst.parse_expression(expression)]
+def _formula(body):
+    return cst.parse_module('def _f_rates(self, t):\n' + ''.join(f'    {line}\n' for line in body)).body[0]
+
+
+def test_audit_lists_what_the_text_leaves_on_pandas():
+    """Contract (i): every read of a traced frame the compiled formula runs on pandas, with its reason; a read of rows
+    or cells is a read, anything else on the frame a pandas operation. No sample is involved."""
+    reads = _audit_harness(table=pd.DataFrame)
+    reads.declined = [{'expression': "T.loc[T['sa'] > t, 'rate']", 'form': 'pandas',
+                       'reason': 'a key part selects several rows'}]
+    native = _formula(["T = self.table", "a = T.loc[T['sa'] > t, 'rate'].sum()", "return a + T.index.get_loc(t)"])
+    assert [(entry['expression'], entry['per_step'], entry['reason'], entry.get('pandas_operation', False))
+            for entry in reads.audit(native)] == [
+        ("T.loc[T['sa'] > t, 'rate'].sum", True, 'a key part selects several rows', False),
+        ("T['sa']", True, 'a pandas operation', True),
+        ('T.index.get_loc(t)', True, 'a pandas operation', True),
+    ]
+
+
+def test_audit_lists_an_items_loop_source_as_a_pandas_operation():
+    reads = _audit_harness(series=pd.Series)
+    native = _formula(['for key, rate in self.series.items():', '    pass', 'return 0.0'])
+    assert [(entry['expression'], entry['pandas_operation']) for entry in reads.audit(native)] == [
+        ('self.series.items()', True)]
+
+
+def test_a_guarded_read_is_not_in_the_audit():
+    """Contract (ii): a read compiled behind a run-time test is in the build report of lowered reads, not in the
+    audit; only the pandas operation that stays in its native key is."""
+    reads = _audit_harness(table=pd.DataFrame, source=pd.DataFrame, offsets=pd.DataFrame)
+    key = 'self.source.index.get_loc(t)'
+    expression = f'self.table.loc[{key} + self.offsets.index.max(), "rate"]'
     provider = module_name(PROVIDER)
-    compiled = cst.parse_statement(f'return {provider}.f64_1(hold, 0, {key} + limit) '
-                                   f'if {provider}.slot(hold, 0) > 0 else {expression}\n')
+    compiled = _formula([f'return {provider}.f64_1(hold, 0, {key} + limit) '
+                         f'if {provider}.slot(hold, 0) > 0 else {expression}'])
     assert [entry['expression'] for entry in reads.audit(without_fallbacks(compiled))] == [key]
