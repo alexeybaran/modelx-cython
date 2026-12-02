@@ -870,7 +870,6 @@ class ModuleTransformer(m.MatcherDecoratableTransformer, ParentScopeAddin):
             native = without_fallbacks(node)
             cells.read_audit = frames.audit(native)
             cells.read_param_readers = frames.param_readers
-            cells.read_unsampled_lowered = frames.unsampled_lowered
             pandas = self._pandas_reads(native, cls_info, cells)
         else:
             pandas = self._pandas_reads(node, cls_info, cells)
