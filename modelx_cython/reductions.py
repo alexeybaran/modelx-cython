@@ -358,9 +358,8 @@ class GeneralReductions:
             return isinstance(node.expression, (cst.Integer, cst.Float))
         if isinstance(node, cst.Name) and node.value in ('True', 'False', 'None'):
             return True
-        return (isinstance(node, cst.Attribute) and isinstance(node.value, cst.Attribute)
-                and isinstance(node.value.value, cst.Name) and node.value.value.value == 'self'
-                and (self.cls_info.name, node.value.attr.value, node.attr.value) in self.enum_symbols)
+        from .enums import member_key
+        return member_key(node, self.cls_info.name) in self.enum_symbols
 
     def tuple_temps(self, values, lines, mapping, level):
         """Evaluate a literal tuple's elements in order; constants are substituted."""
@@ -486,13 +485,14 @@ class GeneralReductions:
         if (cell is None or arguments(element, count=len(cell.params)) is None
                 or self.kind(element, {}) != 'double' or not self.integer_argument_only(target.value, parts, element)):
             return None
+        from .enums import member_key
         reference, members = None, []
         for value in values:
-            path = (dotted_name(value) or '').split('.')
-            if len(path) != 3 or path[0] != 'self' or reference not in (None, path[1]):
+            key = member_key(value, self.cls_info.name)
+            if key is None or reference not in (None, key[1]):
                 return None
-            reference, member = path[1:]
-            symbol = self.enum_symbols.get((self.cls_info.name, reference, member))
+            reference = key[1]
+            symbol = self.enum_symbols.get(key)
             if symbol is None:
                 return None
             members.append(symbol[1])

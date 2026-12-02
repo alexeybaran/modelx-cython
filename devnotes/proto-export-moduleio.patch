@@ -1,0 +1,127 @@
+From 74aea2adc12ab3ad76a1c185e0bc3f707ce3a8c0 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Wed, 2 Dec 2026 20:35:43 +0000
+Subject: [PATCH] Load user modules held in the model from an exported package
+
+An exported model whose References hold a user module (Model.new_module /
+UserSpace.new_module, ModuleIO) failed on import with KeyError 'ModuleIO':
+the export runtime knew only PandasIO. The runtime now runs the module from
+its source file in the exported package, as ModuleIO does in modelx: under
+the name '<unnamed module>', not registered in sys.modules.
+
+Prototype for the round-5 self-contained enums question.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_019ikg7M85jPWPmV1kwB2oqw
+---
+ modelx/export/_mx_sys.py                  | 28 +++++++++++-
+ modelx/tests/export/test_export_module.py | 54 +++++++++++++++++++++++
+ 2 files changed, 80 insertions(+), 2 deletions(-)
+ create mode 100644 modelx/tests/export/test_export_module.py
+
+diff --git a/modelx/export/_mx_sys.py b/modelx/export/_mx_sys.py
+index 98400a4..aec8e5e 100644
+--- a/modelx/export/_mx_sys.py
++++ b/modelx/export/_mx_sys.py
+@@ -188,12 +188,36 @@ class MiniPandasData(MiniBaseIOSpec):
+             self._value._mx_dataclient = self
+ 
+ 
++class MiniModuleIO(MiniBaseSharedIO):
++
++    def load_io(self, root):
++        pass
++
++
++class MiniModuleData(MiniBaseIOSpec):
++    """A user module held in the model (``new_module``): run from its source file in the export.
++
++    As modelx's ``ModuleIO``, the module is executed from the file under the name
++    ``<unnamed module>`` and is not registered in ``sys.modules``.
++    """
++
++    def load_value(self):
++        from importlib.machinery import SourceFileLoader
++        from importlib.util import spec_from_loader, module_from_spec
++        loader = SourceFileLoader("<unnamed module>", path=str(self._io.load_from))
++        module = module_from_spec(spec_from_loader(loader.name, loader))
++        loader.exec_module(module)
++        return module
++
++
+ io_types = {
+-    'PandasIO': MiniPandasIO
++    'PandasIO': MiniPandasIO,
++    'ModuleIO': MiniModuleIO
+ }
+ 
+ 
+ iospec_types = {
+-    'PandasData': MiniPandasData
++    'PandasData': MiniPandasData,
++    'ModuleData': MiniModuleData
+ }
+ 
+diff --git a/modelx/tests/export/test_export_module.py b/modelx/tests/export/test_export_module.py
+new file mode 100644
+index 0000000..8eed609
+--- /dev/null
++++ b/modelx/tests/export/test_export_module.py
+@@ -0,0 +1,54 @@
++"""A user module held in the model (``new_module``) is loaded by the exported package."""
++import subprocess
++import sys
++import textwrap
++
++import modelx as mx
++
++SOURCE = textwrap.dedent("""\
++    from enum import IntEnum
++
++
++    class Kind(IntEnum):
++        DEATH = 0
++        LAPSE = 1
++
++
++    RATE = 0.5
++    """)
++
++
++def _run(path, code):
++    """Run ``code`` in a new interpreter whose path holds only the export's folder."""
++    done = subprocess.run([sys.executable, '-c', code], cwd=path, capture_output=True, text=True,
++                          env={'PYTHONPATH': str(path), 'PATH': ''})
++    assert done.returncode == 0, done.stderr
++    return done.stdout.split()
++
++
++def test_exported_module_reference(tmp_path):
++    source = tmp_path / 'source'
++    source.mkdir()
++    (source / 'kinds_src.py').write_text(SOURCE, encoding='utf-8')
++    model = mx.new_model('ModuleRef')
++    try:
++        space = model.new_space('Space')
++        space.new_module('kinds', 'kinds.py', source / 'kinds_src.py')
++        space.new_cells('rate', formula='lambda k: kinds.RATE * k')
++        space.new_cells('label', formula='lambda k: kinds.Kind(k).name')
++        space.new_cells('lapse', formula='lambda k: k == kinds.Kind.LAPSE')
++        live = [str(space.rate(2)), space.label(1), str(space.lapse(1))]
++        model.export(tmp_path / 'export' / 'ModuleRef_nomx')
++    finally:
++        model.close()
++    (source / 'kinds_src.py').unlink()      # the export needs no file outside its folder
++
++    read = ('from ModuleRef_nomx import mx_model as m\n'
++            's = m.Space\n'
++            'print(s.rate(2), s.label(1), s.lapse(1), s.kinds.__name__ == "<unnamed module>")')
++    assert _run(tmp_path / 'export', read) == [*live, 'True']
++
++    # the module is read from its file in the exported package
++    module = tmp_path / 'export' / 'ModuleRef_nomx' / 'kinds.py'
++    module.write_text(SOURCE.replace('RATE = 0.5', 'RATE = 0.25'), encoding='utf-8')
++    assert _run(tmp_path / 'export', read)[0] == '0.5'
+-- 
+2.43.0
+

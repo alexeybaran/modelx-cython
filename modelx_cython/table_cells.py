@@ -156,6 +156,16 @@ def vector_cells(cls_info):
     return result
 
 
+def _enum_member(module, qualname, value):
+    """The runtime call giving the IntEnum member of ``value``. A class held in a model module (modelx
+    new_module) is not importable by its module name: it is found by qualname in the compiled package of
+    ``self``, where its module Reference registered it (``enums.register_modules``)."""
+    from modelx_cython.enums import UNNAMED
+    if module == UNNAMED:
+        return f'{RUNTIME}.module_enum_member(self, {qualname!r}, {value})'
+    return f'{RUNTIME}.enum_member({module!r}, {qualname!r}, {value})'
+
+
 def path_of(cls_info, name):
     owners = [part[len(MODULE_PREF):] for part in cls_info.module.fqname.split('.')[1:-1]]
     owners.append(cls_info.name[len(SPACE_PREF):])
@@ -260,7 +270,7 @@ def rewrite_class(cls_info, node, config):
         lines.append(
             f'def {name}(self{", " if params else ""}{params}):\n'
             f'    """The live IntEnum member (D103); compiled code calls ``{mapping[name]}``."""\n'
-            f'    return {RUNTIME}.enum_member({module!r}, {qualname!r}, self.{mapping[name]}({params}))\n')
+            f'    return {_enum_member(module, qualname, f"self.{mapping[name]}({params})")}\n')
     for name, shape in vectors.items():
         params = ', '.join(cls_info.cells[name].params)
         value = f'self.{mapping[name]}({params})'
@@ -321,8 +331,10 @@ class RenameMembers(cst.CSTTransformer):
         self.shown = set()          # (class, Cell, parameter) whose value is used as an object
         self.foreign = []           # (class, Cell, parameter, caller): a member of another class passed to it
         self.constants = {}         # enum constant -> (module, qualname) of its class
+        from modelx_cython.enums import definition_enum
         for (owner, ref, _), (symbol, _) in getattr(module, 'code_enum_symbols', {}).items():
-            enum = getattr(module.classes[owner].refs.get(ref), 'enum', None)
+            enum = (getattr(module.classes[owner].refs.get(ref), 'enum', None) if '.' not in ref
+                    else definition_enum(module.classes[owner], ref))
             if enum:
                 self.constants[symbol] = tuple(enum[:2])
         self.vectors = {cls_name: vector_cells(cls_info) for cls_name, cls_info in module.classes.items()}
@@ -626,9 +638,8 @@ class RenameMembers(cst.CSTTransformer):
     def _member_of(self, enum, expr):
         module, qualname = enum
         self.wrapped += 1
-        return cst.parse_expression(f'{RUNTIME}.enum_member({module!r}, {qualname!r}, _x)').with_changes(
-            args=(cst.Arg(cst.SimpleString(repr(module))), cst.Arg(cst.SimpleString(repr(qualname))),
-                  cst.Arg(expr.with_changes(lpar=(), rpar=()))))
+        call = cst.parse_expression(_enum_member(module, qualname, '_x'))
+        return call.with_changes(args=(*call.args[:-1], cst.Arg(expr.with_changes(lpar=(), rpar=()))))
 
     _TYPED_BUILTINS = {'int', 'float', 'bool', 'abs', 'min', 'max', 'round', 'range', 'len'}
 

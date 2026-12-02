@@ -60,6 +60,33 @@ def enum_member(module, qualname, value):
     member = cls._value2member_map_.get(value)
     return member if member is not None else value      # no member's value: the integer the formula computed
 
+_module_enums = {}  # (top-level package of a compiled model, qualname) -> IntEnum class held in a model module
+
+
+def register_module_enums(space, module, expected):
+    """A module Reference of a compiled Space is bound (modelx new_module): each IntEnum class whose members
+    the build compiled to C constants must still have those members, and is registered by qualname for its
+    compiled package (``module_enum_member``). A module edited after the build raises."""
+    package = type(space).__module__.split('.')[0]
+    for qualname, members in expected.items():
+        cls = module
+        for part in qualname.split('.'):
+            cls = getattr(cls, part, None)
+        found = getattr(cls, '__members__', None)
+        if found is None or {name: int(member) for name, member in found.items()} != members:
+            raise TypeError(f'enum definition {qualname!r} of a model module differs from the one the model was '
+                            'compiled with; rebuild the model')
+        with _lock:
+            _module_enums[package, qualname] = cls
+
+
+def module_enum_member(space, qualname, value):
+    """``enum_member`` for an IntEnum class held in a model module, which has no importable module name."""
+    cls = _module_enums[type(space).__module__.split('.')[0], qualname]
+    member = cls._value2member_map_.get(value)
+    return member if member is not None else value
+
+
 def frame_of(table, path):
     """What a Python caller gets for an internal table, the same object on every request, equal to what
     live modelx returns (D130): the plain DataFrame the table was admitted from (a formula's result or

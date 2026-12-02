@@ -11,9 +11,44 @@ def storage(name):
     return '_mx_definition_' + name
 
 
+UNNAMED = '<unnamed module>'        # the name modelx gives a module held in the model (ModuleIO)
+
+
+def definition_key(node, fields=False):
+    """The enum definition ``node`` names: ``self.<Ref>`` gives 'Ref' (an IntEnum class Reference);
+    ``self.<Ref>.<Class>`` gives 'Ref.Class' (an IntEnum class of a module Reference). With ``fields``,
+    ``self._mx_definition_<Ref>`` counts as ``self.<Ref>``. Else None."""
+    if not isinstance(node, cst.Attribute):
+        return None
+    if isinstance(node.value, cst.Name) and node.value.value == 'self':
+        name = node.attr.value
+        return name[len(storage('')):] if fields and name.startswith(storage('')) else name
+    inner = definition_key(node.value, fields)
+    return f'{inner}.{node.attr.value}' if inner is not None and '.' not in inner else None
+
+
+def member_key(node, owner, fields=False):
+    """(owner, definition, member) of ``<definition>.<member>`` (see definition_key), else None."""
+    if isinstance(node, cst.Attribute) and isinstance(node.value, cst.Attribute):
+        key = definition_key(node.value, fields)
+        if key is not None:
+            return owner, key, node.attr.value
+    return None
+
+
+def definition_enum(cls, key):
+    """(module, qualname, members) of the admitted IntEnum a definition key names in ``cls``, else None."""
+    ref, _, name = key.partition('.')
+    ref = getattr(cls, 'refs', {}).get(ref)
+    if not name:
+        return getattr(ref, 'enum', None) if getattr(ref, 'enum_safe', False) else None
+    return getattr(ref, 'module_enums', {}).get(name)
+
+
 def prepare(module):
     module.code_enum_symbols = {}
     identifiers = Names(module.visitor.wrapper.module)
+    held = {}       # qualname -> members of the classes held in model modules (one class per name)
     for cls in module.classes.values():
         # An enum definition is a Reference whose traced value is an enum-safe IntEnum class
         # (selected by type, no declaration). It is fixed in the compiled model: read-only, and its
@@ -21,15 +56,29 @@ def prepare(module):
         names = tuple(name for name, ref in cls.refs.items()
                       if name not in getattr(cls, 'spaces', ())
                       and getattr(ref, 'enum', None) and getattr(ref, 'enum_safe', False))
-        cls.readonly_refs = names
-        for name in names:
-            ref = cls.refs[name]
+        # A module Reference (modelx new_module) whose module defines such classes is one too: its
+        # classes are reached as ``self.<Ref>.<Class>`` (definition key 'Ref.Class').
+        modules = tuple(name for name, ref in cls.refs.items()
+                        if name not in getattr(cls, 'spaces', ()) and name not in names
+                        and getattr(ref, 'module_enums', None))
+        cls.readonly_refs = names + modules
+        definitions = [(name, cls.refs[name].enum) for name in names]
+        definitions += [(f'{name}.{cls_name}', enum) for name in modules
+                        for cls_name, enum in cls.refs[name].module_enums.items()]
+        for name in (*names, *modules):
             if storage(name) in cls.refs:
                 raise ValueError(f'{cls.fqname}: reserved enum storage name {storage(name)}')
-            for member, value in ref.enum[2].items():
+        for key, enum in definitions:
+            if enum[0] == UNNAMED:
+                # module-held classes are found by qualname in the compiled package (runtime table_cells)
+                seen = held.setdefault(enum[1], enum[2])
+                if seen != enum[2]:
+                    raise ValueError(f'{cls.fqname}: two IntEnum classes named {enum[1]!r} held in model modules '
+                                     'differ; rename one')
+            for member, value in enum[2].items():
                 if -(1 << 31) <= value < (1 << 31):
                     symbol = identifiers.reserve(f'_mx_enum_const_{len(module.code_enum_symbols)}')
-                    module.code_enum_symbols[cls.name, name, member] = symbol, value
+                    module.code_enum_symbols[cls.name, key, member] = symbol, value
 
 
 def declarations(module):
@@ -104,11 +153,8 @@ class Constants(FormulaTransformer):
         if isinstance(node, cst.IfExp):
             body, orelse = self.member_ref(node.body), self.member_ref(node.orelse)
             return body if body is not None and body == orelse else None
-        if (isinstance(node, cst.Attribute) and isinstance(node.value, cst.Attribute)
-                and isinstance(node.value.value, cst.Name) and node.value.value.value == 'self'
-                and (self.cls.name, node.value.attr.value, node.attr.value) in self.symbols):
-            return node.value.attr.value
-        return None
+        key = member_key(node, self.cls.name)
+        return key[1] if key in self.symbols else None
 
     def member_locals(self, node, nodes, assignments, invalid):
         """D83: locals held as C integers bound to the enum module constants.
@@ -175,8 +221,7 @@ class Constants(FormulaTransformer):
         if isinstance(node, cst.IfExp):
             return node.with_changes(body=self.constant(node.body), orelse=self.constant(node.orelse))
         self.count += 1
-        return cst.Name(self.symbols[self.cls.name, node.value.attr.value, node.attr.value][0],
-                        lpar=node.lpar, rpar=node.rpar)
+        return cst.Name(self.symbols[member_key(node, self.cls.name)][0], lpar=node.lpar, rpar=node.rpar)
 
     def leave_Assign(self, before, after):
         if (len(after.targets) == 1 and isinstance(after.targets[0].target, cst.Name)
@@ -231,10 +276,7 @@ class Constants(FormulaTransformer):
         """A non-empty literal tuple whose every element is ``self.<Ref>.<member>`` of a declared
         enum (read only, no count)."""
         return (isinstance(node, cst.Tuple) and bool(node.elements) and all(
-            isinstance(element, cst.Element) and isinstance(element.value, cst.Attribute)
-            and isinstance(element.value.value, cst.Attribute)
-            and isinstance(element.value.value.value, cst.Name) and element.value.value.value.value == 'self'
-            and self.symbols.get((self.cls.name, element.value.value.attr.value, element.value.attr.value))
+            isinstance(element, cst.Element) and self.symbols.get(member_key(element.value, self.cls.name))
             for element in node.elements))
 
     def leave_For(self, before, after):
@@ -311,9 +353,8 @@ class Constants(FormulaTransformer):
                 return node.with_changes(body=body, orelse=orelse)
             self.count = count
             return node
-        if (isinstance(node, cst.Attribute) and isinstance(node.value, cst.Attribute)
-                and isinstance(node.value.value, cst.Name) and node.value.value.value == 'self'):
-            entry = self.symbols.get((self.cls.name, node.value.attr.value, node.attr.value))
+        if (isinstance(node, cst.Attribute) and isinstance(node.value, cst.Attribute)):
+            entry = self.symbols.get(member_key(node, self.cls.name))
             if entry:
                 self.count += 1
                 return cst.Name(entry[0],lpar=node.lpar,rpar=node.rpar)
@@ -434,7 +475,7 @@ class Constants(FormulaTransformer):
         An integer literal, arithmetic or a plain int parameter is not: ``5 is E.A`` is false in
         Python while ``5 == E.A`` may be true."""
         ref = self.member_ref(member) if not isinstance(member, cst.IfExp) else None
-        target = _enum_key(getattr(self.cls, 'refs', {}).get(ref)) if ref else None
+        target = tuple(definition_enum(self.cls, ref)[:2]) if ref and definition_enum(self.cls, ref) else None
         return target is not None and self.enum_of(value, set()) == target
 
     def enum_of(self, node, seen):
@@ -446,7 +487,8 @@ class Constants(FormulaTransformer):
             return None
         name = node.value
         if name in self.enum_locals:
-            return _enum_key(getattr(self.cls, 'refs', {}).get(self.enum_locals[name]))
+            enum = definition_enum(self.cls, self.enum_locals[name])
+            return tuple(enum[:2]) if enum else None
         if name in self.cell.params:
             return _traced_enum(self.cell, name)
         values = getattr(self, 'assignments', {}).get(name)
@@ -466,9 +508,8 @@ class Constants(FormulaTransformer):
             return isinstance(node.expression, (cst.Integer, cst.Float))
         if isinstance(node, cst.Name):
             return node.value not in ('self',)
-        return (isinstance(node, cst.Attribute) and isinstance(node.value, cst.Attribute)
-                and isinstance(node.value.value, cst.Name) and node.value.value.value == 'self'
-                and any(key[:2] == (self.cls.name, node.value.attr.value) for key in self.symbols))
+        key = member_key(node, self.cls.name)
+        return key is not None and any(symbol[:2] == key[:2] for symbol in self.symbols)
 
     def object_membership(self, before, after, comp):
         """``x in (a, b)`` -> ``(x is a or not not (a == x) or x is b or ...)``.
@@ -511,10 +552,8 @@ class Constants(FormulaTransformer):
     def member_tuple(self, node):
         """A literal tuple holding at least one ``self.<Ref>.<name>`` of a declared enum."""
         return isinstance(node, cst.Tuple) and any(
-            isinstance(element, cst.Element) and isinstance(element.value, cst.Attribute)
-            and isinstance(element.value.value, cst.Attribute)
-            and isinstance(element.value.value.value, cst.Name) and element.value.value.value.value == 'self'
-            and any(key[:2] == (self.cls.name, element.value.value.attr.value) for key in self.symbols)
+            isinstance(element, cst.Element) and (key := member_key(element.value, self.cls.name)) is not None
+            and any(symbol[:2] == key[:2] for symbol in self.symbols)
             for element in node.elements)
 
     def decline(self, node, reason):
@@ -551,7 +590,7 @@ class _MemberFields(cst.CSTTransformer):
     """``self.<Ref>.<member>`` of a declared enum -> ``self.<storage>.<member>`` (lexical scope)."""
     def __init__(self, cls_name, symbols):
         super().__init__()
-        self.refs = {ref for owner, ref, _ in symbols if owner == cls_name}
+        self.refs = {ref.partition('.')[0] for owner, ref, _ in symbols if owner == cls_name}
         self.count = 0
 
     def on_visit(self, node):
@@ -610,10 +649,28 @@ def bind_properties(cls, body):
             if names and statement.name.value == '_mx_copy_refs':
                 exact_base = cst.parse_expression(f'type(base_) is {cls.name}')
             statement = statement.visit(Bindings(names, exact_base))
+            if statement.name.value == '_mx_assign_refs':
+                statement = _register_modules(cls, names, statement)
         result.append(statement)
     for name in names:
         result.extend(cst.parse_module(f'@property\ndef {name}(self):\n    return self.{storage(name)}\n').body)
     return tuple(result)
+
+
+def _register_modules(cls, names, function):
+    """``_mx_assign_refs`` that also registers the IntEnum classes of each module definition it binds, with the
+    members they had at build time (runtime ``table_cells.register_module_enums``)."""
+    from .table_cells import RUNTIME
+    calls = []
+    for name in names:
+        held = getattr(cls.refs[name], 'module_enums', None)
+        if held:
+            expected = {enum[1]: enum[2] for enum in held.values()}
+            calls.append(cst.parse_statement(
+                f'{RUNTIME}.register_module_enums(self, self.{storage(name)}, {expected!r})\n'))
+    if not calls:
+        return function
+    return function.with_changes(body=function.body.with_changes(body=(*function.body.body, *calls)))
 
 
 def _enum_key(ref):

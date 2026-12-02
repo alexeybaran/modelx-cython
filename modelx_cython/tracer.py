@@ -45,6 +45,7 @@ import numbers
 import operator
 import enum
 import itertools
+import types
 from enum import IntEnum
 from dataclasses import dataclass
 from contextlib import contextmanager
@@ -523,6 +524,23 @@ class _ReturnTypeMerger:
         return changed or logged or after != before
 
 
+def _enum_safe(value):
+    """An IntEnum class whose members compare, hash and format as their integer values."""
+    return (isinstance(value, type) and issubclass(value, IntEnum)
+            and type(value) is type(IntEnum)
+            and value.__eq__ is int.__eq__ and value.__ne__ is int.__ne__
+            and all(getattr(value, m) is getattr(IntEnum, m)
+                    for m in ('__str__', '__format__', '__repr__', '__hash__')))
+
+
+def _enum_info(value):
+    """(module, qualname, {member: value}) of an IntEnum class not defined in a function, else None."""
+    return ((value.__module__, value.__qualname__,
+             {name: int.__int__(member) for name, member in value.__members__.items()})
+            if isinstance(value, type) and issubclass(value, IntEnum)
+            and '<locals>' not in value.__qualname__ else None)
+
+
 class RuntimeValueInfo:
     """Runtime type information for a single traced value.
 
@@ -544,15 +562,13 @@ class RuntimeValueInfo:
         self.is_math = value is math        # the standard math module (native_math.py)
         from .helper_members import module_helpers
         self.helper_members = module_helpers(value)
-        self.enum_safe = (isinstance(value, type) and issubclass(value, IntEnum)
-                          and type(value) is type(IntEnum)
-                          and value.__eq__ is int.__eq__ and value.__ne__ is int.__ne__
-                          and all(getattr(value, m) is getattr(IntEnum, m)
-                                  for m in ('__str__', '__format__', '__repr__', '__hash__')))
-        self.enum = ((value.__module__, value.__qualname__,
-                      {name: int.__int__(member) for name, member in value.__members__.items()})
-                     if isinstance(value, type) and issubclass(value, IntEnum)
-                     and '<locals>' not in value.__qualname__ else None)
+        self.enum_safe = _enum_safe(value)
+        self.enum = _enum_info(value)
+        # a module held by the Reference (modelx new_module): its enum-safe IntEnum classes, by name
+        self.module_enums = ({name: _enum_info(cls) for name, cls in vars(value).items()
+                              if _enum_safe(cls) and _enum_info(cls) is not None
+                              and cls.__module__ == value.__name__}
+                             if isinstance(value, types.ModuleType) else {})
 
     @classmethod
     def init_mxobj(cls, value, module):

@@ -1149,12 +1149,13 @@ class FrameReads:
 
     def _enum_attribute(self, part):
         """``self.<Enum>.<member>`` (or ``self._mx_definition_<Enum>.<member>``) on an enum Reference."""
-        if not (isinstance(part, cst.Attribute) and isinstance(part.value, cst.Attribute)
-                and isinstance(part.value.value, cst.Name) and part.value.value.value == 'self'):
+        from .enums import definition_enum, member_key
+        key = member_key(part, None, fields=True)
+        if key is None:
             return False
-        ref = part.value.attr.value
-        ref = ref[len('_mx_definition_'):] if ref.startswith('_mx_definition_') else ref
-        return bool(getattr(getattr(self.cls_info, 'refs', {}).get(ref), 'enum', None))
+        if '.' in key[1]:       # an IntEnum class of a module Reference
+            return definition_enum(self.cls_info, key[1]) is not None
+        return bool(getattr(getattr(self.cls_info, 'refs', {}).get(key[1]), 'enum', None))
 
     def code_field(self, hold, level, part, emit=None):
         """The item field holding the code of ``part`` (``emit``, the part with its own reads lowered, is what the hold

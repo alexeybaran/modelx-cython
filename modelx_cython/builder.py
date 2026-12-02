@@ -826,6 +826,7 @@ class CombinedRefInfo:
     is_math: bool = False           # the sampled value was the standard math module
     enum = None
     enum_safe = False
+    module_enums = {}       # a module Reference: {class name: (module, qualname, members)} of its IntEnum classes
 
     def __init__(self, module,
                  cls,
@@ -840,6 +841,7 @@ class CombinedRefInfo:
         if rt_info:
             self.enum = getattr(rt_info, 'enum', None)
             self.enum_safe = getattr(rt_info, 'enum_safe', False)
+            self.module_enums = getattr(rt_info, 'module_enums', {})
 
             if rt_info.mx_class:
                 if rt_info.mx_class.startswith(module + "."):

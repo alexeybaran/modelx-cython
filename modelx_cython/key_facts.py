@@ -284,15 +284,12 @@ class KeyFacts:
         """D79: the module constant of ``self.<Enum>.<member>`` (or its definition field
         ``self._mx_definition_<Enum>.<member>``) when the enum Reference is admitted at build
         (``enums.prepare``: an IntEnum definition, enum_safe, value within C int), else None."""
-        if not (isinstance(expr, cst.Attribute) and isinstance(expr.value, cst.Attribute)
-                and isinstance(expr.value.value, cst.Name) and expr.value.value.value == 'self'):
+        from .enums import member_key
+        key = member_key(expr, getattr(self.cls_info, 'name', None), fields=True)
+        if key is None:
             return None
-        ref = expr.value.attr.value
-        if ref.startswith('_mx_definition_'):
-            ref = ref[len('_mx_definition_'):]
         module = getattr(self.cls_info, 'module', None)
-        entry = (getattr(module, 'code_enum_symbols', None) or {}).get(
-            (getattr(self.cls_info, 'name', None), ref, expr.attr.value))
+        entry = (getattr(module, 'code_enum_symbols', None) or {}).get(key)
         return entry[0] if entry else None
 
     def int_argument(self, expr):
