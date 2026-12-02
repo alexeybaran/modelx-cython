@@ -108,8 +108,7 @@ def increment_backups(
             backup_path.rename(next_backup)
 
 
-def run_sample(model_path: pathlib.Path, sample_path: str, new_model_name: str = None,
-               *, record_reads: bool = False) -> MxCallTraceLogger:
+def run_sample(model_path: pathlib.Path, sample_path: str, new_model_name: str = None) -> MxCallTraceLogger:
     """Run the user's sample script while tracing calls into the model.
 
     Temporarily prepends the model's parent directory to ``sys.path``,
@@ -147,15 +146,7 @@ def run_sample(model_path: pathlib.Path, sample_path: str, new_model_name: str =
             logger=logger,
             max_typed_dict_size=0,
             code_filter= MxCodeFilter()):
-            if record_reads:
-                from . import read_notes
-                with read_notes.recording(module):      # what arrives at each table read (decisions from tracing)
-                    runpy.run_path(sample_path, run_name="__main__")
-                logger.read_notes = dict(read_notes.NOTES)
-                logger.read_notes_json = read_notes.as_json()
-                logger.read_notes_by_text = read_notes.by_text()
-            else:
-                runpy.run_path(sample_path, run_name="__main__")
+            runpy.run_path(sample_path, run_name="__main__")
 
     finally:
         assert sys.path.pop(0) == module_path
@@ -307,8 +298,7 @@ def main_handler(args: argparse.Namespace, stdout: IO[str], stderr: IO[str]) -> 
                 raise FileNotFoundError(f"{e}. Add '--no-spec' to omit the spec file.") from e
 
         spec = TransSpec(d)
-        logger = run_sample(orig_path, args.sample, new_model_name=model_name,
-                            record_reads=spec.policy.prepared_tables)
+        logger = run_sample(orig_path, args.sample, new_model_name=model_name)
         rel_model_path = model_path.relative_to(model_path.parent)
 
         modules = [rel_model_path / (MX_SYS_MOD + ".py")]
@@ -373,7 +363,6 @@ def main_handler(args: argparse.Namespace, stdout: IO[str], stderr: IO[str]) -> 
         # not provably of its C type is typed object in the formula.
         module_infos = {u.module_info.fqname: u.module_info for u in units}
         resolver = build_resolver(module_infos)
-        resolver.read_notes = getattr(logger, 'read_notes_by_text', None) or {}
         cells_kinds, ref_kinds = build_kind_maps(module_infos)
         demote_rebound_params(module_infos, resolver, cells_kinds, ref_kinds)
 
@@ -497,9 +486,6 @@ def main_handler(args: argparse.Namespace, stdout: IO[str], stderr: IO[str]) -> 
                             _logger.warning('table read left on pandas in a per-step cell: %s', warning)
             if policy.strict_tables and per_step:
                 raise HandlerError('strict_tables: table reads left on pandas in per-step cells: ' + '; '.join(per_step))
-        if getattr(logger, 'read_notes_json', None) is not None:
-            (model_path / '_mx_read_notes.json').write_text(json.dumps(logger.read_notes_json, indent=1),
-                                                            encoding='utf-8')
 
     if args.translate_only:
         return 0

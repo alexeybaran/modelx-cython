@@ -37,7 +37,6 @@ import libcst as cst
 
 from .holds import hold_table
 from .native_sources import module_name
-from .read_notes import RAISES, normal, only_raised
 from .syntax import arguments, literal_value
 from .typedefs import INT64_MAX, INT64_MIN
 
@@ -49,9 +48,6 @@ MAX_PARTS = 6
 # displays whose value as a key part (or an argument of asof/searchsorted) selects several rows, never one label
 SEVERAL_ROWS = (cst.List, cst.ListComp, cst.Set, cst.Slice, cst.Tuple, cst.Lambda)
 SEVERAL_ROWS_WHY = 'a key part selects several rows'
-ONLY_RAISED_WHY = 'every evaluation of this place raised in the sample (no evidence of a single-cell read)'
-# kinds of a call's result in the sample (read_notes.kind) that are a single number
-ONE_NUMBER = frozenset(('int', 'float', 'bool'))
 SCALAR_C_TYPES = frozenset(('bint', 'long long', 'double'))
 SCALAR_OPERATORS = (cst.Add, cst.Subtract, cst.Multiply, cst.Divide, cst.FloorDivide, cst.Modulo)
 MUTATORS = frozenset(('__setitem__', '__delitem__', 'update', 'insert', 'pop'))
@@ -90,6 +86,24 @@ def _code(node):
     return cst.Module(body=()).code_for_node(node)
 
 
+def normal(text):
+    """Source text of a node, as both parsers give it: without surrounding spaces and outer parentheses."""
+    text = ' '.join((text or '').split())
+    while text.startswith('(') and text.endswith(')') and _balanced(text[1:-1]):
+        text = text[1:-1].strip()
+    return text
+
+
+def _balanced(text):
+    depth = 0
+    for ch in text:
+        depth += ch in '([{'
+        depth -= ch in ')]}'
+        if depth < 0:
+            return False
+    return depth == 0
+
+
 def _value_read(read):
     """The native read of a cell value in ``read`` (possibly cast to a C type), else None."""
     if (isinstance(read, cst.Call) and _code(read.func) == '_mx_cy.cast' and len(read.args) == 2
@@ -98,23 +112,6 @@ def _value_read(read):
     if isinstance(read, cst.Call) and isinstance(read.func, cst.Attribute) and read.func.attr.value in VALUE_READS:
         return read
     return None
-
-
-class _ReadSources(cst.CSTVisitor):
-    """Source text of the expressions the sample recorder can observe as table reads."""
-
-    def __init__(self):
-        self.texts = set()
-
-    def _expression(self, node):
-        self.texts.add(normal(_code(node)))
-
-    visit_Subscript = visit_Call = visit_Comparison = _expression
-
-    def visit_For(self, node):
-        self._expression(node.iter)
-
-    visit_CompFor = visit_For
 
 
 def _literal_str(node):
@@ -209,15 +206,10 @@ class FrameReads:
         self.ordered_view_type_guard = False
         self.lowered, self.declined = [], []
         self.lowered_nodes = []     # original nodes, including their nested operations
-        # what the sample run saw at each table read of this formula, by the text of the node (read_notes.py)
-        self.notes = (getattr(resolver, 'read_notes', None) or {}).get((cls_info.name, '_f_' + cells.name), {})
         self.lowered_text = set()   # texts of the nodes this formula's rewrite replaced
         self.param_readers = set()  # names of parameterised prefix Cells replaced by a native read
         self.key_count = 0
         self.held_string_selector = None
-
-    def note_of(self, node):
-        return None     # table reads take no decision from the sample's notes (the audit reads the text)
 
     def audit(self, native_node):
         """The table reads and pandas operations this formula leaves on pandas, from its text alone (no sample).
@@ -1956,21 +1948,13 @@ class _Rewrite(cst.CSTTransformer):
                 and isinstance(subscript.value, cst.Attribute) and subscript.value.attr.value in ('loc', 'at'))
 
     def _vector_argument(self, call, arg, view):
-        """Whether the argument of ``X.index.asof(x)`` / ``.searchsorted(x)`` is not one number, so the call stays on
-        pandas (recorded): from the text, a display that selects several rows (as a key part); from tracing, a call
-        whose result in the sample was not a single number (an array, a list, a Series). A call with no note is
-        not vetoed."""
-        why = None
-        if isinstance(arg, SEVERAL_ROWS):
-            why = 'the argument is a display of several values (an array result, never one label)'
-        else:
-            note = self.o.note_of(call)
-            if note is not None and any(len(seen) == 3 and seen[1] == call.func.attr.value
-                                        and seen[2] not in ONE_NUMBER | {RAISES} for seen in note['seen']):
-                why = 'the sample returned more than one number from this call (its argument holds several values)'
-        if why:
-            self._record(call, 'pandas', view.call, why)
-        return why is not None
+        """Whether the argument of ``X.index.asof(x)`` / ``.searchsorted(x)`` is a display that selects several values
+        (as a key part), so the call stays on pandas (recorded). Any other argument is checked at run time."""
+        if not isinstance(arg, SEVERAL_ROWS):
+            return False
+        self._record(call, 'pandas', view.call, 'the argument is a display of several values (an array result, '
+                     'never one label)')
+        return True
 
     def _one_number(self, arg):
         """The C double for an ordered lookup and the label check for a non-integer argument.
@@ -2677,14 +2661,6 @@ class _Rewrite(cst.CSTTransformer):
         self._record(original, 'L8' if value.attr.value == 'iloc' else 'L3', view.call)
         return self._guarded(updated, view, test, read, kind)
 
-    def raised_veto(self, node, receiver):
-        """Decision from tracing: a place whose every evaluation raised in the sample is not lowered (it stays as
-        written, recorded with its reason). A place that also returned in the sample is not vetoed by this."""
-        if not only_raised(self.o.note_of(node)):
-            return False
-        self._record(node, 'pandas', receiver, ONLY_RAISED_WHY)
-        return True
-
     @staticmethod
     def _pandas_value(lowered):
         """The pandas branch of a read lowered to a C scalar, not cast to the C type: the numpy scalar live has."""
@@ -2708,21 +2684,11 @@ class _Rewrite(cst.CSTTransformer):
             # a comparison or boolean mask in the key selects rows by a condition: pandas' own selection
             self._record(original, 'pandas', value, SEVERAL_ROWS_WHY)
             return updated
-        note = o.note_of(original)
-        if note is not None:
-            # decisions from tracing: a read that took a mask, a list or a slice in the sample is not a single-cell
-            # read, whatever its text looks like; it stays on pandas
-            from .read_notes import selects_rows
-            if any(len(seen) == 4 and selects_rows(seen[1]) for seen in note['seen']):
-                self._record(original, 'pandas', value, SEVERAL_ROWS_WHY)
-                return updated
         if (len(parts) == 1 and isinstance(parts[0], cst.Name) and parts[0].value in ('True', 'False')
                 and isinstance(value, cst.Attribute) and value.attr.value in PANDAS_INDEXERS):
             # T-5c: a bool literal as the key of a pandas indexer: Cython compiles X[True] as the integer index 1;
             # the call passes the Python bool, as live does (pandas raises or selects by it)
             return cst.Call(func=cst.Attribute(updated.value, cst.Name('__getitem__')), args=[cst.Arg(parts[0])])
-        if self.raised_veto(original, value):     # (after the bool key: Cython would read X[False] as X[0])
-            return updated
         row = (self.row_local_read(original, updated, parts) or self.row_cell_field(original, updated, parts)
                or self._row_field(original, updated, parts))
         if row is not None:
@@ -2861,9 +2827,6 @@ class _Rewrite(cst.CSTTransformer):
         inner = self.o.facts.int_argument(original)
         if isinstance(inner, cst.Call):
             target = inner         # int(X.index.asof(x)): the place is the asof call
-        if (isinstance(target.func, cst.Attribute) and target.func.attr.value in ('searchsorted', 'asof', 'max', 'min')
-                and self.raised_veto(target, target.func.value)):
-            return updated
         walk = self.index_call(original, updated) or self.level_walk_extreme(original, updated)
         if walk is not None:
             return walk
@@ -3173,8 +3136,6 @@ class _Rewrite(cst.CSTTransformer):
             return updated
         index = target.comparator
         if not (isinstance(index, cst.Attribute) and index.attr.value == 'index'):
-            return updated
-        if self.raised_veto(original, index):
             return updated
         prefix = self.prefix_membership(original, updated, index, target)
         if prefix is not None:
