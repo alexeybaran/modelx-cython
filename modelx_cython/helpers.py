@@ -238,7 +238,7 @@ _BUILTIN_PROVIDERS = {
     'modelx_cython.runtime._native_math', 'modelx_cython.runtime._native_vectors',
     'modelx_cython.runtime._native_streams',
 }
-_SHIPPED_HEADERS = {'modelx_cython._rounding'}
+_SHIPPED_HEADERS = {'modelx_cython._rounding', 'modelx_cython._float_sum_state'}
 _CYTHON_HEADERS = {
     'cython', 'libc.limits', 'libc.math', 'libc.stddef', 'libc.stdint', 'libc.stdlib', 'libc.string',
     'cpython.bool', 'cpython.complex', 'cpython.float', 'cpython.long', 'cpython.mem', 'cpython.number',

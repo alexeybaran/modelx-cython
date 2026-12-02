@@ -642,17 +642,43 @@ class ModuleTransformer(m.MatcherDecoratableTransformer, ParentScopeAddin):
             rounding = NativeRounding()
             node = node.with_changes(body=node.body.visit(rounding))
             self._uses_native_round |= rounding.used
+        # Keep the qualified typed kernels behind the common helper contracts.
+        # The same CST/type facts select their native domain; unsupported source
+        # and values keep ordinary object-capable Cython and current callables.
+        from modelx_cython.reductions import BUILTIN_REDUCTIONS, NativeReductions, has_reduction_contract
+        reductions = None
+        cells.native_reductions = 0
+        cells.exact_reduction_guards = ()
+        builtin_reductions = builtin_keys & BUILTIN_REDUCTIONS
+        if has_reduction_contract(node, cls_info.refs, builtin_reductions):
+            builtin_bounds = all(isinstance(binding, BuiltinAssignment)
+                                 for name in ("range", "min", "max", "abs", "StopIteration", "RuntimeError")
+                                 for binding in scope[name])
+            from modelx_cython.powers import formula_local_kinds, kind_of_type_expr, KIND_INT, KIND_FLOAT
+            param_kinds = ({name: kind_of_type_expr(cells.get_argtype_expr(name, c_style=True, formula=True))
+                            for name in cells.params} if cells.has_args() and cells.has_typeinfo() else {})
+            local_kinds = formula_local_kinds(node, cells.params, self._resolver, self._cells_kinds,
+                                              self._ref_kinds, cls_info.fqname, param_kinds)
+            reductions = NativeReductions(
+                cls_info, cells, self.helper_providers, node, builtin_bounds,
+                builtin_reductions, self.module.code_enum_symbols,
+                formula_kinds={name: {KIND_INT: 'longlong', KIND_FLOAT: 'double'}[kind]
+                               for name, kind in local_kinds.items() if kind in (KIND_INT, KIND_FLOAT)})
+            node = node.visit(reductions)
+            cells.native_tuple_int_loops = getattr(reductions, 'tuple_int_loops', 0)   # diag-scale P3
         enum_comparisons = code_enums.Constants(cls_info, cells, self.module.code_enum_symbols)
         node = node.visit(enum_comparisons)
         cells.native_enum_comparisons = enum_comparisons.comparisons
         cells.native_enum_constants = enum_comparisons.count
         node = self._bind_declared_helpers(node, cls_info, cells)
+        cells.native_helpers = sorted(set(cells.native_helpers))
         node = rewrite_powers(
             node, self._resolver, self._cells_kinds, self._ref_kinds,
             cls_info.fqname, cells,
         )
         from modelx_cython.ordered_arguments import preserve_argument_order
         from modelx_cython.powers import OperandKind, kind_of_type_expr, formula_local_kinds
+        from modelx_cython import native_math
         param_kinds = {name: kind_of_type_expr(cells.get_argtype_expr(name, c_style=True, formula=True))
                        for name in cells.params} if cells.has_args() and cells.has_typeinfo() else {}
         # locals proven of one kind by every assignment: `k = calendar_year(t) - year`
@@ -665,11 +691,11 @@ class ModuleTransformer(m.MatcherDecoratableTransformer, ParentScopeAddin):
                                    cls_info.fqname, local_kinds)
         node = preserve_argument_order(node,
             native_result=cells.get_rettype_expr(c_style=True) in ('double', 'long long', 'bint'),
-            operand_kind=operand_kind)
+            operand_kind=operand_kind,
+            cells=cells, providers=self.helper_providers, math_refs=native_math.math_references(cls_info))
         from modelx_cython import space_results
         if self._resolver is not None:
             node, _ = space_results.lower(node, cls_info, cells, scope, operand_kind, self._pin_held_item)
-        from modelx_cython import native_math
         node, lowered = native_math.lower(node, cls_info, cells)
         self._math_calls += lowered
         if self._native_collect_shapes:

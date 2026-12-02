@@ -78,11 +78,13 @@ def describe(module_infos):
                     'table_reads_untyped': getattr(cell, 'table_reads_untyped', []),
                     'record_reads_untyped': getattr(cell, 'record_reads_untyped', []),
                     'table_reads_keys': getattr(cell, 'table_reads_keys', []),
+                    'native_reductions': getattr(cell, 'native_reductions', 0),
                     'native_enum_comparisons': getattr(cell, 'native_enum_comparisons', 0),
                     'native_enum_constants': getattr(cell, 'native_enum_constants', 0),
                     'row_fields_inlined': getattr(cell, 'row_fields_inlined', 0),   # diag-run8 F3
                     'row_cell_inlined': getattr(cell, 'row_cell_inlined', False),
                     'row_cell_kept': getattr(cell, 'row_cell_kept', None),
+                    'native_tuple_int_loops': getattr(cell, 'native_tuple_int_loops', 0),
                     'native_expressions': sum(getattr(cell, key, 0) for key in (
                         'reductions_native', 'enum_memberships', 'math_native')),
                     'expressions_untyped': expressions_untyped(cell),
@@ -268,6 +270,9 @@ def slow_paths(cell, cache):
         except Exception:       # an axis without bounds: the cache kind alone
             pass
         entries.append({'kind': 'hash-cache', 'detail': detail, 'per_step': per_step})
+    for entry in getattr(cell, 'reductions_object', ()) or ():
+        entries.append({'kind': 'reduction-on-objects', 'detail': f"line {entry['line']}: {entry['expr']}: "
+                        f"{entry['reason']}", 'per_step': per_step})
     for key in getattr(cell, 'table_reads_keys', ()) or ():
         if 'object (' in key:
             entries.append({'kind': 'table-key-object', 'detail': key, 'per_step': per_step})
