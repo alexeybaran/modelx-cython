@@ -404,6 +404,9 @@ def main_handler(args: argparse.Namespace, stdout: IO[str], stderr: IO[str]) -> 
                                                 infer_types=policy.infer_types)
             from modelx_cython.locked_entries import lower_locked_entries
             state = lower_locked_entries(state, u.module_info)
+            # api-tables (D101a, D103): the last pass, after every pass that looks cells up by name
+            from modelx_cython import table_cells
+            state = state.replace(table_cells.finish(state.syntax, u.module_info))
             translated_modules[u.fqname] = state
             # the printed text must mean the tree the passes built (no dropped parentheses)
             from modelx_cython import reparse_check

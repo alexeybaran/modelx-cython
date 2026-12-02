@@ -69,6 +69,8 @@ from modelx_cython.powers import rewrite_powers
 from modelx_cython.inline_entries import add_inline_entries, allows_exact_receiver
 from modelx_cython.cell_entries import CacheHit, DenseEntry, dense_condition
 from modelx_cython import numeric_cache
+from modelx_cython import enums as code_enums
+from modelx_cython import table_cells
 from modelx_cython import holds
 from modelx_cython import value_storage
 
@@ -190,6 +192,9 @@ class PXDGenerator:
             stmts.append(f'from {self.package} cimport {module_name(provider)}')
         for ci in self.module.cimports:
             stmts.append(f"cimport {ci}")
+        enum_declarations = code_enums.declarations(self.module)
+        if enum_declarations:
+            stmts.append(enum_declarations)
         return "\n".join(stmts)
 
     @cached_property
@@ -288,6 +293,8 @@ class PXDGenerator:
         decl_stmts = []
         if cls_name in self.module.visitor.dynamic_ref_classes:
             decl_stmts.append("cdef dict __dict__\n")
+        for name in getattr(cls_info, 'readonly_refs', ()):
+            decl_stmts.append(f'cdef object {code_enums.storage(name)}\n')
         # What an item holds from shared inputs (holds.HoldTable)
         decl_stmts.extend(holds.pxd_declarations(cls_info))
         for cells in cls_info.cells.values():
@@ -347,6 +354,7 @@ class PXDGenerator:
         """
 
         cls_info = self.module.classes[cls_name]
+        renamed = table_cells.module_renames(self.module)[cls_name]
         decl_stmts = []
         for ref in cls_info.refs.values():
 
@@ -355,8 +363,14 @@ class PXDGenerator:
             if ref.name in cls_info.spaces:
                 # declared below as a child space
                 continue
+            if ref.name in getattr(cls_info, 'readonly_refs', ()):
+                continue
 
-            stmt = f"cdef public {ref.get_type_expr(c_style=True)} {ref.name}\n"
+            visibility = "public "      # as upstream: every Reference is a plain attribute
+            name = renamed.get(ref.name, ref.name)
+            if name != ref.name:
+                visibility = ""     # api-tables (D101a): stored renamed; a property serves Python
+            stmt = f"cdef {visibility}{ref.get_type_expr(c_style=True)} {name}\n"
             decl_stmts.append(stmt)
 
         # Declare child spaces
@@ -484,8 +498,10 @@ class PXDGenerator:
                 parameters = self._add_param_type_hints(
                     cls_name=cls_name, cells_name=cells.name
                 )
+                # api-tables (D101a): a table cell's C entry is renamed; a property serves Python
+                entry = table_cells.module_renames(self.module)[cls_name].get(cells.name, cells.name)
                 decl_stmts.append(
-                    f"cpdef {rettype} {cells.name}({parameters})\n"
+                    f"cpdef {rettype} {entry}({parameters})\n"
                 )
             else:
                 parameters = self._add_param_type_hints(
@@ -573,6 +589,7 @@ class ModuleTransformer(m.MatcherDecoratableTransformer, ParentScopeAddin):
         self.function_origins = {}      # {private entry of an uncached Cell: (class, Cell)}
         self.entry_domains = {}         # {private entry of an uncached Cell: its argument domain}
         self.helper_providers.update(numeric_cache.providers(module))
+        code_enums.prepare(module)
 
     def _compact_spill(self, cells, cls_name, source):
         index = len(self._cold_spills)
@@ -603,6 +620,10 @@ class ModuleTransformer(m.MatcherDecoratableTransformer, ParentScopeAddin):
             rounding = NativeRounding()
             node = node.with_changes(body=node.body.visit(rounding))
             self._uses_native_round |= rounding.used
+        enum_comparisons = code_enums.Constants(cls_info, cells, self.module.code_enum_symbols)
+        node = node.visit(enum_comparisons)
+        cells.native_enum_comparisons = enum_comparisons.comparisons
+        cells.native_enum_constants = enum_comparisons.count
         node = self._bind_declared_helpers(node, cls_info, cells)
         node = rewrite_powers(
             node, self._resolver, self._cells_kinds, self._ref_kinds,
@@ -693,6 +714,7 @@ class ModuleTransformer(m.MatcherDecoratableTransformer, ParentScopeAddin):
                 cst.parse_statement(
                     f"import cython as {CY_MOD}", config=updated_node.config_for_parsing
                 ),
+                cst.parse_statement(table_cells.IMPORT, config=updated_node.config_for_parsing),
                 *updated_node.body,
             )
         )
@@ -817,7 +839,7 @@ class ModuleTransformer(m.MatcherDecoratableTransformer, ParentScopeAddin):
                     continue
 
                 stmt = cst.parse_statement(
-                    f"{ref.name}: {ref.get_type_expr()}",
+                    f"{code_enums.storage(ref.name) if ref.name in getattr(self.module.classes[cls_name], 'readonly_refs', ()) else ref.name}: {ref.get_type_expr()}",
                     config=self._module_node.config_for_parsing,
                 )
                 if is_first:
@@ -854,6 +876,8 @@ class ModuleTransformer(m.MatcherDecoratableTransformer, ParentScopeAddin):
                               for line in holds.py_declarations(self.module.classes[cls_name]))
             decl_stmts.extend(cst.parse_statement(line)
                               for line in value_storage.py_declarations(self.module.classes[cls_name]))
+            updated_node = updated_node.with_changes(body=updated_node.body.with_changes(
+                body=code_enums.bind_properties(self.module.classes[cls_name], updated_node.body.body)))
             decorator = cst.Decorator(
                 decorator=cst.Attribute(value=cst.Name(CY_MOD), attr=cst.Name("cclass"))
             )

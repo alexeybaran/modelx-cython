@@ -65,6 +65,8 @@ def describe(module_infos):
                         axis.key: [int(axis.lower), int(axis.stop)] for axis in cell.associative_logical_axes
                     } if cache in ('native-numeric-keys', 'dictionary') else {},
                     'declared_sizes': _declared_sizes(cls, cell) if cache != 'none' else {},
+                    'enum_domains': {name: f'{e[0]}.{e[1]} ({e[2]} members)' for name, e
+                                     in getattr(getattr(cell, '_rt', None), 'enum_args', {}).items()},
                     'numeric_primary_capacity': primary_capacity(cell)
                     if cache == 'native-numeric-keys' else 0,
                     'power_memo': bool(getattr(cell, 'power_memo', None)),
@@ -72,11 +74,15 @@ def describe(module_infos):
                     if cache == 'dense' else [],
                     'exact_spill': cache == 'dense' and bool(cell.has_dense_spill),
                     'native_helpers': getattr(cell, 'native_helpers', []),
-                    'native_expressions': getattr(cell, 'math_native', 0),
-                    'expressions_untyped': getattr(cell, 'math_untyped', []),
+                    'native_enum_comparisons': getattr(cell, 'native_enum_comparisons', 0),
+                    'native_enum_constants': getattr(cell, 'native_enum_constants', 0),
+                    'native_expressions': sum(getattr(cell, key, 0) for key in (
+                        'reductions_native', 'enum_memberships', 'math_native')),
+                    'expressions_untyped': expressions_untyped(cell),
                     'guarded_integer_ops': getattr(cell, 'guarded_integer_ops', 0),
                     'object_locals': [{'local': name, 'reason': 'compared by identity (is / is not)'}
                                       for name in getattr(cell, 'python_object_locals', ())],
+                    'expressions_object': expressions_object(cell),
                     'cache_detail': cache_detail(cell, cache),
                     'slow_paths': slow_paths(cell, cache),
                     'reasons': reasons or ['original Cython representation'],
@@ -259,3 +265,22 @@ def slow_paths(cell, cache):
         entries.append({'kind': 'object-return', 'detail': 'returns a Python object on every call '
                         '(boxed at the cell boundary)', 'per_step': per_step})
     return entries
+
+
+def expressions_untyped(cell):
+    """Expression forms (W1.4) left to the interpreter: reductions, n-argument
+    min/max, enum membership and math calls, each with its line and reason."""
+    entries = [entry for key in ('reductions_untyped', 'enum_untyped', 'minmax_untyped', 'math_untyped')
+               for entry in getattr(cell, key, ())]
+    return sorted(entries, key=lambda entry: (entry['line'], entry['form'], entry['expr']))
+
+
+def expressions_object(cell):
+    """Built-in forms (W1.8) compiled with comparisons or calls on Python objects, because
+    an operand's class is not known at build time; each with its line and the operand
+    classes. They no longer call the built-in."""
+    entries = [entry for key in ('reductions_object', 'enum_object', 'math_object')
+               for entry in getattr(cell, key, ())]
+    return sorted(entries, key=lambda entry: (entry['line'], entry['form'], entry['expr']))
+
+

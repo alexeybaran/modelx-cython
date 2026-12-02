@@ -43,7 +43,9 @@ import pathlib
 import random
 import numbers
 import operator
+import enum
 import itertools
+from enum import IntEnum
 from dataclasses import dataclass
 from contextlib import contextmanager
 from types import CodeType, FrameType, MemberDescriptorType
@@ -171,6 +173,7 @@ class RuntimeCellsInfo:     # TODO: Create base class RuntimeBaseMemberInfo
         self.min_args = {}
         self.observed_min_args = {}
         self.observed_max_args = {}
+        self.enum_args = {}         # argument -> (module, qualname, member count) of its IntEnum
         if receiver_calls is None:
             receiver_calls = {}
             for trace in traces:
@@ -242,6 +245,7 @@ class RuntimeCellsInfo:     # TODO: Create base class RuntimeBaseMemberInfo
                     self.arg_types[arg] = tp
                     if issubclass(tp, numbers.Integral):
                         self.max_args[arg] = val
+                        self._widen_to_enum(arg, tp)
                     break
             elif all(issubclass(tp, numbers.Integral) for tp in type_val.keys()):
                 self.arg_types[arg] = numbers.Integral
@@ -257,6 +261,23 @@ class RuntimeCellsInfo:     # TODO: Create base class RuntimeBaseMemberInfo
                     _logger.info(f"varying types given to argument '{arg}' in {self.fqname}: {msg}")
 
                 self.arg_types[arg] = object
+
+    def _widen_to_enum(self, arg, tp):
+        """An argument whose every traced value is a member of one IntEnum class can take any
+        member: its domain is the class's member values, not the members the sample used."""
+        if not (issubclass(tp, enum.IntEnum) and '<locals>' not in tp.__qualname__):
+            return
+        values = [int(member) for member in tp]
+        if not values or not all(-(1 << 63) <= v < (1 << 63) for v in values):
+            return
+        low, high = min(values), max(values)
+        self.max_args[arg] = max(self.max_args[arg], high)
+        self.min_args[arg] = min(self.min_args.get(arg, 0), low)
+        self.observed_min_args[arg] = min(self.observed_min_args.get(arg, low), low)
+        self.observed_max_args[arg] = max(self.observed_max_args.get(arg, high), high)
+        if low < 0:
+            self.has_negative_args = True
+        self.enum_args[arg] = (tp.__module__, tp.__qualname__, len(values))
 
     def _init_ret_type(self, traces):
         """Merge observed return types into one ReturnTypeInfo,
@@ -475,6 +496,15 @@ class RuntimeValueInfo:
         self.is_math = value is math        # the standard math module (native_math.py)
         from .helper_members import module_helpers
         self.helper_members = module_helpers(value)
+        self.enum_safe = (isinstance(value, type) and issubclass(value, IntEnum)
+                          and type(value) is type(IntEnum)
+                          and value.__eq__ is int.__eq__ and value.__ne__ is int.__ne__
+                          and all(getattr(value, m) is getattr(IntEnum, m)
+                                  for m in ('__str__', '__format__', '__repr__', '__hash__')))
+        self.enum = ((value.__module__, value.__qualname__,
+                      {name: int.__int__(member) for name, member in value.__members__.items()})
+                     if isinstance(value, type) and issubclass(value, IntEnum)
+                     and '<locals>' not in value.__qualname__ else None)
 
     @classmethod
     def init_mxobj(cls, value, module):
