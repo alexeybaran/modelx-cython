@@ -57,11 +57,12 @@ import libcst as cst
 from libcst._flatten_sentinel import FlattenSentinel
 from libcst._nodes.module import Module
 from libcst._nodes.statement import BaseStatement, ClassDef
-from libcst.metadata.scope_provider import BuiltinAssignment
 from libcst._removal_sentinel import RemovalSentinel
 import libcst.matchers as m
 from libcst.metadata import ParentNodeProvider, ScopeProvider, GlobalScope, ClassScope
+from libcst.metadata.scope_provider import BuiltinAssignment
 
+from modelx_cython import vectors
 from modelx_cython.parser import ParentScopeAddin
 from modelx_cython.builder import ModuleInfo, CombinedCellsInfo
 from modelx_cython.config import TransSpec
@@ -187,8 +188,9 @@ class PXDGenerator:
         with newlines.
         """
         stmts = []
-        from modelx_cython.native_sources import module_name
-        for provider in sorted(numeric_cache.providers(self.module)):
+        from modelx_cython.helpers import module_name
+        from modelx_cython import vectors
+        for provider in sorted(numeric_cache.providers(self.module) | vectors.providers(self.module)):
             stmts.append(f'from {self.package} cimport {module_name(provider)}')
         for ci in self.module.cimports:
             stmts.append(f"cimport {ci}")
@@ -295,7 +297,7 @@ class PXDGenerator:
             decl_stmts.append("cdef dict __dict__\n")
         for name in getattr(cls_info, 'readonly_refs', ()):
             decl_stmts.append(f'cdef object {code_enums.storage(name)}\n')
-        # What an item holds from shared inputs (holds.HoldTable)
+        # R-4: what an item holds from shared inputs (holds.HoldTable)
         decl_stmts.extend(holds.pxd_declarations(cls_info))
         if getattr(self.module.spec.policy, 'prepared_tables', False):
             decl_stmts.extend(table_cells.pxd_declarations(cls_info))     # T-4.2
@@ -326,6 +328,8 @@ class PXDGenerator:
 
                 elif cells.uses_native_numeric_cache:
                     decl_stmts.append(f'cdef {numeric_cache.storage(cells)} {VAR_PREF + cells.name}\n')
+                elif cells.uses_vector_cache:
+                    decl_stmts.append(f'cdef {vectors.CACHE_TYPE} {VAR_PREF + cells.name}\n')
                 else:
                     decl_stmts.append(f"cdef dict {VAR_PREF + cells.name}\n")
             else:
@@ -588,9 +592,12 @@ class ModuleTransformer(m.MatcherDecoratableTransformer, ParentScopeAddin):
         self._uses_native_round = False
         self.dense_entries = {}
         self.formula_entries = {}
-        self.function_origins = {}      # {private entry of an uncached Cell: (class, Cell)}
-        self.entry_domains = {}         # {private entry of an uncached Cell: its argument domain}
+        self.function_origins = {}      # D139: {private entry of an uncached Cell: (class, Cell)}
+        self.entry_domains = {}         # D139b: {private entry of an uncached Cell: its argument domain}
         self.helper_providers.update(numeric_cache.providers(module))
+        from modelx_cython import vectors
+        self.helper_providers.update(vectors.providers(module))
+        self._vector_counter = [0]
         code_enums.prepare(module)
 
     def _compact_spill(self, cells, cls_name, source):
@@ -612,13 +619,15 @@ class ModuleTransformer(m.MatcherDecoratableTransformer, ParentScopeAddin):
         See :mod:`modelx_cython.powers`; the node is returned unchanged
         when no operand pair can be typed.
         """
-        from modelx_cython import held_arrays
+        from modelx_cython import vectors, held_arrays
         builtin_keys = {name for name in ("all", "any", "sum", "min", "max", "float", "int", "round", "range",
                                          "zip", "str", "type")
                         if scope[name] and all(isinstance(binding, BuiltinAssignment)
                                                for binding in scope[name])}
         # a typed-memoryview Cell read by subscript is held per item (no slice copy per evaluation)
         node = held_arrays.lower(node, cls_info, cells, self._held_arrays)
+        node = vectors.lower(node, cls_info, cells, scope, self._vector_counter, self.module,
+                             self._ref_kinds.get(cls_info.fqname, {}))
         before_frames = node
         node = self._table_reads_with_row_fields(node, cls_info, cells, builtin_keys)
         exact_scope = before_frames if getattr(cells, 'ordered_view_type_guard', False) else node
@@ -663,14 +672,14 @@ class ModuleTransformer(m.MatcherDecoratableTransformer, ParentScopeAddin):
         cells.native_helpers = sorted(set(cells.native_helpers))
         node = rewrite_powers(
             node, self._resolver, self._cells_kinds, self._ref_kinds,
-            cls_info.fqname, cells,
+            cls_info.fqname, cells, builtin_float='float' in builtin_keys,
         )
         from modelx_cython.ordered_arguments import preserve_argument_order
         from modelx_cython.powers import OperandKind, kind_of_type_expr, formula_local_kinds
         from modelx_cython import native_math
         param_kinds = {name: kind_of_type_expr(cells.get_argtype_expr(name, c_style=True, formula=True))
                        for name in cells.params} if cells.has_args() and cells.has_typeinfo() else {}
-        # locals proven of one kind by every assignment: `k = calendar_year(t) - year`
+        # locals proven of one kind by every assignment (D59): `k = calendar_year(t) - year`
         # then `base ** k` is an integer exponent, as the same expression written inline is
         # analysed on the first read: most formulas have no operand the passes below classify
         local_kinds = _FirstRead(lambda: {**formula_local_kinds(
@@ -687,6 +696,9 @@ class ModuleTransformer(m.MatcherDecoratableTransformer, ParentScopeAddin):
             node, _ = space_results.lower(node, cls_info, cells, scope, operand_kind, self._pin_held_item)
         node, lowered = native_math.lower(node, cls_info, cells)
         self._math_calls += lowered
+        # D110 P1: a local bound once to an item of a typed ItemSpace Reference is declared its class
+        from modelx_cython.item_locals import type_item_locals
+        node, cells.typed_item_locals = type_item_locals(node, cls_info, self.module)
         return node
 
     def _table_reads(self, node, cls_info, cells, builtin_keys, *, row_inline=None):
@@ -974,7 +986,7 @@ class ModuleTransformer(m.MatcherDecoratableTransformer, ParentScopeAddin):
         # cimports for child spaces
         parent = ".".join(self.module.fqname.split(".")[:-1])
         stmts = []
-        from modelx_cython.native_sources import module_name
+        from modelx_cython.helpers import module_name
         from modelx_cython.exceptions import NumericExceptions
         if self._uses_native_round:
             from modelx_cython.rounding import ROUND_BINDING
@@ -1017,7 +1029,7 @@ class ModuleTransformer(m.MatcherDecoratableTransformer, ParentScopeAddin):
             from modelx_cython.space_results import pin_function
             pins = [pin_function(name, *key) for key, name in self._held_pins.items()]
             module = module.with_changes(body=(*module.body, *pins))
-        # One root construction and release per compiled ItemSpace class
+        # D116: one root construction and release per compiled ItemSpace class (collect and direct)
         from modelx_cython import item_roots
         roots = [fn for name in sorted(self.module.visitor.itemspace_classes) if name in self.module.classes
                  for fn in item_roots.functions(name)]
@@ -1037,13 +1049,13 @@ class ModuleTransformer(m.MatcherDecoratableTransformer, ParentScopeAddin):
             # serializer; the module directive also works in pure-Python mode.
             directives.append('auto_pickle=True')
         if self.module.spec.policy.infer_types:
-            # Spec key infer_types: C integer inference in generated model modules; providers keep
+            # M1 (spec key infer_types): C integer inference in generated model modules; providers keep
             # their own directives.
             directives.append('infer_types=True')
         if directives:
             module = module.with_changes(header=(
                 cst.EmptyLine(comment=cst.Comment('# cython: ' + ', '.join(directives))), *module.header))
-        # C functions returning a C number propagate exceptions (exceptval)
+        # api-tables (D101a): rename the C members of table cells and table References
         return module.visit(NumericExceptions())
 
     def leave_ClassDef(
@@ -1090,6 +1102,8 @@ class ModuleTransformer(m.MatcherDecoratableTransformer, ParentScopeAddin):
                     elif cells.uses_native_numeric_cache:
                         decl_stmts.append(cst.parse_statement(
                             f'{VAR_PREF + cells.name}: {numeric_cache.storage(cells)}\n'))
+                    elif cells.uses_vector_cache:
+                        decl_stmts.append(cst.parse_statement(f'{VAR_PREF + cells.name}: {vectors.CACHE_TYPE}\n'))
                     else:
                         decl_stmts.append(
                             cst.parse_statement(
@@ -1189,7 +1203,7 @@ class ModuleTransformer(m.MatcherDecoratableTransformer, ParentScopeAddin):
         """Remove ``self._v_*`` and ``self._has_*`` assignments from
         the ``__init__`` body of a space class.
 
-        The dict caches of a locked class are the exception: their
+        The dict caches of a locked or collect-shared class are the exception: their
         ``self._v_<name> = {}`` stays, so that the dict exists before any
         thread calls the cells, instead of being created lazily on first
         use by :meth:`_add_dict_assign`, which several threads could do
@@ -1350,6 +1364,9 @@ class ModuleTransformer(m.MatcherDecoratableTransformer, ParentScopeAddin):
                         initializers.append(cst.parse_statement(
                             f'self._v_{cell.name} = {numeric_cache.constructor(cell)}\n'
                         ))
+                    elif cell.uses_vector_cache:
+                        initializers.append(cst.parse_statement(
+                            f'self._v_{cell.name} = {vectors.cache_constructor(cell)}\n'))
                 return updated_node.with_changes(body=updated_node.body.with_changes(
                     body=(*updated_node.body.body, *initializers)))
 
@@ -1592,6 +1609,8 @@ class ModuleTransformer(m.MatcherDecoratableTransformer, ParentScopeAddin):
                             _logger.warning(warning)
                         if (warning := use_warning(cells)) is not None:
                             _logger.warning(warning)
+                    elif cells.uses_vector_cache:
+                        body = vectors.cache_body(cells)
                     else:
                         if cells.is_locked:
                             # __init__ installs the dict before any worker can read it.
@@ -1680,7 +1699,7 @@ class ModuleTransformer(m.MatcherDecoratableTransformer, ParentScopeAddin):
         """The body of a zero-argument cached cells of a Space shared by threads and not locked.
 
         An instance of a Space that is not an ItemSpace (or that has dynamic References) can be
-        read by several threads at once, e.g. the Data Space by several worker threads. The
+        read by several threads at once, e.g. the Data Space by the workers of a collect. The
         value is published once: a thread that misses runs the formula without a lock, then
         stores the value and the flag inside ``cython.critical_section`` on the instance, only
         if no other thread has stored one, so the field is written once and never cleared under
@@ -1752,12 +1771,12 @@ class ModuleTransformer(m.MatcherDecoratableTransformer, ParentScopeAddin):
 
 
 def _releasing_delitem(node, cls_name):
-    """Deleting an item also breaks the item's references to itself.
+    """D114 item 4: deleting an item also breaks the item's references to itself.
 
     The exported ``__delitem__`` is ``del self._mx_itemspaces[item]``. An item holds itself in
     ``_space`` and ``_mx_roots``, so without this it is freed only by the cyclic GC. The removed item,
-    when it is a compiled item without child Spaces or items of its own, is cleared
-    (``_mx_cells``, ``_mx_roots``, ``_space``) by ``item_roots.release_item``, which the
+    when it is a compiled item without child Spaces or items of its own, is cleared as collect clears
+    its reused root (``_mx_cells``, ``_mx_roots``, ``_space``) by ``item_roots.release_item``, which the
     whole-model clear shares; it is then freed by its reference count.
     Any other body is left as exported. The KeyError for a missing key is unchanged (``dict.pop``).
     """
@@ -1802,7 +1821,7 @@ def _locked_item_build(statements):
 
 
 def _fast_item_call(node, cls_name):
-    """A new item of a top-level Space without child Spaces is built without the generic walk.
+    """D114 item 6: a new item of a top-level Space without child Spaces is built without the generic walk.
 
     The exported ``__call__`` walks the new root and its base in step (``zip(_mx_walk(), _mx_walk())``),
     copies References, applies the roots' and its own parameters and extends ``_mx_roots``. When the
