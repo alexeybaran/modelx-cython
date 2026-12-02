@@ -44,3 +44,8 @@ def test_definition_keys_of_member_reads():
     assert member_key(_expr('self._mx_definition_enums.Kind.DEATH'), 'C', fields=True) == ('C', 'enums.Kind',
                                                                                           'DEATH')
     assert definition_key(_expr('self.enums')) == 'enums'
+
+
+def test_an_importable_module_is_not_a_definition():
+    import http
+    assert RuntimeValueInfo(http).module_enums == {}        # http defines HTTPStatus; it is left as it is

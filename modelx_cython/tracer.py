@@ -524,6 +524,12 @@ class _ReturnTypeMerger:
         return changed or logged or after != before
 
 
+def _model_module(value):
+    """A module held in the model (modelx new_module, ModuleIO): run under the name ``<unnamed module>``,
+    never imported. An importable module held by a Reference (``np``, ``math``) is left as it is."""
+    return isinstance(value, types.ModuleType) and value.__name__ == '<unnamed module>'
+
+
 def _enum_safe(value):
     """An IntEnum class whose members compare, hash and format as their integer values."""
     return (isinstance(value, type) and issubclass(value, IntEnum)
@@ -568,7 +574,7 @@ class RuntimeValueInfo:
         self.module_enums = ({name: _enum_info(cls) for name, cls in vars(value).items()
                               if _enum_safe(cls) and _enum_info(cls) is not None
                               and cls.__module__ == value.__name__}
-                             if isinstance(value, types.ModuleType) else {})
+                             if _model_module(value) else {})
 
     @classmethod
     def init_mxobj(cls, value, module):
