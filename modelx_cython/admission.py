@@ -33,6 +33,8 @@ def describe(module_infos):
                     cache = 'dense'
                 elif cell.uses_native_numeric_cache:
                     cache = 'native-numeric-keys'
+                elif cell.uses_vector_cache:
+                    cache = 'vector-dense'
                 else:
                     cache = 'dictionary'
                 reasons = []
@@ -73,12 +75,14 @@ def describe(module_infos):
                     'dense_offsets': [int(offset) for offset in cell.cache_offsets]
                     if cache == 'dense' else [],
                     'exact_spill': cache == 'dense' and bool(cell.has_dense_spill),
+                    'nogil_qualified': False,
                     'native_helpers': getattr(cell, 'native_helpers', []),
                     'table_reads_typed': getattr(cell, 'table_reads_typed', 0),
                     'table_reads_untyped': getattr(cell, 'table_reads_untyped', []),
                     'record_reads_untyped': getattr(cell, 'record_reads_untyped', []),
                     'table_reads_keys': getattr(cell, 'table_reads_keys', []),
                     'native_reductions': getattr(cell, 'native_reductions', 0),
+                    **({'collect_outputs': cell.collect_leaves} if getattr(cell, 'collect_leaves', None) else {}),
                     'native_enum_comparisons': getattr(cell, 'native_enum_comparisons', 0),
                     'native_enum_constants': getattr(cell, 'native_enum_constants', 0),
                     'row_fields_inlined': getattr(cell, 'row_fields_inlined', 0),   # diag-run8 F3
@@ -88,10 +92,12 @@ def describe(module_infos):
                     'native_expressions': sum(getattr(cell, key, 0) for key in (
                         'reductions_native', 'enum_memberships', 'math_native')),
                     'expressions_untyped': expressions_untyped(cell),
+                    'powers_in_loops': list(getattr(cell, 'powers_in_loops', ())),
                     'guarded_integer_ops': getattr(cell, 'guarded_integer_ops', 0),
                     'object_locals': [{'local': name, 'reason': 'compared by identity (is / is not)'}
                                       for name in getattr(cell, 'python_object_locals', ())],
                     'expressions_object': expressions_object(cell),
+                    **({'vectors': cell.vector_report} if getattr(cell, 'vector_report', None) else {}),
                     'cache_detail': cache_detail(cell, cache),
                     'slow_paths': slow_paths(cell, cache),
                     'reasons': reasons or ['original Cython representation'],
@@ -121,7 +127,7 @@ OVER_LIMIT_WARNING = ('{cell}: window {window} (traced {ranges}) = {count:,} ent
 
 
 def over_limit_warning(cell):
-    """The build warning for a hash-cached Cell whose integer window exceeds the dense limit, else None."""
+    """D135: the build warning for a hash-cached Cell whose integer window exceeds the dense limit, else None."""
     if not (cell.has_args() and cell.has_typeinfo() and cell.uses_native_numeric_cache and cell.is_int_args):
         return None
     from .automatic import max_dense_entries
@@ -207,8 +213,8 @@ def store_reason(cell, cache):
 
 
 def cache_detail(cell, cache):
-    """The cache of a Cell with parameters: kind, window, entries, bytes, and why it is not dense
-    (one storage for the Cell, whatever calls it)."""
+    """The cache of a Cell with parameters: kind, window, entries, bytes, and why it is not dense (D74;
+    D135: one storage on every route, no collect-only window)."""
     if not cell.params or cache in ('none', 'scalar'):
         return {'kind': cache}
     detail = {'kind': cache}
@@ -224,11 +230,19 @@ def cache_detail(cell, cache):
             window, sizes, count = _window(cell.dense_axes)
             detail.update(window=window, entries=count, bytes=count * 12)
             return detail
+        if cache == 'vector-dense':
+            from .vectors import vector_cache_plan
+            axes, count, size = vector_cache_plan(cell.parent)[0][cell.name]
+            detail.update(window=_window(axes)[0], entries=count, bytes=size)
+            return detail
         if cache not in ('native-numeric-keys', 'dictionary'):
             return detail
         from .automatic import max_dense_entries
         limit = max_dense_entries(cell)
-        if cache == 'dictionary':
+        vector_refused = (vector_refusal(cell) if cache == 'dictionary' else None)
+        if vector_refused:
+            detail['hash_reason'] = vector_refused
+        elif cache == 'dictionary':
             detail['hash_reason'] = ('return or parameter types are not native numbers'
                                      if cell.has_typeinfo() else 'formula not observed by the sample')
         elif not cell.is_int_args:
@@ -244,8 +258,19 @@ def cache_detail(cell, cache):
     return detail
 
 
+def vector_refusal(cell):
+    """Why a vector cell with parameters is not on a VecCache (budget or window), else None."""
+    if not getattr(cell, 'vector_shape', None) or getattr(cell, 'parent', None) is None:
+        return None
+    try:
+        from .vectors import vector_cache_plan
+        return vector_cache_plan(cell.parent)[1].get(cell.name)
+    except Exception:       # a class info without cells: no plan
+        return None
+
+
 def slow_paths(cell, cache):
-    """Work of a compiled formula that still runs on Python objects or a slow cache,
+    """diag-jp: work of a compiled formula that still runs on Python objects or a slow cache,
     which the other report keys do not flag as such: a cell with parameters on a hash or
     dictionary cache (and why it is not dense), lowered reductions that iterate or add Python
     objects, table reads whose key parts are Python objects, powers left on Python semantics in
@@ -255,7 +280,12 @@ def slow_paths(cell, cache):
     entries = []
     if per_step and cache in ('native-numeric-keys', 'dictionary'):
         detail = f'{cache} cache'
+        refused = vector_refusal(cell) if cache == 'dictionary' else None
+        if refused:
+            detail += f': {refused}'
         try:
+            if refused:
+                raise LookupError(refused)
             from .automatic import max_dense_entries
             limit = max_dense_entries(cell)
             axes = list(getattr(cell, 'associative_logical_axes', ()) or ())
@@ -280,7 +310,10 @@ def slow_paths(cell, cache):
         # D78: record field reads left on Python objects (no held record handle)
         entries.append({'kind': 'record-read-object', 'detail': f"{entry['read']}: {entry['reason']}",
                         'per_step': per_step})
-    if per_step and cache != 'none' and cell.get_rettype_expr(c_style=True) == 'object':
+    for power in getattr(cell, 'powers_in_loops', ()) or ():
+        entries.append({'kind': 'power-on-objects-in-loop', 'detail': power, 'per_step': per_step})
+    if per_step and cache != 'none' and cell.get_rettype_expr(c_style=True) == 'object' and (
+            getattr(cell, 'vector_report', None) is None):
         entries.append({'kind': 'object-return', 'detail': 'returns a Python object on every call '
                         '(boxed at the cell boundary)', 'per_step': per_step})
     return entries

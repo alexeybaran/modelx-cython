@@ -41,7 +41,7 @@ class CompilerPolicy:
     dense_one_axis: bool
     propagate_exact_receiver: bool
     native_cache_hits: str
-    # '# cython: infer_types=True' on generated model modules (spec key infer_types, default on).
+    # M1 (W1.1, default on since W1.5): '# cython: infer_types=True' on generated model modules.
     infer_types: bool = True
     native_math: bool = True
     # the default number of worker threads of a compiled collect() (collect.py)
@@ -262,7 +262,7 @@ class TransSpec:
         """Return ``(tuples, names)`` of the declared lower bounds in force for a Space, with the same
         precedence as :meth:`get_declared_sizes`: ``{parameter tuple: {parameter: lower}}`` and
         ``{parameter name: lower}``. A declaration is a size (lower bound: today's default) or a
-        ``(lower, stop)`` pair; only pairs appear here."""
+        ``(lower, stop)`` pair; only pairs appear here (R-3-lower)."""
         tuples, names = {}, {}
 
         def merge(data):

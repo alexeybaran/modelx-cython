@@ -19,7 +19,7 @@ def allows_exact_receiver(node, owner):
 
 
 def _eligible(cell, params):
-    # An uncached Cell (no ``_f_`` method: its public method is the formula) takes the same
+    # D139: an uncached Cell (no ``_f_`` method: its public method is the formula) takes the same
     # private entry, the formula itself with no cache lookup, storage or readiness flag
     return (
         not cell.is_locked
@@ -169,7 +169,7 @@ class _Calls(cst.CSTTransformer):
             func=cst.Name(entry), args=(cst.Arg(func.value), *updated.args, *supplied))
         if proven:
             return direct
-        # The virtual branch converts to the Cell's C return type, as the typed entry
+        # D59: the virtual branch converts to the Cell's C return type, as the typed entry
         # returns it, so the whole expression has that type and a local assigned from it
         # is inferred as a C number (infer_types) rather than an object.
         virtual = updated
@@ -218,7 +218,7 @@ class _Calls(cst.CSTTransformer):
 def _referenced_entries(body, functions, uncached, classes, origins, domains):
     """``functions`` without the private entry of an uncached Cell that no emitted code calls.
 
-    An uncached Cell's private entry exists for its callers on a proven receiver. With none it is
+    An uncached Cell's entry (D139) exists for its callers on a proven receiver. With none it is
     an unreachable module-level C function and is not emitted; an entry called only by such an
     entry is unreachable too."""
     candidates = {entry: key for key, entry in uncached.items()}
@@ -250,9 +250,9 @@ def add_inline_entries(module, classes, dense_layouts):
     next_entry = 0
     body = []
     all_entries, pending = {}, []
-    uncached = {}          # {(owner, cell name): entry} of uncached Cells
+    uncached = {}          # D139: {(owner, cell name): entry} of uncached Cells
     origins = {}
-    domains = {}           # {entry of an uncached Cell: its traced argument domain}
+    domains = {}           # D139b: {entry of an uncached Cell: its traced argument domain}
     for statement in module.body:
         if not isinstance(statement, cst.ClassDef) or statement.name.value not in classes:
             body.append(statement)
@@ -279,7 +279,7 @@ def add_inline_entries(module, classes, dense_layouts):
             cell.inline_entry = entry
             entries[cell.name] = entry, len(cell.params), defaults, cell.get_rettype_expr(c_style=True)
             if not cell.has_formula_def:
-                # Emitted below from the formula, once every class's entries are known
+                # D139: emitted below from the formula, once every class's entries are known
                 uncached[owner, cell.name] = entry
                 origins[entry] = owner, cell.name
                 if domain := _entry_domain(cell):
@@ -305,8 +305,8 @@ def add_inline_entries(module, classes, dense_layouts):
         all_entries[owner] = entries
         pending.append((statement, owner, cells, entries, methods))
         body.append(None)
-    # Formulas are rewritten after every class's entries are known, so a call can take the entry
-    # of its receiver's class
+    # D114 item 5: formulas are rewritten after every class's entries are known, so a call on a
+    # typed item local can take the entry of the item's class
     pending_iter = iter(pending)
     for position, placed in enumerate(body):
         if placed is not None:

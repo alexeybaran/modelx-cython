@@ -106,6 +106,44 @@ class ReturnTypeInfo:
     value_type: type
     is_array: bool = False
     ndim: int = 0
+    vector_shape: object = None     # vector cells: see vector_shape()
+
+
+def vector_shape(val):
+    """The vector shape of a traced value (vector cells, ``vectors.py``).
+
+    'V' for a list of exact floats, 'I' for a list of exact ints within int64,
+    'E' for an empty list (either), ('T', kinds) for a non-empty tuple of such
+    lists, else None. Keyed on the value only.
+    """
+    if type(val) is list:
+        if not val:
+            return 'E'
+        if all(type(x) is float for x in val):
+            return 'V'
+        if all(type(x) is int and -(1 << 63) <= x < (1 << 63) for x in val):
+            return 'I'
+        return None
+    if type(val) is tuple and val:
+        kinds = tuple(vector_shape(x) if type(x) is list else None for x in val)
+        return ('T', kinds) if None not in kinds else None
+    return None
+
+
+def merge_vector_shapes(a, b):
+    """The shape both traced shapes fit, else None ('E' fits 'V' and 'I')."""
+    if a == b:
+        return a
+    if isinstance(a, tuple) and isinstance(b, tuple):
+        if len(a[1]) != len(b[1]):
+            return None
+        kinds = tuple(merge_vector_shapes(x, y) for x, y in zip(a[1], b[1]))
+        return ('T', kinds) if None not in kinds else None
+    if a == 'E' and b in ('V', 'I'):
+        return b
+    if b == 'E' and a in ('V', 'I'):
+        return a
+    return None
 
 
 class RuntimeCellsInfo:     # TODO: Create base class RuntimeBaseMemberInfo
@@ -416,10 +454,12 @@ class _ReturnTypeMerger:
                 except (TypeError, ValueError, OverflowError):
                     self._integral_double_exact = False
                 changed = not self._integral_double_exact
-            if (last_tp is not None and last_tp.value_type == value_type
+            # a list or tuple carries a vector shape (vector_shape) the merge below compares
+            if (last_tp is not None and last_tp.value_type == value_type and value_type is not list
+                    and value_type is not tuple
                     and last_tp.is_array == False and last_tp.ndim == 0):     # noqa: E712 (as ==)
                 return changed      # the merged type stays: ``last_tp == tp`` below
-            tp = ReturnTypeInfo(value_type)
+            tp = ReturnTypeInfo(value_type, vector_shape=vector_shape(val))
 
         if last_tp is None:
             self.ret_type = tp
@@ -427,6 +467,13 @@ class _ReturnTypeMerger:
             return True
         if last_tp == tp:
             return changed
+        if (last_tp.value_type is tp.value_type and not tp.is_array and not last_tp.is_array
+                and last_tp.vector_shape != tp.vector_shape):
+            shape = merge_vector_shapes(last_tp.vector_shape, tp.vector_shape)
+            if shape == last_tp.vector_shape:
+                return changed
+            last_tp.vector_shape = shape
+            return True
 
         before = (last_tp.value_type, last_tp.is_array, last_tp.ndim)
         logged = False
@@ -769,7 +816,7 @@ class MxCallTracer(CallTracer):
             if last_opcode in ret_opcodes:
                 trace.ret_val = arg
             else:
-                trace.raised = True     # unwound by an exception: no return value
+                trace.raised = True     # unwound by an exception: no return value (D111)
 
             # Extract and store local variables
             # code = frame.f_code
@@ -980,7 +1027,8 @@ class MxCallTraceLogger(CallTraceLogger):
         """Log a single call trace.
 
         Retain only the traces that contribute an argument or return
-        observation. A cached trace is kept as well when
+        observation. Cached formula calls also count their calls per
+        receiver, for cache sizing. A cached trace is kept as well when
         its result is not a plain scalar (arrays, frames, tables and
         other objects are read trace by trace), when its result type is
         new, or when it raises the largest scalar result, so that
