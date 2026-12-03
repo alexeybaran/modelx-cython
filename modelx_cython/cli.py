@@ -346,6 +346,20 @@ def _run_in_child(task) -> int:
     return os.waitstatus_to_exitcode(status)
 
 
+class _PhaseClock:
+    """Log the seconds of each translation phase at ``INFO`` level."""
+
+    def __init__(self):
+        import time
+        self._time = time.perf_counter
+        self._last = self._time()
+
+    def lap(self, phase):
+        now = self._time()
+        _logger.info(f"phase {phase}: {now - self._last:.1f} s")
+        self._last = now
+
+
 def _translate(args: argparse.Namespace, setup_file: pathlib.Path) -> None:
     """Copy, trace, translate and write the ``setup.py`` of the model at ``args.model_path``
     (the translation of :func:`main_handler`)."""
@@ -367,7 +381,9 @@ def _translate(args: argparse.Namespace, setup_file: pathlib.Path) -> None:
             raise FileNotFoundError(f"{e}. Add '--no-spec' to omit the spec file.") from e
 
     spec = TransSpec(d)
+    clock = _PhaseClock()
     logger = run_sample(orig_path, args.sample, new_model_name=model_name)
+    clock.lap('trace')
     rel_model_path = model_path.relative_to(model_path.parent)
 
     modules = [rel_model_path / (MX_SYS_MOD + ".py")]
@@ -406,6 +422,8 @@ def _translate(args: argparse.Namespace, setup_file: pathlib.Path) -> None:
             m, source, visitor, module_info,
             abs_src_path, rel_src_path, abs_pxd_path, abs_init_path))
 
+    clock.lap('parse and build')
+
     # Phase 2: classify cross-module usage of array-returning cells
     # so that get_rettype_expr can fall back to object where needed.
     pairs = [(u.visitor, u.module_info) for u in units]
@@ -435,6 +453,8 @@ def _translate(args: argparse.Namespace, setup_file: pathlib.Path) -> None:
     demote_rebound_params(module_infos, resolver, cells_kinds, ref_kinds)
 
     policy = spec.policy
+
+    clock.lap('usage analysis')
 
     # Phase 3: transform and write out
     runtime_path = model_path / (MX_SYS_MOD + '.py')
@@ -468,7 +488,9 @@ def _translate(args: argparse.Namespace, setup_file: pathlib.Path) -> None:
     provider_sources = install_native_sources(helper_providers, model_path)
     modules.extend(provider_sources)
     with shared_facts():    # passes read the facts of formulas they leave unchanged again
+        clock.lap('transform')
         translated_modules = lower_entries(translated_modules, dense_entries, formula_entries, policy)
+    clock.lap('cache entries')
     cell_sources = {}
     for u in units:
         with shared_facts():
@@ -482,6 +504,7 @@ def _translate(args: argparse.Namespace, setup_file: pathlib.Path) -> None:
         u.abs_src_path.write_text(reparse_check.check(state.syntax, name=u.rel_src_path.as_posix()),
                                   encoding='utf-8')
         cell_sources[u.rel_src_path.as_posix()] = cell_functions(state, u.module_info)
+    clock.lap('formula passes')
     create_setup(model_name, modules=modules, setup_file=setup_file, source_root=work_dir,
                  source_modules=(runtime_syntax, *(state.syntax for state in translated_modules.values())),
                  cell_sources=cell_sources, providers=provider_sources,
@@ -490,6 +513,15 @@ def _translate(args: argparse.Namespace, setup_file: pathlib.Path) -> None:
                  c_warnings=getattr(args, 'c_warnings', False))
     report = describe(module_infos)
     (model_path / '_mx_admission.json').write_text(json.dumps(report, indent=2), encoding='utf-8')
+    from modelx_cython import incremental
+    build = incremental.fingerprint(debug_info=bool(getattr(args, 'debug_info', False)),
+                                    c_warnings=bool(getattr(args, 'c_warnings', False)),
+                                    annotate=bool(getattr(args, 'annotate', False)))
+    incremental.write_fingerprint(model_path, build)
+    if getattr(args, 'incremental', False):
+        incremental.reuse_unchanged(pathlib.Path(str(model_path) + "_BAK1"), model_path,
+                                    [m for m in modules], build)
+    clock.lap('setup')
 
 
 # Mapping from string names to logging levels
@@ -690,6 +722,14 @@ def main(argv: Sequence[str], stdout: IO[str], stderr: IO[str]) -> int:
         action="store_true",
         default=False,
         help="Compile with the C compiler's debug information (default: without, -g0)",
+    )
+
+    parser.add_argument(
+        "--incremental",
+        action="store_true",
+        default=False,
+        help=("Reuse the compiled modules of the previous build (<model>_cy, kept as "
+              "<model>_cy_BAK1) whose generated sources did not change (default: False)"),
     )
 
     parser.add_argument(

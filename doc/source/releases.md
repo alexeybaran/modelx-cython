@@ -20,6 +20,10 @@ same generated sources and bit-identical results.
   (`--debug-info`, `--c-warnings` restore them; together they took about half of the C
   compiler's time and half of its memory). Cython's HTML annotation is no longer written by
   default (`--annotate`).
+* `--incremental` reuses the compiled modules of the previous build whose generated sources
+  did not change: rebuilding the ALM model after a change to one formula of its `Run` Space
+  recompiles one of its seven modules (288 s to 242 s), and after a change to library code
+  only, none (176 s).
 * On Linux the trace and translation run in a child process that exits before the C compiler
   starts, so the memory of the traced model is not held during the compilation
   (`MX2CY_IN_PROCESS=1` keeps them in the process).

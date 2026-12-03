@@ -36,7 +36,7 @@ This will create a Python package named "Model_nomx_cy", next to the original "M
 
 ```
 usage: mx2cy [-h] [--sample SAMPLE] [--spec SPEC | --no-spec] [--setup SETUP] [--translate-only | --compile-only]
-             [--jobs JOBS] [--debug-info] [--c-warnings] [--annotate] [--log-level LOG_LEVEL]
+             [--jobs JOBS] [--incremental] [--debug-info] [--c-warnings] [--annotate] [--log-level LOG_LEVEL]
              model_path
 
 Translate an exported modelx model into Cython and compile it.
@@ -53,6 +53,7 @@ options:
   --translate-only      Perform translation only (default: False)
   --compile-only        Perform compilation only (default: False)
   --jobs JOBS, -j JOBS  Modules cythonized and compiled at the same time (default: the number of CPUs)
+  --incremental         Reuse the compiled modules of the previous build whose generated sources did not change
   --debug-info          Compile with the C compiler's debug information (default: without, -g0)
   --c-warnings          Show the C compiler's warnings on the generated modules (default: off, -w)
   --annotate            Write Cython's HTML annotation of each module (default: False)

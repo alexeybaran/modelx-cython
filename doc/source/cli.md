@@ -8,8 +8,8 @@ executable script.  The command can also be invoked as
 
 ```text
 usage: mx2cy [-h] [--sample SAMPLE] [--spec SPEC | --no-spec] [--setup SETUP]
-             [--translate-only | --compile-only] [--jobs JOBS] [--debug-info]
-             [--c-warnings] [--annotate] [--log-level LOG_LEVEL]
+             [--translate-only | --compile-only] [--jobs JOBS] [--incremental]
+             [--debug-info] [--c-warnings] [--annotate] [--log-level LOG_LEVEL]
              model_path
 
 Translate an exported modelx model into Cython and compile it.
@@ -74,6 +74,22 @@ place.  The original package is never modified.
   `build_ext --parallel JOBS`.  Each running C compiler needs memory in
   proportion to the module it compiles, up to about 1 GB for a module of
   15,000 generated lines.
+
+`--incremental`
+: Reuse the compiled modules of the previous build whose generated sources
+  did not change.  The previous `<model_path>_cy` is kept as
+  `<model_path>_cy_BAK1` (see `model_path`); every generated `.py`, `.pyx` and
+  `.pxd` file of the new build that is byte for byte the previous one gets
+  the previous file's modification time back, and an unchanged module gets
+  the previous C source and extension module.  Cython then regenerates only
+  the modules whose source, or a `.pxd` they cimport, changed, and the C
+  compiler compiles only those.  Nothing is reused unless the previous build
+  was made with the same Python, Cython, modelx-cython, C compiler
+  environment variables (`CC`, `CFLAGS`, `LDSHARED`, ...) and options
+  (`--debug-info`, `--c-warnings`, `--annotate`), which each build records
+  in `_mx_build.json` in the package.  The sample is traced and the model
+  translated as in a full build: an unchanged module is reused because its
+  generated source is the same, whatever the change was.
 
 `--debug-info`
 : Compile the model modules with the C compiler's debug information
