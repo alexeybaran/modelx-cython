@@ -1,7 +1,7 @@
 """D79 (diag-vec): table reads whose key parts are build-time constants.
 
-(1) An IntEnum member admitted at build (enum definition) used as a table key part is its module
-constant (``_mx_enum_const_N``), not an attribute read of the enum class per call.
+(1) An IntEnum member used as a table key part is an object key checked at run time (``is_label``): the
+tables-only compiler has no enum definitions, so it is not a module constant.
 (2) A prepared read holds the codes of constant string labels next to the table handle.
 The first read resolves them, a missing key raises KeyError at the read, and collect resets the holds.
 Serial and Direct reads match the export exactly. The four-worker total allows rounding.
@@ -66,7 +66,7 @@ def _model(tmp_path):
         encoding='utf-8')
 
 
-def test_constant_key_reads_use_enum_constants_and_held_codes(tmp_path):
+def test_constant_key_reads_check_enum_keys_and_hold_codes(tmp_path):
     _model(tmp_path)
     done = subprocess.run([sys.executable, '-m', 'modelx_cython', 'exported', '--sample', 'sample.py',
                            '--spec', 'spec.py'], cwd=tmp_path, capture_output=True, text=True)
@@ -75,7 +75,7 @@ def test_constant_key_reads_use_enum_constants_and_held_codes(tmp_path):
     generated = source.read_text(encoding='utf-8')
     layout = source.with_suffix('.pxd').read_text(encoding='utf-8')
     enum_read = next(line for line in generated.splitlines() if line.lstrip().startswith('mix ='))
-    assert '.lcode(' in enum_read and ', 0, _mx_enum_const_' in enum_read
+    assert 'is_label(' in enum_read and '_mx_enum_const_' not in enum_read
     assert generated.count('.hold_code(') == 3
     assert all(f'memset(&root._mx_tk_{slot}, 0,' in layout for slot in range(3))
     assert 'root._mx_tp_0 = None' in layout

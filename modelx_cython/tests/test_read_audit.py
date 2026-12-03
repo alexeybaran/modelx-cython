@@ -5,7 +5,6 @@ import libcst as cst
 import pandas as pd
 import pytest
 
-from modelx_cython import helpers
 from modelx_cython.frame_reads import PROVIDER, FrameReads, audit_subtables, without_fallbacks
 from modelx_cython.helpers import module_name, omit_unused_prepared_tables
 from modelx_cython.usage import CellsResolver
