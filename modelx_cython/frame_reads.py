@@ -1963,6 +1963,14 @@ class _Rewrite(cst.CSTTransformer):
         test = cst.parse_expression(f'{self.o.module}.is_label(({held} := {_code(value)}))')
         return _cast('_mx_cy.double', cst.Name(held)), [test]
 
+    def _c_long_long(self, arg):
+        """``arg`` as compiled when its C type is long long: a parameter of that C type or an int64 literal."""
+        if isinstance(arg, cst.Integer) and INT64_MIN <= arg.evaluated_value <= INT64_MAX:
+            return arg
+        if isinstance(arg, cst.Name) and self.o.facts.param_type(arg.value) == 'long long':
+            return self.updated_of.get(id(arg), arg)
+        return None
+
     def _asof(self, call, updated, error):
         """``X.index.asof(x)`` on an int level of an ordered view, as the label (C long long); no label: the error
         of its consumer (``int()``: ValueError; a key: KeyError)."""
@@ -1979,11 +1987,18 @@ class _Rewrite(cst.CSTTransformer):
             return None
         hold = self._take(view.call, view.depth, -3)
         start, stop, test = self._view_parts(view, hold)
-        x, number = self._one_number(call.args[0].value)
-        # T-5c: pandas' asof of NaN differs by version (NaN on pandas 3, the last label on pandas 2.2): NaN is read
-        # on pandas, so the result is live's on every supported version
-        test = self._conjunction([test, *number, cst.Comparison(x, [cst.ComparisonTarget(cst.Equal(), x)])])
-        row = self._m('asof_at', o.ref(hold), start, stop, cst.Integer(str(view.depth)), x, cst.Integer(str(error)))
+        key = self._c_long_long(call.args[0].value)
+        if key is not None:
+            # a C long long argument: no NaN, the labels compared as integers (inline)
+            row = self._m('asof_at_ll', o.ref(hold), start, stop, cst.Integer(str(view.depth)), key,
+                          cst.Integer(str(error)))
+        else:
+            x, number = self._one_number(call.args[0].value)
+            # T-5c: pandas' asof of NaN differs by version (NaN on pandas 3, the last label on pandas 2.2): NaN is
+            # read on pandas, so the result is live's on every supported version
+            test = self._conjunction([test, *number, cst.Comparison(x, [cst.ComparisonTarget(cst.Equal(), x)])])
+            row = self._m('asof_at', o.ref(hold), start, stop, cst.Integer(str(view.depth)), x,
+                          cst.Integer(str(error)))
         self._record(call, 'L6', view.call)
         return self._guarded(updated, view, test, self._label(view, hold, row), 'i64')
 
@@ -2448,7 +2463,8 @@ class _Rewrite(cst.CSTTransformer):
             native_key = argument.with_changes(args=[
                 cst.Arg(_cast(CTYPE['i64'], native_key)), cst.Arg(_cast(CTYPE['i64'], limit)),
             ])
-        row = self._m('asof_at_ll', o.ref(ordered), start, stop, cst.Integer(str(view.depth)), native_key)
+        row = self._m('asof_at_ll', o.ref(ordered), start, stop, cst.Integer(str(view.depth)), native_key,
+                      cst.Integer('1'))
         view.used = o.ordered_view_type_guard = True
         self._record(key, 'L6', view.call)
         self._record(original, 'L3', view.call)

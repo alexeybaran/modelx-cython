@@ -824,14 +824,17 @@ cdef Py_ssize_t view_stop(PreparedRef ref, int count, Py_ssize_t c0, Py_ssize_t 
     return stop
 
 
-cdef Py_ssize_t position(Py_ssize_t start, Py_ssize_t stop, Py_ssize_t i) except -2:
-    """``index[i]`` of a view: the stored row (``i`` counted from the end when negative); IndexError as pandas."""
-    cdef Py_ssize_t n = stop - start
-    if i < 0:
-        i += n
-    if i < 0 or i >= n:
-        raise IndexError(f'index {i if i >= 0 else i - n} is out of bounds for axis 0 with size {n}')
-    return start + i
+cdef Py_ssize_t position_error(Py_ssize_t n, Py_ssize_t i) except -2:
+    """``position``'s IndexError, as pandas words it (``i`` already counted from the end when it was negative)."""
+    raise IndexError(f'index {i if i >= 0 else i - n} is out of bounds for axis 0 with size {n}')
+
+
+cdef Py_ssize_t asof_missing(int error) except -2:
+    """No label at or below the argument of ``asof``: pandas' NaN then raises ValueError under ``int()`` (``error``
+    0) and KeyError as a key (1)."""
+    if error == 0:
+        raise ValueError('cannot convert float NaN to integer')
+    raise KeyError(float('nan'))
 
 
 cdef Py_ssize_t search(PreparedRef ref, Py_ssize_t start, Py_ssize_t stop, int level, double x, bint right) noexcept:
@@ -858,9 +861,7 @@ cdef Py_ssize_t asof_at(PreparedRef ref, Py_ssize_t start, Py_ssize_t stop, int 
         row = start + search(ref, start, stop, level, x, True) - 1
         if row >= start:
             return row
-    if error == 0:
-        raise ValueError('cannot convert float NaN to integer')
-    raise KeyError(float('nan'))
+    return asof_missing(error)
 
 
 cdef object max_obj(PreparedRef ref):

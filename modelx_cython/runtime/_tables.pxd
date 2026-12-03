@@ -334,13 +334,29 @@ cdef Py_ssize_t view_start(PreparedRef ref, int count, Py_ssize_t c0, Py_ssize_t
                            Py_ssize_t c4) noexcept
 cdef Py_ssize_t view_stop(PreparedRef ref, int count, Py_ssize_t c0, Py_ssize_t c1, Py_ssize_t c2, Py_ssize_t c3,
                           Py_ssize_t c4) noexcept
-cdef Py_ssize_t position(Py_ssize_t start, Py_ssize_t stop, Py_ssize_t i) except -2
 cdef Py_ssize_t search(PreparedRef ref, Py_ssize_t start, Py_ssize_t stop, int level, double x, bint right) noexcept
 cdef Py_ssize_t asof_at(PreparedRef ref, Py_ssize_t start, Py_ssize_t stop, int level, double x, int error) except -2
 
 
-cdef inline Py_ssize_t asof_at_ll(PreparedRef ref, Py_ssize_t start, Py_ssize_t stop, int level, long long key) except -2:
-    """The last row at or below a signed integer key, without converting labels to double."""
+# the errors of an inline read, raised out of line so that the read stays small
+cdef Py_ssize_t position_error(Py_ssize_t n, Py_ssize_t i) except -2
+cdef Py_ssize_t asof_missing(int error) except -2
+
+
+cdef inline Py_ssize_t position(Py_ssize_t start, Py_ssize_t stop, Py_ssize_t i) except -2:
+    """``index[i]`` of a view: the stored row (``i`` counted from the end when negative); IndexError as pandas."""
+    cdef Py_ssize_t n = stop - start
+    if i < 0:
+        i += n
+    if i < 0 or i >= n:
+        return position_error(n, i)
+    return start + i
+
+
+cdef inline Py_ssize_t asof_at_ll(PreparedRef ref, Py_ssize_t start, Py_ssize_t stop, int level, long long key,
+                                  int error) except -2:
+    """The last row at or below a signed integer key, without converting labels to double; when there is none,
+    the error of ``asof_at`` (``error`` 0: ValueError, 1: KeyError)."""
     cdef Py_ssize_t lo = start, hi = stop, mid
     while lo < hi:
         mid = lo + ((hi - lo) >> 1)
@@ -349,7 +365,7 @@ cdef inline Py_ssize_t asof_at_ll(PreparedRef ref, Py_ssize_t start, Py_ssize_t 
         else:
             hi = mid
     if lo == start:
-        raise KeyError(float('nan'))
+        return asof_missing(error)
     return lo - 1
 
 
