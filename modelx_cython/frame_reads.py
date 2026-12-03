@@ -1488,6 +1488,8 @@ class _Rewrite(cst.CSTTransformer):
         self.emitted_inline_assignments = set()
         self.generator_walks = set()    # T-5c: ids of lowered generator walks (``gen if test else pandas gen``)
         self.updated_of = {}    # id(original node) -> its rewritten node (key parts are emitted with their reads lowered)
+        self.numpy_kinds = {}   # R6: id(node) -> 'f64' / 'i64': a value that is numpy's scalar live (a native read, or
+        self.numpy_locals = {}  # arithmetic on one), and the locals bound once to such a value
         self.held_string_read = None
 
     def on_leave(self, original, updated):
@@ -2909,6 +2911,62 @@ class _Rewrite(cst.CSTTransformer):
             read = self._m('object_field', o.ref(hold), o.slot(hold), row)
         self._record(original, 'L1', call)
         return self._lowered(self._native_test(hold, conditions), read, self._fallback(updated, call))
+
+    # ------------------------------------------------------------------ R6: numpy's arithmetic on native reads
+    def _numpy_kind(self, node):
+        """'f64' / 'i64' when ``node`` (rewritten) is numpy's scalar live: a native read (not boxed: a boxed read is
+        numpy's own), arithmetic on one, or a local bound once to one. ``float()``/``int()`` around a read end it."""
+        kind = self.native.get(id(node)) or self.numpy_kinds.get(id(node))
+        if kind is None and isinstance(node, cst.Name):
+            kind = self.numpy_locals.get(node.value)
+        return kind if kind in ('f64', 'i64') else None
+
+    def _python_kind(self, node):
+        """'f64' / 'i64' for a Python number of known kind beside a numpy one (a literal, a parameter of C type)."""
+        if isinstance(node, cst.Float):
+            return 'f64'
+        if isinstance(node, cst.Integer):
+            return 'i64'
+        if isinstance(node, cst.Name):
+            ctype = self.o.facts.param_type(node.value)
+            return {'double': 'f64', 'long long': 'i64'}.get(ctype)
+        return None
+
+    def leave_UnaryOperation(self, original, updated):
+        if isinstance(updated.operator, (cst.Minus, cst.Plus)) and (kind := self._numpy_kind(updated.expression)):
+            self.numpy_kinds[id(updated)] = kind
+        return updated
+
+    def leave_Assign(self, original, updated):
+        target = updated.targets[0].target if len(updated.targets) == 1 else None
+        if (isinstance(target, cst.Name) and (kind := self._numpy_kind(updated.value))
+                and self.o.facts.formula.binds.get(target.value, 0) == 1):
+            self.numpy_locals[target.value] = kind
+        return updated
+
+    def leave_BinaryOperation(self, original, updated):
+        """R6: ``a op b`` where a or b is numpy's scalar live: numpy's result where Python's differs (a fractional
+        power, a division, floor division or modulo by zero), through the inline helpers of the runtime."""
+        left, right = self._numpy_kind(updated.left), self._numpy_kind(updated.right)
+        if left is None and right is None:
+            return updated
+        kinds = {left or self._python_kind(updated.left), right or self._python_kind(updated.right)}
+        kind = 'f64' if 'f64' in kinds else 'i64' if kinds == {'i64'} else None    # (None: the other side unknown)
+        op = updated.operator
+        if isinstance(op, (cst.Add, cst.Subtract, cst.Multiply)):
+            if kind is not None:
+                self.numpy_kinds[id(updated)] = kind
+            return updated
+        name = (('f64_div' if isinstance(op, cst.Divide) else None) or {
+            ('f64', cst.Power): 'f64_pow', ('f64', cst.FloorDivide): 'f64_floordiv', ('f64', cst.Modulo): 'f64_mod',
+            ('i64', cst.FloorDivide): 'i64_floordiv', ('i64', cst.Modulo): 'i64_mod'}.get((kind, type(op))))
+        if name is None:
+            return updated      # (an int64 power that differs is boxed by numpy_use)
+        ctype = CTYPE['i64' if name.startswith('i64') else 'f64']
+        result = self._m(name, _cast(ctype, updated.left), _cast(ctype, updated.right)).with_changes(
+            lpar=updated.lpar, rpar=updated.rpar)
+        self.numpy_kinds[id(result)] = 'i64' if name.startswith('i64') else 'f64'
+        return result
 
     def leave_Call(self, original, updated):
         """``float(...)`` around a float64 read and ``int(...)`` around an int64 read are dropped: the read is

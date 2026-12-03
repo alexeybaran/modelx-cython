@@ -5,6 +5,7 @@
 
 cimport cython
 from cpython.ref cimport PyObject
+from libc.math cimport pow as _c_pow, fmod as _c_fmod, floor as _c_floor, copysign as _c_copysign
 
 cdef enum:
     LEVEL_DENSE = 0      # consecutive int labels: code = key - first
@@ -374,3 +375,68 @@ cdef inline Py_ssize_t slot(PreparedRef ref, int signature) noexcept:
     if signature < (<PreparedTable>ref).n_slots:
         return (<PreparedTable>ref).slots[signature]
     return -1
+
+
+# ---- R6: numpy's arithmetic on a value read natively (live it is numpy.float64 or numpy.int64) ---------------------
+# Where Python's float or int differs from numpy: a fractional power (C pow: no complex intermediate, NaN for a negative
+# base), a division, floor division or modulo by zero (inf, nan, or 0 for int64, with numpy's warning, not raising).
+# The algorithms are numpy's (npy_divmod, npy_remainder, npy_floor_divide); numpy's RuntimeWarning is not emitted.
+@cython.cdivision(True)
+cdef inline double f64_div(double a, double b) noexcept nogil:
+    return a / b
+
+
+cdef inline double f64_pow(double a, double b) noexcept nogil:
+    return _c_pow(a, b)
+
+
+@cython.cdivision(True)
+cdef inline double f64_floordiv(double a, double b) noexcept nogil:
+    cdef double mod, div, floordiv
+    if b == 0.0:
+        return a / b
+    mod = _c_fmod(a, b)
+    div = (a - mod) / b
+    if mod != 0.0 and ((b < 0.0) != (mod < 0.0)):
+        div -= 1.0
+    if div != 0.0:
+        floordiv = _c_floor(div)
+        if div - floordiv > 0.5:
+            floordiv += 1.0
+        return floordiv
+    return _c_copysign(0.0, a / b)
+
+
+cdef inline double f64_mod(double a, double b) noexcept nogil:
+    cdef double mod = _c_fmod(a, b)
+    if b == 0.0:
+        return mod
+    if mod != 0.0:
+        if (b < 0.0) != (mod < 0.0):
+            mod += b
+        return mod
+    return _c_copysign(0.0, b)
+
+
+@cython.cdivision(True)
+cdef inline long long i64_floordiv(long long a, long long b) noexcept nogil:
+    cdef long long q
+    if b == 0:
+        return 0
+    if b == -1:
+        return <long long>(<unsigned long long>0 - <unsigned long long>a)     # numpy: INT64_MIN // -1 wraps
+    q = a / b
+    if (a % b != 0) and ((a < 0) != (b < 0)):
+        q -= 1
+    return q
+
+
+@cython.cdivision(True)
+cdef inline long long i64_mod(long long a, long long b) noexcept nogil:
+    cdef long long r
+    if b == 0 or b == -1:
+        return 0
+    r = a % b
+    if r != 0 and ((r < 0) != (b < 0)):
+        r += b
+    return r
