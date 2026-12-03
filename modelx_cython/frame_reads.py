@@ -1650,6 +1650,16 @@ class _Rewrite(cst.CSTTransformer):
             arg = cst.Name(name)
         return self._m({'int': 'lcode', 'typed': 'kcode'}.get(how, 'ocode'), o.ref(hold), cst.Integer(str(level)), arg)
 
+    def prefix_code(self, hold, level, part, kind):
+        """``code_of`` for a part of a view's prefix: -1 (no view: the read runs on pandas) when the part does not
+        name one label, tested before the lookup, as a list or an index selects rows."""
+        conditions = []
+        code = self.code_of(hold, level, part, kind, conditions)
+        if not conditions:
+            return code
+        return cst.IfExp(test=self._conjunction(conditions), body=code, orelse=cst.parse_expression('-1'),
+                         lpar=[cst.LeftParen()], rpar=[cst.RightParen()])
+
     def _native_test(self, hold, conditions):
         test = self._positive(self.o.slot(hold))
         for condition in conditions:
@@ -1676,7 +1686,7 @@ class _Rewrite(cst.CSTTransformer):
                     codes.append(self._held(hold, level, part, conditions))
                     continue
                 var = f'_mx_vc_{name}_{level}'
-                code = _code(self.code_of(hold, level, part, schema['levels'][level]))
+                code = _code(self.prefix_code(hold, level, part, schema['levels'][level]))
                 statements.append(cst.parse_statement(f'{var}: _mx_cy.Py_ssize_t = {code} if {test} else -1'))
                 codes.append(cst.Name(var))
         args = ', '.join(_code(c) for c in self._padded(codes))
@@ -1728,7 +1738,7 @@ class _Rewrite(cst.CSTTransformer):
         if inline is not None:          # T.loc[prefix] in the expression itself: its codes computed per use
             (call, schema), parts = inline
             hold = self._take(call, _NO_LABEL, -1)
-            codes = [self.code_of(hold, level, part, schema['levels'][level]) for level, part in enumerate(parts)]
+            codes = [self.prefix_code(hold, level, part, schema['levels'][level]) for level, part in enumerate(parts)]
             args = [o.ref(hold), cst.Integer(str(len(parts))), *self._padded(codes)]
             start = self._m('view_start', *args)
             if _code(expr) in o.ambiguous:
@@ -2490,7 +2500,7 @@ class _Rewrite(cst.CSTTransformer):
         start, stop, test = self._view_parts(view, hold)
         conditions = o.guards(own)
         codes = list(view.codes) + [self._held(hold, level, part, conditions) if o.item_fixed(part, levels[level])
-                                    else self.code_of(hold, level, part, levels[level])
+                                    else self.code_of(hold, level, part, levels[level], conditions)
                                     for level, part in enumerate(own, view.depth)]
         suffix, args = self.code_args(codes)
         test = self._conjunction([test, *conditions])
