@@ -2893,31 +2893,9 @@ class _Rewrite(cst.CSTTransformer):
                 typed = read.with_changes(orelse=updated.with_changes(args=[cst.Arg(read.orelse)]))
                 self.native[id(typed)] = 'f64'
                 return typed
-            if (kind == 'f64' and updated.func.value == 'float') or (
-                    kind == 'i64' and inner is not None and self._long_long_sink(original)):
+            if (kind == 'f64' and updated.func.value == 'float') or (kind == 'i64' and inner is not None):
                 return updated.args[0].value.with_changes(lpar=[cst.LeftParen()], rpar=[cst.RightParen()])
         return updated
-
-    def _long_long_sink(self, call):
-        """Whether the value of ``call`` (an ``int()``) goes straight into a C long long use where the int64 value
-        itself is exact: a key part, a comparison, a ``range()`` bound, the return of a cell of C long long result.
-        Elsewhere ``int()`` stays: live it is a Python int, and arithmetic on it does not wrap as C's would."""
-        parents = self.o.facts.formula.parents
-        parent = parents.get(id(call))
-        if isinstance(parent, (cst.Index, cst.SubscriptElement, cst.ComparisonTarget)):
-            return True
-        if isinstance(parent, cst.Comparison):
-            return parent.left is call
-        if isinstance(parent, cst.Arg):
-            outer = parents.get(id(parent))
-            return (isinstance(outer, cst.Call) and isinstance(outer.func, cst.Name) and outer.func.value == 'range'
-                    and not parent.keyword and not parent.star)
-        if isinstance(parent, cst.Return):
-            try:
-                return self.o.cells.get_rettype_expr(c_style=True) == 'long long'
-            except Exception:
-                return False
-        return False
 
     def _hoist_walk(self, updated):
         """T-5c: ``f(gen if test else pandas_gen, ...)`` for a builtin f of one iterable -> ``f(gen, ...) if test else
