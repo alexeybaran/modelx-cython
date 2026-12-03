@@ -106,16 +106,22 @@ strict switch. Its reason was "no rule recognises this form".
   two keyed reads and a walk over its index. They are lowered and equal to live. The test fails on d4f15ac.
 - Generated sources of MYGA_US_SECH, VUL_US_SECH and the released MYGA_US_SEC are identical to d4f15ac's: none of
   them has such a collision.
-- **One test expectation changes.** In `test_diag_run8_row_fields_derived`'s cases "reference" and
-  "shared_alias", Projection's `data` points to a Space `Other` whose frame cell `points` is named like
-  `Data.points`, so it was not renamed and its field read was not inlined. c675fb5 pinned that as
-  `row_fields_inlined == 0`. Now the read is inlined (1), as in "shared_published". The compiled values still equal
-  live in all 8 cases (the test's first assertion), and the 8 cases pass.
-- **Suites with the fix.**
+- **Behaviour change, and the test expectation that pins it.** The fix changes what is compiled, beyond
+  WOL_UK. A frame cell of a Space without items is now treated as shared even when its name keeps it from being
+  renamed. Its row-field reads are therefore inlined where before they stayed on pandas.
+  `test_diag_run8_row_fields_derived.py` pinned the old behaviour (c675fb5), and its expectation is changed on
+  purpose, not silently:
+  - In the cases "reference" and "shared_alias", Projection's `data` points to a Space `Other` with a frame cell
+    `points`, named like `Data.points`.
+  - The reader's `row_fields_inlined` was **0** before (d4f15ac) and is **1** after (ea86cae). The read is now
+    inlined, as in "shared_published".
+  - The other six cases keep their expectations: "row", "alias_line" and "early_alias" stay at 0, and "reader",
+    "none" and "shared_published" stay at 1.
+  - The values are unchanged: the compiled totals equal live in all 8 cases, which is the test's first assertion.
+- **Suites on ea86cae** (the fix and the changed expectation):
   - Unit: 563 passed, 7 skipped.
-  - Compiled and integration: 906 passed, 1 skipped, 3 failed, before the expectation change. The failures were
-    the known `test_fuzz_vector_keys` SIGSEGV and the two cases above. Rerun after the change: 8 passed.
-  - The new test passes in the full run.
+  - Compiled and integration: 908 passed, 1 skipped, 1 failed. The failure is the known `test_fuzz_vector_keys`
+    SIGSEGV. `test_diag_run8_row_fields_derived` (8 cases) and the new `test_forms_shared_frame_name` pass.
 - The same defect is on `r5/reads-no-recorder`; it is fixed here only.
 
 ## Released SEC texts: generated sources
