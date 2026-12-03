@@ -80,6 +80,20 @@ rows". This is a listing only: such a read is not counted at run time. A load-ti
 gives no warning. The generated sources of MYGA_US_SEC and MYGA_US_S are unchanged. On MYGA_US_SEC, 24 Data
 mask reads were listed before the change and 55 after.
 
+## A prefix view's fallback is not a read left on pandas
+
+A prefix view `sub = T.loc[group]` whose uses are read natively keeps its own assignment only behind
+`if _mx_vs_sub < 0:`. That branch runs when the group's rows are not found, so pandas raises its `KeyError`
+as live does. The audit (and the untyped-read report of the admission) used to read that statement as a read left
+on pandas in a per-step Cell. That gave a warning, and a failure under strict, for a read that runs natively.
+
+`without_fallbacks` now drops that statement, as it drops the pandas branches of lowered reads.
+
+- **CI_UK:** this was the cause of the `pivot_interp` warning, `.loc[group]`.
+- **MYGA_US_S:** its one per-step warning, `scenario_rate`'s `.loc[self.scenario_id()]`, was the same case. It is
+  gone, and the audit summary now reads 0 per-step.
+- **Unchanged:** generated sources are the same, and MYGA_US_SEC's output is identical.
+
 ## The five differences: cause
 
 On a prefix view (`sub = T.loc[...]`), the read `sub.at[...]`/`sub.loc[...]` is lowered by the view's key-code

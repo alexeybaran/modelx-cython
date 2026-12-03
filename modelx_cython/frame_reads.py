@@ -1318,6 +1318,9 @@ def without_fallbacks(node):
             test = _code(original.test)
             if (f'{module}.slot(' in test or f'{module}.zip_prepared_prefix(' in test) and updated.orelse is not None:
                 return updated.with_changes(orelse=None)
+            if re.fullmatch(r'_mx_vs_\w+ < 0', test) and updated.orelse is None:
+                # T-5: a prefix view's own assignment, run on pandas only when its rows are not found (as live)
+                return cst.SimpleStatementLine([cst.Pass()])
             return updated
     return node.visit(Strip())
 
