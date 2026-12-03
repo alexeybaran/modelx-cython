@@ -111,6 +111,9 @@ cdef class PreparedTable:
             return -1 if code is None else <Py_ssize_t>code
         if type(key) is bool or isinstance(key, _np_bool):
             return -1               # no label of a text or float level, although True == 1.0 (pandas: KeyError)
+        if self.level_float[level] and not isinstance(key, (int, float, _np_integer, _np_floating)):
+            hash(key)               # R4: pandas' float engine finds only a number, not 1+0j, Decimal(1) or Fraction(1)
+            return -1               # that equal a label (an unhashable key raises TypeError, as pandas)
         code = (<dict>codes).get(key)
         return -1 if code is None else <Py_ssize_t>code
 
@@ -299,6 +302,7 @@ cdef PreparedTable _build(object value):
     for i in range(table.nlevels):
         kind, labels, first, codes = levels[i]
         table.level_kind[i] = kind
+        table.level_float[i] = index.get_level_values(i).dtype.kind == 'f'
         table.level_first[i] = first
         table.level_size[i] = len(labels)
         table.level_offset[i] = offset

@@ -25,6 +25,7 @@ cdef class PreparedTable:
     cdef readonly tuple level_labels       # per level: its labels in code order (a list)
     cdef tuple level_codes                 # per level: dict label -> code for LEVEL_OBJECT, else None
     cdef int[8] level_kind
+    cdef bint[8] level_float               # a float64 level: pandas finds only a number (no bool) among its labels
     cdef long long[8] level_first          # LEVEL_DENSE
     cdef Py_ssize_t[8] level_size          # distinct labels
     cdef Py_ssize_t[8] level_offset        # LEVEL_SORTED: start of the level's labels in sorted_labels
