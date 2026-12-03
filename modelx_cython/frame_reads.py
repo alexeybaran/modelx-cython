@@ -1136,7 +1136,9 @@ class FrameReads:
     def shared_frame(self, receiver):
         """Whether ``receiver`` is a frame every item reads alike: one the Data space publishes, or a frame cell of a
         class without items whose public name is not renamed (another class of the module has a member of that name,
-        or the class is in another module). It is prepared once and looked up by identity, never per item."""
+        or the class is in another module), and that is no child space (at any depth) of a class with items: each item
+        has its own child spaces, so their frames are computed per item (R9). Such a frame is looked up by identity
+        and needs no per-item threshold of evaluations."""
         if self.published(receiver) is not None:
             return True
         if not (isinstance(receiver, cst.Call) and not receiver.args and isinstance(receiver.func, cst.Attribute)):
@@ -1147,8 +1149,26 @@ class FrameReads:
             return False
         status, fqname = self.resolver.resolve_chain(self.cls_info.fqname, chain)
         owner = getattr(getattr(self.resolver, '_cell_infos', {}).get(fqname), 'parent', None)
-        return (status == RESOLVED and owner is not None
-                and owner.name not in owner.visitor.itemspace_classes)
+        return status == RESOLVED and owner is not None and not self._per_item_class(owner.fqname)
+
+    def _per_item_class(self, fqname):
+        """Whether the class ``fqname`` has items, or is a child space (at any depth) of a class that has."""
+        resolver = self.resolver
+        found = getattr(resolver, '_mx_item_classes', None)
+        if found is None:
+            items = {info.parent.fqname for info in getattr(resolver, '_cell_infos', {}).values()
+                     if info.parent is not None and info.parent.name in info.parent.visitor.itemspace_classes}
+            parents = {child: parent for parent, children in getattr(resolver, '_spaces', {}).items()
+                       for child in children.values() if child}
+            found = resolver._mx_item_classes = (items, parents)
+        items, parents = found
+        seen = set()
+        while fqname and fqname not in seen:
+            if fqname in items:
+                return True
+            seen.add(fqname)
+            fqname = parents.get(fqname)
+        return False
 
     def published_provider(self, receiver):
         """The same-module Data class and Cell that publish this frame."""
