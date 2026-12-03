@@ -61,6 +61,24 @@ cdef class PreparedTable:
     def __reduce__(self):
         return (prepare, (self.source,))
 
+    cdef Py_ssize_t code_sorted(self, int level, long long key) noexcept nogil:
+        """``code_ll`` of a level that is not an offset: a binary search of a LEVEL_SORTED level's labels; -1 for an
+        absent label or an object level."""
+        cdef Py_ssize_t lo, hi, mid, end
+        if self.level_kind[level] != LEVEL_SORTED:
+            return -1
+        lo = self.level_offset[level]
+        end = hi = lo + self.level_size[level]
+        while lo < hi:
+            mid = (lo + hi) >> 1
+            if self.sorted_labels[mid] < key:
+                lo = mid + 1
+            else:
+                hi = mid
+        if lo < end and self.sorted_labels[lo] == key:
+            return lo - self.level_offset[level]
+        return -1
+
     cdef Py_ssize_t row_search(self, long long combined) noexcept nogil:
         """The stored row of a combined code by binary search (a table without a grid), or -1. Out of line, so the
         inline reads stay small."""

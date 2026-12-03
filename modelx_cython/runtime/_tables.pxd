@@ -60,25 +60,16 @@ cdef class PreparedTable:
     cdef Py_ssize_t n_slots                # the read was compiled for (decided once, when the table is prepared)
 
     cdef inline Py_ssize_t code_ll(self, int level, long long key) noexcept nogil:
-        """The code of an int key part at ``level``, or -1 (absent, or an object level)."""
-        cdef Py_ssize_t lo, hi, mid, end
-        cdef int kind = self.level_kind[level]
-        if kind == LEVEL_DENSE:
-            if key < self.level_first[level] or key - self.level_first[level] >= self.level_size[level]:
+        """The code of an int key part at ``level``, or -1 (absent, or an object level). A level of contiguous int
+        labels is an offset, inline; the search of any other level is out of line, so this stays small enough for
+        the C compiler to inline at every read."""
+        if self.level_kind[level] == LEVEL_DENSE:
+            # unsigned: exact for every key (``key - first`` would overflow for a key near 2**63 and a first < 0)
+            if (key < self.level_first[level] or <unsigned long long>key - <unsigned long long>self.level_first[level]
+                    >= <unsigned long long>self.level_size[level]):
                 return -1
             return <Py_ssize_t>(key - self.level_first[level])
-        if kind == LEVEL_SORTED:
-            lo = self.level_offset[level]
-            end = hi = lo + self.level_size[level]
-            while lo < hi:
-                mid = (lo + hi) >> 1
-                if self.sorted_labels[mid] < key:
-                    lo = mid + 1
-                else:
-                    hi = mid
-            if lo < end and self.sorted_labels[lo] == key:
-                return lo - self.level_offset[level]
-        return -1
+        return self.code_sorted(level, key)
 
     cdef inline Py_ssize_t row_codes(self, const Py_ssize_t* codes, int count) noexcept nogil:
         """The stored row of a full key given as level codes, or -1."""
@@ -103,6 +94,7 @@ cdef class PreparedTable:
         return self.i64[row * self.i64_width + slot]
 
     cdef Py_ssize_t row_search(self, long long combined) noexcept nogil
+    cdef Py_ssize_t code_sorted(self, int level, long long key) noexcept nogil
     cdef Py_ssize_t name_position(self, object label) except -2
     cdef Py_ssize_t code_obj(self, int level, object key) except -2
     cdef Py_ssize_t row_key(self, object key) except -2

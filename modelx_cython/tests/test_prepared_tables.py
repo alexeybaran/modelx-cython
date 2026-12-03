@@ -31,6 +31,9 @@ PROBE = textwrap.dedent('''\
             raise KeyError(key)
         return table.f64_at(row, slot)
 
+    def code_int(PreparedTable table, int level, long long key):
+        return table.code_ll(level, key)
+
     def codes_row(PreparedTable table, codes):
         cdef Py_ssize_t[8] buffer
         for i, c in enumerate(codes):
@@ -234,6 +237,23 @@ def test_typed_reads(tables):
     for key in multi.index:
         assert probe.codes_row(table, probe.key_codes(table, key)) >= 0
     assert probe.codes_row(table, [a, 9]) == -1
+
+
+def test_int_key_codes_on_every_level_kind(tables):
+    """code_ll, the code of a C integer key part: an offset on a level of contiguous ints (inline), a search of
+    any other int level, -1 on a text level or for an absent label; the code pandas' label has (code_obj)."""
+    _tables, probe = tables
+    frame = pd.DataFrame({'q': np.arange(24) * 1.0}, index=pd.MultiIndex.from_product(
+        [range(-3, 3), [5, 9, 40, 41], ['x']], names=['dense', 'sparse', 'text']))
+    table = _tables.prepare(frame)
+    assert table is not None
+    for level, labels in ((0, range(-6, 7)), (1, [-1, 4, 5, 6, 9, 10, 40, 41, 42, 2 ** 62]), (2, [0, 1])):
+        for key in labels:
+            want = probe.key_codes(table, tuple(key if i == level else frame.index[0][i] for i in range(3)))
+            got = probe.code_int(table, level, key)
+            assert got == (want[level] if want is not None and level != 2 else -1), (level, key, got, want)
+    for key in (-2 ** 63, 2 ** 63 - 1):
+        assert probe.code_int(table, 0, key) == -1 and probe.code_int(table, 1, key) == -1
 
 
 def test_extremes(tables):
