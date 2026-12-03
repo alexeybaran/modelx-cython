@@ -44,6 +44,7 @@ import random
 import numbers
 import operator
 import itertools
+import threading
 from dataclasses import dataclass
 from contextlib import contextmanager
 from types import CodeType, FrameType, MemberDescriptorType
@@ -270,6 +271,25 @@ _PLAIN_RETURNS = frozenset((int, float, bool, str, type(None), np.float64, np.fl
 _UNORDERED_RETURNS = frozenset((bool, np.bool_, str, type(None)))
 
 
+# type -> whether it is a numbers.Integral (an ABC test, slow to repeat on every traced argument)
+_INTEGRAL_TYPES = {}
+
+
+def _release_receiver(trace) -> None:
+    """Drop a kept trace's reference to its receiver (``self``).
+
+    Only the traces of ``_mx_assign_refs`` are read for their receiver (its
+    References); every other trace is read for its other arguments and its
+    result.  A kept receiver would keep the Space, and with an ItemSpace every
+    value cached in it, alive until the end of the trace, after a collect or a
+    ``del`` released it."""
+    args = trace.arg_vals
+    if args:
+        first = next(iter(args))
+        if first == MX_SELF:
+            args[first] = None
+
+
 def _add_arg_vals(arg_type_val: Dict[str, Dict[type, Any]], minimums, trace) -> bool:
     """Record the argument values of ``trace`` in ``arg_type_val``.
 
@@ -281,7 +301,9 @@ def _add_arg_vals(arg_type_val: Dict[str, Dict[type, Any]], minimums, trace) -> 
     changed = False
     for arg, val in itertools.islice(trace.arg_vals.items(), 1, None):
         tp = type(val)
-        integral = issubclass(tp, numbers.Integral)
+        integral = _INTEGRAL_TYPES.get(tp)
+        if integral is None:
+            integral = _INTEGRAL_TYPES[tp] = issubclass(tp, numbers.Integral)
         types = arg_type_val.get(arg)
         if types is None:
             types = arg_type_val[arg] = {}
@@ -357,6 +379,9 @@ class _ReturnTypeMerger:
         val = tr.ret_val
         changed = False
         last_tp = self.ret_type
+        if (type(val) is float and last_tp is not None and last_tp.value_type is float
+                and not last_tp.is_array and last_tp.ndim == 0):
+            return False    # the merged type stays (as the general path below finds)
         if isinstance(val, np.ndarray):
             tp = ReturnTypeInfo(val.dtype.type, is_array=True, ndim=val.ndim)
             # Buffer compatibility depends on byte order and rank as well
@@ -729,6 +754,138 @@ class MxCallTracer(CallTracer):
         return self
 
 
+class MxMonitoringTracer:
+    """Drive an :class:`MxCallTracer` from :mod:`sys.monitoring` (PEP 669).
+
+    The profile hook of :func:`sys.setprofile` is called on every call and
+    return of every Python function, the model's or not, so a sample whose
+    model calls library code spends most of its traced time in the hook.
+    Here the events ``PY_START``, ``PY_RETURN`` and ``PY_YIELD`` of a code
+    object that is not traced (outside the model package, or rejected by the
+    code filter) return :data:`sys.monitoring.DISABLE` the first time they
+    fire, after which that code runs without events.  ``PY_UNWIND``, which
+    cannot be disabled, is answered from the same per-code decision.
+
+    The traces are those the profile hook records: a call starts a trace
+    with the argument values (:meth:`MxCallTracer.handle_call`), a yield
+    records the yielded value and keeps the trace open, a return records the
+    returned value and an exceptional exit marks the trace ``raised``, and
+    both pass it to the logger.  Only the thread that started tracing is
+    traced, as :func:`sys.setprofile` traces only the thread that installs
+    it.
+    """
+
+    _EVENTS = ('PY_START', 'PY_RETURN', 'PY_YIELD', 'PY_UNWIND')
+
+    def __init__(self, tracer: MxCallTracer, tool: int):
+        self.tracer = tracer
+        self.tool = tool
+        self.thread = threading.get_ident()
+        self._decisions = {}    # id(code) -> (code, traced): the code object is held with its id
+
+    @classmethod
+    def start(cls, tracer: MxCallTracer) -> Optional["MxMonitoringTracer"]:
+        """Claim a monitoring tool id and enable the events; ``None`` if every id is taken."""
+        monitoring = sys.monitoring
+        for tool in (monitoring.PROFILER_ID, 3, 4, 5):
+            try:
+                monitoring.use_tool_id(tool, 'modelx-cython tracer')
+            except ValueError:      # in use by another tool
+                continue
+            self = cls(tracer, tool)
+            events = monitoring.events
+            monitoring.register_callback(tool, events.PY_START, self._on_start)
+            monitoring.register_callback(tool, events.PY_RETURN, self._on_return)
+            monitoring.register_callback(tool, events.PY_YIELD, self._on_yield)
+            monitoring.register_callback(tool, events.PY_UNWIND, self._on_unwind)
+            # locations disabled by an earlier session (for another model) fire again
+            monitoring.restart_events()
+            monitoring.set_events(tool, events.PY_START | events.PY_RETURN
+                                  | events.PY_YIELD | events.PY_UNWIND)
+            return self
+        return None
+
+    def stop(self):
+        monitoring = sys.monitoring
+        monitoring.set_events(self.tool, 0)
+        for name in self._EVENTS:
+            monitoring.register_callback(self.tool, getattr(monitoring.events, name), None)
+        monitoring.free_tool_id(self.tool)
+
+    def _entry(self, code, frame):
+        """``(code, traced, function, argument names)`` of ``code``, decided once."""
+        entry = self._decisions.get(id(code))
+        if entry is not None and entry[0] is code:
+            return entry
+        tracer = self.tracer
+        traced = not (code.co_name == "trace_types"
+                      or tracer.should_trace and not tracer.should_trace(code))
+        func = None
+        if traced:
+            func = tracer._get_func(frame)
+            traced = bool(func and func.__module__.split(".")[0] == tracer.module)
+        entry = self._decisions[id(code)] = code, traced, func, code.co_varnames[:code.co_argcount]
+        return entry
+
+    def _traced(self, code, frame) -> bool:
+        return self._entry(code, frame)[1]
+
+    def _on_start(self, code, offset):
+        frame = sys._getframe(1)
+        entry = self._entry(code, frame)
+        if not entry[1]:
+            return sys.monitoring.DISABLE
+        if threading.get_ident() != self.thread:
+            return None
+        tracer = self.tracer
+        try:
+            if tracer.sample_rate:
+                tracer.handle_call(frame)
+            else:
+                # MxCallTracer.handle_call, its function resolved once per code object: every
+                # argument is bound when a function starts
+                local_vals = frame.f_locals
+                tracer.traces[frame] = CallTrace(entry[2], {name: local_vals[name] for name in entry[3]})
+        except Exception:
+            _logger.exception("Failed collecting trace")
+        return None
+
+    def _on_return(self, code, offset, value):
+        frame = sys._getframe(1)
+        if not self._traced(code, frame):
+            return sys.monitoring.DISABLE
+        trace = self.tracer.traces.pop(frame, None)
+        if trace is not None:
+            trace.ret_val = value
+            try:
+                self.tracer.logger.log(trace)
+            except Exception:
+                _logger.exception("Failed collecting trace")
+        return None
+
+    def _on_yield(self, code, offset, value):
+        frame = sys._getframe(1)
+        if not self._traced(code, frame):
+            return sys.monitoring.DISABLE
+        trace = self.tracer.traces.get(frame)
+        if trace is not None:
+            trace.ret_val = value
+        return None
+
+    def _on_unwind(self, code, offset, exception):
+        entry = self._decisions.get(id(code))
+        if entry is None or entry[0] is not code or not entry[1]:
+            return None     # never started under this tracer, or not traced
+        trace = self.tracer.traces.pop(sys._getframe(1), None)
+        if trace is not None:
+            trace.raised = True     # unwound by an exception: no return value
+            try:
+                self.tracer.logger.log(trace)
+            except Exception:
+                _logger.exception("Failed collecting trace")
+        return None
+
+
 def is_uncached_cells_code(code: CodeType) -> bool:
     """Whether a code object is the public method of an uncached cells.
 
@@ -913,7 +1070,11 @@ class MxCallTraceLogger(CallTraceLogger):
                 ret_types.add(value_type)
                 keep = True
             if value_type not in _PLAIN_RETURNS:
-                keep = True
+                # an array, frame, table or other object: what RuntimeCellsInfo reads of it is
+                # its type, and of an array its dtype, byte order and rank, which the merger
+                # tracks (a new array format changes it)
+                if not raised:
+                    keep = merger.add(trace) or keep
             elif not raised:
                 keep = merger.add(trace) or keep
                 if value_type not in _UNORDERED_RETURNS and value == value:
@@ -924,6 +1085,8 @@ class MxCallTraceLogger(CallTraceLogger):
                     if value is not None and (largest[0] is None or value > largest[0]):
                         largest[0], keep = value, True
             if keep:
+                if name.rsplit('.', 1)[-1] != MX_ASSIGN_REFS:
+                    _release_receiver(trace)
                 self._traces.setdefault(name, []).append(trace)
         else:
             name = funcname
@@ -934,6 +1097,7 @@ class MxCallTraceLogger(CallTraceLogger):
             args_changed = _add_arg_vals(types, minimums, trace)
             ret_changed = False if getattr(trace, 'raised', False) else merger.add(trace)
             if args_changed or ret_changed:
+                _release_receiver(trace)
                 self._traces.setdefault(name, []).append(trace)
 
     def _record_params(self, target, values):
@@ -1104,13 +1268,20 @@ def trace_calls(
     max_typed_dict_size: int,
     code_filter: Optional[CodeFilter] = None,
     sample_rate: Optional[int] = None,
+    use_monitoring: Optional[bool] = None,
 ) -> Iterator[None]:
     """Enable call tracing for a block of code
 
-    A context manager that installs an :class:`MxCallTracer` as the
-    profile function via :func:`sys.setprofile` for the duration of
-    the ``with`` block. The previous profile function is restored on exit.
-    A successful trace is then flushed to the logger.
+    A context manager that installs an :class:`MxCallTracer` for the
+    duration of the ``with`` block and flushes a successful trace to the
+    logger.  On Python 3.12 and later the tracer is driven by
+    :mod:`sys.monitoring` (:class:`MxMonitoringTracer`): a code object
+    that is not traced gets no event after its first one, so code outside
+    the model (libraries, the sample itself) runs at full speed.  Before
+    3.12, or with ``use_monitoring=False``, or when no monitoring tool id
+    is free, it is installed as the profile function via
+    :func:`sys.setprofile`, and the previous profile function is restored
+    on exit.  Both record the same traces.
 
     Parameters
     ----------
@@ -1124,18 +1295,26 @@ def trace_calls(
         Predicate limiting which code objects are traced.
     sample_rate : int, optional
         If given, only one in ``sample_rate`` calls is traced.
+    use_monitoring : bool, optional
+        ``None`` (default): :mod:`sys.monitoring` where available.
 
     Yields
     ------
     None
         Control returns to the caller with tracing active.
     """
-    old_trace = sys.getprofile()
-    sys.setprofile(
-        MxCallTracer(module, logger, max_typed_dict_size, code_filter, sample_rate)
-    )
+    tracer = MxCallTracer(module, logger, max_typed_dict_size, code_filter, sample_rate)
+    monitor = None
+    if use_monitoring is not False and hasattr(sys, 'monitoring'):
+        monitor = MxMonitoringTracer.start(tracer)
+    if monitor is None:
+        old_trace = sys.getprofile()
+        sys.setprofile(tracer)
     try:
         yield
     finally:
-        sys.setprofile(old_trace)
+        if monitor is None:
+            sys.setprofile(old_trace)
+        else:
+            monitor.stop()
     logger.flush()

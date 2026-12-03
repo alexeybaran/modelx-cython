@@ -42,6 +42,8 @@ logger = logging.getLogger(__name__)
 class CallTrace:    # Updated CallTrace
     """CallTrace contains the values observed during a single invocation of a function"""
 
+    __slots__ = ('func', 'arg_vals', 'loc_vals', 'ret_val', 'yield_val', 'raised')
+
     def __init__(
         self,
         func: Callable[..., Any],
