@@ -658,12 +658,16 @@ cdef Py_ssize_t hold_row(object table, object key, bint assigned) except -2:
     return row + 1 if row >= 0 else -1
 
 
+cdef object _is_list_like = pd.api.types.is_list_like
+
+
 cdef bint selects_rows(object key):
-    """A key part pandas does not look up as one label: it selects rows (a list, an array, a mask, a slice, an
-    index, a table) or is a key of several parts."""
+    """A key part pandas does not look up as one label: it selects rows (anything pandas takes as list-like: a list,
+    an array, an ExtensionArray, a Categorical, a range, a set, a dict or its views, a mask, an index, a table; or a
+    slice) or is a key of several parts (a tuple)."""
     if type(key) is int or type(key) is float or type(key) is str:      # the common labels first
         return False
-    return isinstance(key, (list, tuple, slice, set, dict, np.ndarray, pd.Series, pd.Index, pd.DataFrame))
+    return isinstance(key, (tuple, slice)) or _is_list_like(key)
 
 
 cdef int missing_codes(PreparedRef ref, const Py_ssize_t* codes, int count) except -1:

@@ -2,8 +2,8 @@
 
 ``compare(tmp_path, frames, cells, ids)`` builds the model: a locked Space ``Data`` with one Reference
 ``raw_<name>`` and one Cell ``<name>()`` returning it per frame (``frames``: name -> Python source of a DataFrame),
-and an item Space ``P`` on ``policy_id`` with ``cells`` (name -> (parameters, body)) and the References ``data``
-and ``np``. The sample calls every cell of the ids ``sample_ids`` (every one by default), at ``t`` = 0..2 for a cell of
+and an item Space ``P`` on ``policy_id`` with ``cells`` (name -> (parameters, body)) and the References ``data``,
+``np`` and ``pd``. The sample calls every cell of the ids ``sample_ids`` (every one by default), at ``t`` = 0..2 for a cell of
 ``t``. It returns the build report (``_mx_table_reads.json``) and the list of differences from live over ``ids``: a
 value (exactly: kind and value, NaN-aware), or the type of the error raised (live's FormulaError gives its original error's type).
 """
@@ -29,7 +29,7 @@ def build():
     for name, frame in FRAMES.items():
         setattr(data, "raw_" + name, frame)
         data.new_cells(name, f"def {{name}}():\\n    return raw_{{name}}\\n")
-    space = model.new_space("P", formula="lambda policy_id: None", refs={{"data": data, "np": np}})
+    space = model.new_space("P", formula="lambda policy_id: None", refs={{"data": data, "np": np, "pd": pd}})
     for name, (params, body) in CELLS.items():
         space.new_cells(name, f"def {{name}}({{params}}):\\n" + textwrap.indent(body, "    ") + "\\n")
     return model
