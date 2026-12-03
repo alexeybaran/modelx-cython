@@ -135,3 +135,25 @@ def test_a_guarded_read_is_not_in_the_audit():
     compiled = _formula([f'return {provider}.f64_1(hold, 0, {key} + limit) '
                          f'if {provider}.slot(hold, 0) > 0 else {expression}'])
     assert [entry['expression'] for entry in reads.audit(without_fallbacks(compiled))] == [key]
+
+
+@pytest.mark.parametrize('key,masked', [
+    ("table.index[~(months % 1 == 0)]", True),
+    ("lines[(~((rates >= 0) & (rates <= 1))).to_numpy()]", True),
+    ("lines[(ages < 0).values]", True),
+    ("table.index[~table['wd_schedule_id'].isin(programmes)]", True),
+    ("table.index[table.index.duplicated()]", True),
+    ("table.index[table.index.duplicated(keep=False)]", True),
+    ("T.loc[T['q'].notna(), 'q']", True),
+    ("table.index[~(labels % 1 == 0).to_numpy()]", True),
+    ("T.loc[k, 'q']", False),
+    ("T.loc[pd.isna(k)]", False),            # a function of one value: may be a label
+    ("lines[ages.to_numpy()]", False),       # an array of labels or positions, not a condition
+    ("T.loc[self.points().index[0], 'q']", False),
+])
+def test_a_load_time_mask_read_is_listed_from_its_text(key, masked):
+    """A load-time Data Cell selects rows by a mask built from the frame (validation of the inputs): the read is
+    pandas' own and is listed in the build report of table reads, form ``pandas``, from its text alone."""
+    from modelx_cython.frame_reads import _index_parts, _masked_key
+    subscript = cst.parse_expression(key)
+    assert _masked_key(_index_parts(subscript)) is masked

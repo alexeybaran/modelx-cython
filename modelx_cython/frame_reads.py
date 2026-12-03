@@ -64,11 +64,23 @@ def _several(part):
     return isinstance(part, (*SEVERAL_ROWS, cst.StarredElement))
 
 
+_MASK_METHODS = frozenset(('duplicated', 'isna', 'notna', 'isnull', 'notnull'))     # called without positional args
+
+
 def _mask(part):
-    """A key part that is a comparison or a boolean mask (``T['sa'] > x``, ``(a > x) & (b < y)``, ``~m`` of one): it
+    """A key part that is a comparison or a boolean mask (``T['sa'] > x``, ``(a > x) & (b < y)``, ``~m`` of one,
+    ``s.isin(v)``, ``T.index.duplicated()``, ``s.isna()``, a mask's ``.to_numpy()`` / ``.values`` / ``.array``): it
     selects rows (or columns) by a condition, never one label, so the read is pandas' own."""
     if isinstance(part, cst.Comparison):
         return True
+    if isinstance(part, cst.Call) and isinstance(part.func, cst.Attribute):
+        method = part.func.attr.value
+        if method == 'isin' or method in _MASK_METHODS and all(arg.keyword for arg in part.args):
+            return True
+        if method == 'to_numpy':
+            return _mask(part.func.value)
+    if isinstance(part, cst.Attribute) and part.attr.value in ('values', 'array'):
+        return _mask(part.value)
     if isinstance(part, cst.BinaryOperation) and isinstance(part.operator, (cst.BitAnd, cst.BitOr, cst.BitXor)):
         return _mask(part.left) or _mask(part.right)
     if isinstance(part, cst.UnaryOperation) and isinstance(part.operator, (cst.BitInvert, cst.Not)):

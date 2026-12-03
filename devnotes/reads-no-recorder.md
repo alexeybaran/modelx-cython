@@ -63,6 +63,23 @@ three calls, the selects-rows-in-the-sample decline, the several-numbers note of
   - c04ca11: 39.1 s and 41.3 s.
   - Step 4: 33.0 s and 33.5 s. The sample run no longer records reads.
 
+## Load-time mask reads in Data (after step 4)
+
+The validation in MYGA_US_SEC's Data Cells selects rows by masks built from the frame. Examples:
+`lines[(ages < 0).to_numpy()]`, `table.index[~t['wd_schedule_id'].isin(programmes)]` and
+`table.index[table.index.duplicated()]`. Those reads ran on pandas but were listed nowhere, because the step 1
+text rule only knew comparisons and `&`, `|`, `^`, `~` of them.
+
+The rule now also takes these as masks:
+- `isin(...)`;
+- `duplicated()`, `isna()`, `notna()`, `isnull()` and `notnull()` called without positional arguments;
+- a mask's `.to_numpy()`, `.values` or `.array`.
+
+These reads are listed in `_mx_table_reads.json` with form `pandas` and reason "a key part selects several
+rows". This is a listing only: such a read is not counted at run time. A load-time Cell is per-policy, so it
+gives no warning. The generated sources of MYGA_US_SEC and MYGA_US_S are unchanged. On MYGA_US_SEC, 24 Data
+mask reads were listed before the change and 55 after.
+
 ## The five differences: cause
 
 On a prefix view (`sub = T.loc[...]`), the read `sub.at[...]`/`sub.loc[...]` is lowered by the view's key-code
