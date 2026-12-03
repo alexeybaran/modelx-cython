@@ -100,6 +100,7 @@ cdef class PreparedTable:
             if type(key) is int:            # the common case first: one C conversion, no Python comparisons
                 whole = PyLong_AsLongLongAndOverflow(key, &overflow)
                 return -1 if overflow else self.code_ll(level, whole)
+            hash(key)                   # an unhashable key raises TypeError, as pandas' lookup does (R3)
             if isinstance(key, (float, _np_floating)) and float(key).is_integer():
                 key = int(key)          # pandas finds an integral float key on an int index
             if not _plain_int(key) or not -0x8000000000000000 <= key <= 0x7fffffffffffffff:

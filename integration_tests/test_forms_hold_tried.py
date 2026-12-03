@@ -27,7 +27,8 @@ def test_a_hold_that_raises_is_tried_once(tmp_path):
         block = source[n + 1:n + 8]
         handler = next(i for i, text in enumerate(block) if text.strip() == 'except Exception:')
         after = '\n'.join(block[handler + 1:handler + 3])
-        # the handler records the miss in the field its test reads (a table: its state, set to 1)
-        assert re.search(rf'self\.{tested[1]} = (-?1)\b', after), '\n'.join(source[n:n + 8])
+        # the handler records the miss in the field its test reads (a table: its state, set to 1; a key code: -2,
+        # raised, so that a membership runs on pandas and raises as live)
+        assert re.search(rf'self\.{tested[1]} = (-?1|-2)\b', after), '\n'.join(source[n:n + 8])
         holds += 1
     assert holds >= 3, holds

@@ -792,6 +792,8 @@ class FrameReads:
             what, field, table, level_or_key, extra = hold
             missed = '1' if what == 'range' else '-1'      # a range packs -1 (no rows) plus 2
             if what == 'code':
+                missed = '-2'       # R3: the key part raised, not absent (RAISED: its reads and membership run on pandas)
+            if what == 'code':
                 value = f'{m}.hold_code(self.{table}, {level_or_key}, {_code(extra)})'
                 if _code(extra) in self.tuple_guards:      # T-5c: -1 (the reads run on pandas) when not a tuple
                     key, count = self.tuple_guards[_code(extra)]
@@ -1537,6 +1539,14 @@ class _Rewrite(cst.CSTTransformer):
                     found.append(node)
         expr.visit(Fields())
         return expr.visit(self) if found else expr
+
+    @staticmethod
+    def _not_raised(conditions):
+        """For each held code among ``conditions`` (``self.F > 0``, from ``_held``), the test that its key part did not
+        raise when it was held (``self.F != -2``): a membership answers False natively only for an absent part, and a
+        part that raised is pandas' own, which evaluates it again and raises as live."""
+        return [cst.parse_expression(_code(c).replace(' > 0', ' != -2')) for c in conditions
+                if re.fullmatch(r'self\.\w+ > 0', _code(c))]
 
     def _held(self, hold, level, part, conditions):
         """The code of a key part fixed per item, held per item (``held - 1``); ``conditions`` gets its presence."""
@@ -3156,9 +3166,10 @@ class _Rewrite(cst.CSTTransformer):
         hold = self._take(view.call, _NO_LABEL, -1)
 
         labels = []     # a part that is not one label at run time (a list, a mask, a Series) is pandas' own
+        held = []       # the presence of held parts: absent gives a code below 0 (no row: False), raised is pandas'
 
         def membership(parts, conditions=None):
-            codes = list(view.codes) + [self._held(hold, level, part, []) if o.item_fixed(part, levels[level])
+            codes = list(view.codes) + [self._held(hold, level, part, held) if o.item_fixed(part, levels[level])
                                         else self.code_of(hold, level, part, levels[level], conditions)
                                         for level, part in enumerate(parts, start=view.depth)]
             if view.depth + len(parts) == len(levels):
@@ -3176,7 +3187,7 @@ class _Rewrite(cst.CSTTransformer):
             test = self._lowered(cst.parse_expression(f'type({k}) is tuple'), membership(runtime), test)
             shape = [cst.parse_expression(f'(type({k}) is not tuple or len({k}) == {n})')]
         start, stop, native = self._view_parts(view, hold)
-        native = self._conjunction([native, *shape, *labels])
+        native = self._conjunction([native, *shape, *labels, *self._not_raised(held)])
         if name is None and isinstance(index.value, cst.Name):
             self.replaced_names.add(index.value.value)
         self._record(original, 'L7', view.call)
@@ -3220,7 +3231,7 @@ class _Rewrite(cst.CSTTransformer):
         # a part that is not one label (the run-time label test of code_of) is pandas' own membership, never False
         labels = [c for c in conditions if '.is_label(' in _code(c)]
         conditions = [c for c in conditions if '.is_label(' not in _code(c)]
-        native = self._native_test(hold, guards + labels)
+        native = self._native_test(hold, guards + labels + self._not_raised(conditions))
         if conditions:
             test = self._lowered(self._conjunction(conditions), test,
                                  cst.Name('True' if isinstance(target.operator, cst.NotIn) else 'False'))
