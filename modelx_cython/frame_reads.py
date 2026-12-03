@@ -531,6 +531,7 @@ class FrameReads:
         self.columns = {}       # T-5: column local -> (view expression, column label)
         self.row_locals = self._row_locals(node)
         self.declarations = []  # T-5: C Py_ssize_t locals of the formula (loop positions)
+        self.code_memos = {}    # the code of a stable key part, per table and level: its C local (code_memo)
         self.local_count = 0
         rewriter = _Rewrite(self)
         if self.builtin_zip_walk and not getattr(self.policy, 'verify_inputs', False):
@@ -582,6 +583,10 @@ class FrameReads:
             from .key_facts import _is_docstring
             head = 1 if body and _is_docstring(body[0]) else 0
             body[head:head] = [cst.parse_statement(f'{name}: _mx_cy.Py_ssize_t') for name in self.declarations]
+        if self.code_memos:
+            from .key_facts import _is_docstring
+            head = 1 if body and _is_docstring(body[0]) else 0
+            body[head:head] = [cst.parse_statement(f'{name}: _mx_cy.Py_ssize_t = -3') for name in self.code_memos.values()]
         self.providers.add(PROVIDER)
         lowered = self._flatten(body)
         from .key_facts import _is_docstring
@@ -1096,6 +1101,38 @@ class FrameReads:
         return name is not None and any(str(c).endswith('._f_' + name)
                                         for c in getattr(self.resolver, 'cached_cells', ()))
 
+    def stable_part(self, part):
+        """A key part with one value for the whole evaluation of the formula, so that its level code, computed at its
+        first read, serves every read (code_memo): an int literal, a parameter the formula never binds again, or a
+        local bound once in the formula, by a plain assignment outside any loop, read where no comprehension or nested
+        function binds the name again."""
+        if isinstance(part, cst.Integer):
+            return True
+        if not isinstance(part, cst.Name):
+            return False
+        formula, name = self.facts.formula, part.value
+        if name in self.facts._params:
+            return self.facts.param_type(name) is not None
+        if not any(node is part and not nested for node, nested in formula.loads.get(name, ())):
+            return False
+        values = formula.values.get(name, ())
+        if formula.binds.get(name, 0) != 1 or len(values) != 1 or name in formula.other:
+            return False
+        node = values[0]
+        while (node := formula.parents.get(id(node))) is not None:
+            if isinstance(node, (cst.For, cst.While)):
+                return False
+        return True
+
+    def code_memo(self, code):
+        """The C local holding the level code ``code`` (a call of the formula's text), set at its first read: -3
+        until then."""
+        text = _code(code)
+        if text not in self.code_memos:
+            self.code_memos[text] = f'_mx_kc_{len(self.code_memos)}'
+        name = self.code_memos[text]
+        return cst.parse_expression(f'({name} if {name} != -3 else ({name} := {text}))')
+
     def item_fixed(self, part, level_kind=None):
         """A key part whose value is fixed per item (held as a code), in a per-step cell of an item class."""
         from .row_cells import item_constant
@@ -1519,6 +1556,7 @@ class _Rewrite(cst.CSTTransformer):
         of the Python value (looked up as pandas does)."""
         o = self.o
         arg, how = o.key_part(part, kind, self.updated_of.get(id(part)))
+        before = None if conditions is None else len(conditions)
         if conditions is not None and (
                 (how == 'typed' and not o.facts.is_int(part) and o.facts.int_argument(part) is None)
                 or (how == 'object' and _literal_str(part) is None)):
@@ -1530,7 +1568,10 @@ class _Rewrite(cst.CSTTransformer):
             name = f'_mx_{"key" if how == "typed" else "okey"}_{o.key_count}'
             conditions.append(cst.parse_expression(f'{o.module}.is_label(({name} := {_code(arg)}))'))
             arg = cst.Name(name)
-        return self._m({'int': 'lcode', 'typed': 'kcode'}.get(how, 'ocode'), o.ref(hold), cst.Integer(str(level)), arg)
+        code = self._m({'int': 'lcode', 'typed': 'kcode'}.get(how, 'ocode'), o.ref(hold), cst.Integer(str(level)), arg)
+        if (conditions is None or len(conditions) == before) and o.stable_part(part):
+            return o.code_memo(code)    # one coding of the key part per evaluation, shared by its reads
+        return code
 
     def _native_test(self, hold, conditions):
         test = self._positive(self.o.slot(hold))
