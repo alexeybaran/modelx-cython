@@ -57,10 +57,10 @@ out['bound'] = bind(cy, big)
 out['values'] = [cy.Proj.pv(0), cy.Proj[2].first(), cy.Proj.Sub.twice(), cy.Proj.T]
 out['expected'] = [big.Proj.pv(0), big.Proj[2].first(), big.Proj.Sub.twice(), big.Proj.T]
 out['after_items'] = error(lambda: bind(cy, big))
-big.Proj.T = 60
-from small_cy import mx_model as cy2
-import importlib, sys
 out['beyond'] = error(lambda: cy.Proj[3].pv(55))
+from small_cy import _mx_sys
+# the exported runtime's check of a Reference set over stale ItemSpaces is not compiled
+out['hook'] = '__setattr__' in vars(_mx_sys.BaseSpace)
 print(json.dumps(out))
 '''
 
@@ -92,6 +92,7 @@ def test_compile_small_run_large(tmp_path):
     assert 'got float64 of 2' in out['ndim'][1]
     assert 'Proj.T: the compiled model was traced with an integer, got float 40.0' in out['kind'][1]
     assert out['after_items'][0] == 'BindError' and 'ItemSpaces exist in Proj (1)' in out['after_items'][1]
+    assert out['hook'] is False
     kind, message, cell = out['beyond']
     assert kind == 'IndexError' and cell == 'Proj.pv'
     assert 'Expected t in [0, 51), got t=55.' in message

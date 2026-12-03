@@ -347,6 +347,31 @@ def _run_in_child(task) -> int:
     return os.waitstatus_to_exitcode(status)
 
 
+def _strip_export_hooks(runtime: pathlib.Path) -> None:
+    """Remove the exported runtime's ``BaseSpace.__setattr__`` from the copy to compile.
+
+    In an exported model (modelx 0.33 and later) a Reference set on a static Space deletes the
+    ItemSpaces made from it and forgets the computed values, as live modelx recomputes them. A
+    compiled model keeps its values in C fields that hook cannot reach, and its Space classes
+    may define their own ``__setattr__`` (a Reference typed as an integer), so it does not
+    recompute: its inputs are bound before anything is calculated (see :doc:`bind`)."""
+    if not runtime.is_file():
+        return
+    module = cst.parse_module(runtime.read_text(encoding='utf-8'))
+
+    class Strip(cst.CSTTransformer):
+        def leave_ClassDef(self, original, updated):
+            if updated.name.value != 'BaseSpace':
+                return updated
+            body = [item for item in updated.body.body
+                    if not (isinstance(item, cst.FunctionDef) and item.name.value == '__setattr__')]
+            return updated.with_changes(body=updated.body.with_changes(body=body))
+
+    stripped = module.visit(Strip())
+    if not stripped.deep_equals(module):
+        runtime.write_text(stripped.code, encoding='utf-8')
+
+
 class _PhaseClock:
     """Log the seconds of each translation phase at ``INFO`` level."""
 
@@ -371,6 +396,7 @@ def _translate(args: argparse.Namespace, setup_file: pathlib.Path) -> None:
 
     increment_backups(model_path)
     shutil.copytree(orig_path, model_path)
+    _strip_export_hooks(model_path / (MX_SYS_MOD + ".py"))
     shutil.copy(pathlib.Path(__file__).parent / (MX_SYS_MOD + ".pxd"), model_path)
 
     if args.no_spec:

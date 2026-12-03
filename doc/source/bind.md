@@ -75,3 +75,12 @@ to 600 months, and runs its 600-month, 5,000-instrument W1 model on it with W1's
 the build takes 223 s on four cores (555 s before the build changes of this release) with a peak
 of 2.3 GB for all its processes, `bind` sets 212 References in about a millisecond, and W1's
 results are bit-identical to those of W1 bound by the core's own binding function.
+
+## Changing inputs after calculating
+
+A compiled model does not compute values again when an input changes: its inputs are bound
+before anything is calculated, and other inputs are bound on a new instance of the model
+(`type(mx_model)()`). An exported model (modelx 0.33 and later) raises `StaleItemSpaceError` when
+a Reference is set on a Space whose ItemSpaces were made with the old value; the compiled model
+keeps the behaviour documented here, as `mx2cy` removes that check from the runtime it compiles
+(its values are C fields the check could not reach).

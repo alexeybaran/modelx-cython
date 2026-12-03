@@ -1,0 +1,225 @@
+From 143ca385dfcf4222f8797f663ac53761a6dd7427 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 3 Dec 2026 21:31:50 +0000
+Subject: [PATCH] FIX: Raise when a Reference is set on an export's Space with
+ stale ItemSpaces
+
+An ItemSpace of an exported model copies the References of its Space
+when it is made. A Reference assigned to the Space afterwards was not
+seen by the existing ItemSpaces, not even by a Cell they computed for
+the first time after the assignment, while live modelx deletes them and
+computes their values again (lifelib ALM fw1:
+repro_export_stale_reference.py: S[0].g() gave 10 where modelx gives
+20). The export has no dependency graph, so it cannot recompute; it now
+refuses: BaseSpace.__setattr__ raises StaleItemSpaceError (a
+RuntimeError) naming the Reference and the Spaces whose ItemSpaces
+exist, when a public attribute is set on a static Space of a loaded
+model while ItemSpaces made from it or from a Space containing it
+exist. References assigned while the model loads, attributes of
+ItemSpaces and Spaces without ItemSpaces (collect() releases its own)
+are set as before. The documented contract of export_model says so.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Claude-Session: https://claude.ai/code/session_019ikg7MoXJAf6uDe3ruJBPH
+---
+ modelx/core/api.py                            |  6 ++
+ modelx/export/_mx_sys.py                      | 70 +++++++++++++++-
+ .../tests/export/test_reference_reassigned.py | 81 +++++++++++++++++++
+ 3 files changed, 155 insertions(+), 2 deletions(-)
+ create mode 100644 modelx/tests/export/test_reference_reassigned.py
+
+diff --git a/modelx/core/api.py b/modelx/core/api.py
+index 948e21a..acca2dc 100644
+--- a/modelx/core/api.py
++++ b/modelx/core/api.py
+@@ -1484,6 +1484,12 @@ def export_model(model, path, use_slots=True, locked_spaces=None):
+       per domain, but a Cells that has read an earlier result keeps it.
+       To calculate with other inputs, assign them on a new instance of the
+       model class, ``type(mx_model)()``, before calculating.
++      An ItemSpace copies the References of its Space when it is made, so a
++      Reference assigned to a Space while ItemSpaces made from it (or from a
++      Space containing it) exist raises ``StaleItemSpaceError`` (a
++      ``RuntimeError``) naming them, instead of leaving them on the old value:
++      assign it before making ItemSpaces, delete them first, or assign it on a
++      new instance. ``collect()`` releases the ItemSpaces it makes.
+ 
+     **__slots__**
+ 
+diff --git a/modelx/export/_mx_sys.py b/modelx/export/_mx_sys.py
+index 4304a0a..8de9cda 100644
+--- a/modelx/export/_mx_sys.py
++++ b/modelx/export/_mx_sys.py
+@@ -69,8 +69,64 @@ class BaseModel(BaseParent):
+         else:
+             pickle_data = {}
+ 
+-        for m_or_s in self._mx_walk():
+-            m_or_s._mx_assign_refs(io_data, pickle_data)
++        _mx_loading[0] += 1     # References assigned while loading change nothing computed
++        try:
++            for m_or_s in self._mx_walk():
++                m_or_s._mx_assign_refs(io_data, pickle_data)
++        finally:
++            _mx_loading[0] -= 1
++
++
++# Models loading their References (BaseModel._mx_load_io): a Reference assigned meanwhile is
++# its initial value, not a change (see BaseSpace.__setattr__).
++_mx_loading = [0]
++
++
++def _mx_static_path(space):
++    """The names from the model to ``space`` if it is a static Space (each one is its parent's
++    child Space of that name), else None (an ItemSpace, a Space in one, or a Space still
++    being built or released)."""
++    names = []
++    while True:
++        parent = getattr(space, '_parent', None)
++        if parent is None:
++            return None
++        try:
++            if parent._mx_spaces.get(space._name) is not space:
++                return None
++        except AttributeError:      # the parent's child Spaces are not assigned yet
++            return None
++        names.append(space._name)
++        if isinstance(parent, BaseModel):
++            names.reverse()
++            return names
++        space = parent
++
++
++class StaleItemSpaceError(RuntimeError):
++    """A Reference set on a Space whose ItemSpaces hold the old value."""
++
++
++def _mx_check_reference_change(space, path, name):
++    """Refuse to set the Reference ``name`` of the static Space ``space`` (at ``path``) while
++    ItemSpaces made from it, or from a static Space that contains it, exist.
++
++    Each ItemSpace copied the Reference when it was made. Live modelx deletes such ItemSpaces
++    and computes their values again; an exported model has no dependency graph (see
++    ``export_model``) and would keep using the old value in them without a word."""
++    node, made = space._model, []
++    for depth, part in enumerate(path, 1):
++        node = node._mx_spaces[part]
++        items = getattr(node, '_mx_itemspaces', None)
++        if items:
++            made.append(f"{'.'.join(path[:depth])} ({len(items)})")
++    if made:
++        where = '.'.join(path)
++        raise StaleItemSpaceError(
++            f"{where}.{name}: a Reference set while ItemSpaces made with its old value exist in "
++            f"{', '.join(made)}; an exported model does not compute them again. Set the "
++            f"Reference before making ItemSpaces, delete them first (del Space[key]), or set it "
++            f"on a new instance of the model.")
+ 
+ 
+ class BaseSpace(BaseParent):
+@@ -83,6 +139,16 @@ class BaseSpace(BaseParent):
+     _mx_is_cells_set: bool
+     _mx_cells: dict
+ 
++    def __setattr__(self, name, value):
++        """Set an attribute. A Reference set on a static Space of a loaded model while
++        ItemSpaces made with its old value exist raises :exc:`StaleItemSpaceError` (see
++        ``_mx_check_reference_change``)."""
++        if name[:1] != '_' and not _mx_loading[0]:
++            path = _mx_static_path(self)
++            if path is not None and name not in self._mx_spaces:
++                _mx_check_reference_change(self, path, name)
++        object.__setattr__(self, name, value)
++
+     @property
+     def _cells(self):
+         if not self._mx_is_cells_set:
+diff --git a/modelx/tests/export/test_reference_reassigned.py b/modelx/tests/export/test_reference_reassigned.py
+new file mode 100644
+index 0000000..88aeb37
+--- /dev/null
++++ b/modelx/tests/export/test_reference_reassigned.py
+@@ -0,0 +1,81 @@
++"""A Reference set on a static Space of a loaded export while ItemSpaces hold its old value raises.
++
++Each ItemSpace copies the References of the Space it is made from. Live modelx deletes such
++ItemSpaces when a Reference changes and computes their values again; an export has no
++dependency graph (export_model) and kept using the old value in them without a word (lifelib ALM
++fw1: repro_export_stale_reference.py). It now raises StaleItemSpaceError naming the Reference
++and the Spaces whose ItemSpaces exist; set before making ItemSpaces, delete them first, or use
++a new instance, and the values are live's."""
++import importlib
++
++import pytest
++
++import modelx as mx
++
++
++def _build():
++    m = mx.new_model()
++    s = m.new_space('S', formula='lambda i: None', refs={'r': 1})
++    s.new_cells('f', 'lambda: r')
++    s.new_cells('g', 'lambda: r * 10')
++    c = s.new_space('C', formula='lambda j: None')
++    c.P = s
++    c.k = 3
++    c.new_cells('h', 'lambda: P.r + 1000 + k')
++    t = m.new_space('T')
++    t.x = 1
++    t.new_cells('y', 'lambda: x * 2')
++    return m
++
++
++def _export(tmp_path, monkeypatch, name, use_slots=True):
++    m = _build()
++    m.export(tmp_path / name, use_slots=use_slots)
++    m.close()
++    monkeypatch.syspath_prepend(str(tmp_path))
++    return importlib.import_module(name).mx_model
++
++
++@pytest.mark.parametrize('use_slots', [True, False])
++def test_reference_set_with_stale_items_raises(use_slots, tmp_path, monkeypatch):
++    e = _export(tmp_path, monkeypatch, f'stale_{use_slots}', use_slots)
++    assert e.S[0].f() == 1 and e.S.C[4].h() == 1004
++    with pytest.raises(RuntimeError,
++                       match=r"S\.r: a Reference set while ItemSpaces made with its old value exist "
++                             r"in S \(1\);"):
++        e.S.r = 2
++    assert e.S.r == 1 and e.S[0].f() == 1        # nothing was set
++    with pytest.raises(RuntimeError, match=r"S\.C\.k: .* exist in S \(1\), S\.C \(1\);"):
++        e.S.C.k = 30
++    e.T.x = 5                                     # a Space without ItemSpaces: set as before
++    assert e.T.y() == 10
++    del e.S[0]
++    del e.S.C[4]
++    e.S.r = 2
++    e.S.C.k = 30
++    assert e.S[0].f() == 2 and e.S[0].g() == 20 and e.S.C[4].h() == 1032
++
++
++def test_matches_live_once_the_items_are_deleted(tmp_path, monkeypatch):
++    """lifelib ALM fw1 repro_export_stale_reference.py, with the ItemSpace deleted first."""
++    live = _build()
++    e = _export(tmp_path, monkeypatch, 'stale_live')
++    try:
++        for m in (live, e):
++            m.S[0].f()
++            if m is e:
++                del m.S[0]
++            m.S.r = 2
++        assert [e.S[0].g(), e.S[1].f()] == [live.S[0].g(), live.S[1].f()] == [20, 2]
++    finally:
++        live.close()
++
++
++def test_loading_and_item_attributes_do_not_raise(tmp_path, monkeypatch):
++    e = _export(tmp_path, monkeypatch, 'stale_load')
++    assert e.S.f() == 1 and e.S[3].f() == 1     # References assigned while loading
++    e.S[3].r = 50                                # an ItemSpace's own attribute
++    assert e.S[3].r == 50 and e.S[4].f() == 1
++    fresh = type(e)()                            # a new instance loads without raising
++    fresh.S.r = 7
++    assert fresh.S[0].f() == 7
+-- 
+2.43.0
+
