@@ -242,6 +242,17 @@ Cell an object.
 : `true` (default) compiles generated model modules with Cython's C type
   inference for untyped locals; `false` keeps Cython's default.
 
+## Final Space classes
+
+`final_spaces`
+: Model level, `true` or `false` (default `false`). `true` declares every
+  compiled Space class `final`: its `cpdef` Cells have no check for a Python
+  override and call one another directly, which makes the C about a tenth
+  smaller and quicker to compile (the ALM liability module: 12% less C
+  compiler time). A final class cannot be subclassed, in Python or in
+  Cython; the default keeps the classes open to subclasses that override
+  Cells.
+
 ## Compiler switches
 
 `automatic_optimizations` (default `true`) turns on the policy above for

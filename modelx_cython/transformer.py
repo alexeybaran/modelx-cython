@@ -184,7 +184,7 @@ class PXDGenerator:
         ``cimports`` (modules that provide declared ref types), joined
         with newlines.
         """
-        stmts = []
+        stmts = ['cimport cython'] if self.module.spec.policy.final_spaces else []
         from modelx_cython.native_sources import module_name
         for provider in sorted(numeric_cache.providers(self.module)):
             stmts.append(f'from {self.package} cimport {module_name(provider)}')
@@ -244,6 +244,9 @@ class PXDGenerator:
             private_meth_defs=textwrap.indent(self.private_meth_defs(name), ' ' * 4),
             public_meth_defs=textwrap.indent(self.public_meth_defs(name), ' ' * 4)
         )
+        if self.module.spec.policy.final_spaces:
+            # no subclass: a cpdef method has no Python override check, and calls are direct
+            block = '@cython.final\n' + block
         value_storage.check_last(block, self.module.classes[name])
         if collect.reuses_items(self.module.visitor, name):
             values = {line.strip() for line in value_storage.pxd_declarations(self.module.classes[name])}

@@ -44,6 +44,9 @@ class CompilerPolicy:
     infer_types: bool = True
     # the default number of worker threads of a compiled collect() (collect.py)
     collect_workers: int = 1
+    # declare every compiled Space class final (spec key final_spaces, default off): no Python
+    # override check in a cpdef method, direct calls; such a class cannot be subclassed
+    final_spaces: bool = False
     @classmethod
     def resolve(cls, data):
         automatic = data.get('automatic_optimizations', True)
@@ -54,7 +57,8 @@ class CompilerPolicy:
             propagate_exact_receiver=data.get('propagate_exact_receiver', automatic and miss),
             native_cache_hits=data.get('native_cache_hits', 'auto' if automatic and miss else 'none'),
             infer_types=data.get('infer_types', True),
-            collect_workers=data.get('collect_workers', 1))
+            collect_workers=data.get('collect_workers', 1),
+            final_spaces=data.get('final_spaces', False))
         for name, value in values.items():
             if name not in ('native_cache_hits', 'collect_workers') and type(value) is not bool:
                 raise ValueError(f'{name} must be a boolean')

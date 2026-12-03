@@ -24,6 +24,8 @@ same generated sources and bit-identical results.
   did not change: rebuilding the ALM model after a change to one formula of its `Run` Space
   recompiles one of its seven modules (288 s to 242 s), and after a change to library code
   only, none (176 s).
+* The spec key `final_spaces` (default off) declares the compiled Space classes `final`: no
+  Python override check in their Cells, 10% less C in the ALM liability module.
 * On Linux the trace and translation run in a child process that exits before the C compiler
   starts, so the memory of the traced model is not held during the compilation
   (`MX2CY_IN_PROCESS=1` keeps them in the process).
