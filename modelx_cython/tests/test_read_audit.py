@@ -157,3 +157,17 @@ def test_a_load_time_mask_read_is_listed_from_its_text(key, masked):
     from modelx_cython.frame_reads import _index_parts, _masked_key
     subscript = cst.parse_expression(key)
     assert _masked_key(_index_parts(subscript)) is masked
+
+
+def test_a_prefix_views_fallback_assignment_is_not_in_the_audit():
+    """A prefix view ``sub = T.loc[group]`` read natively keeps its assignment only behind ``_mx_vs_sub < 0`` (its
+    rows not found: pandas raises there, as live). Like a lowered read's pandas branch, that is no read left on
+    pandas; the same assignment run unconditionally is one."""
+    reads = _audit_harness(table=pd.DataFrame)
+    provider = module_name(PROVIDER)
+    viewed = _formula([f'_mx_vs_sub: _mx_cy.Py_ssize_t = {provider}.range_start(_mx_vr_sub)',
+                       'if _mx_vs_sub < 0:', '    sub = self.table.loc[t]', 'return 0.0'])
+    assert reads.audit(without_fallbacks(viewed)) == []
+    plain = _formula(['sub = self.table.loc[t]', 'return 0.0'])
+    assert [(entry['expression'], entry['per_step']) for entry in reads.audit(without_fallbacks(plain))] == [
+        ('self.table.loc[t]', True)]
