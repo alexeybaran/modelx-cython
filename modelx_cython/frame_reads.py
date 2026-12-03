@@ -1657,9 +1657,7 @@ class _Rewrite(cst.CSTTransformer):
         of the Python value (looked up as pandas does)."""
         o = self.o
         arg, how = o.key_part(part, kind, self.updated_of.get(id(part)))
-        if conditions is not None and (
-                (how == 'typed' and not o.facts.is_int(part) and o.facts.int_argument(part) is None)
-                or (how == 'object' and _literal_str(part) is None)):
+        if conditions is not None and self._label_unknown(part, how):
             # not known to be one label from the text (a C integer, a text literal): the read is native only while the
             # part names one label (a list or a mask selects rows, as pandas does whether or not the sample saw one).
             # The test is decided at compile time when Cython gives the part a C type, else it looks at the value;
@@ -1670,15 +1668,22 @@ class _Rewrite(cst.CSTTransformer):
             arg = cst.Name(name)
         return self._m({'int': 'lcode', 'typed': 'kcode'}.get(how, 'ocode'), o.ref(hold), cst.Integer(str(level)), arg)
 
+    def _label_unknown(self, part, how):
+        """Whether the text does not show that key ``part`` (emitted ``how``) names one label (a C integer, a text
+        literal): a list or a mask would select rows, so the read tests the value first."""
+        o = self.o
+        return ((how == 'typed' and not o.facts.is_int(part) and o.facts.int_argument(part) is None)
+                or (how == 'object' and _literal_str(part) is None))
+
     def prefix_code(self, hold, level, part, kind):
-        """``code_of`` for a part of a view's prefix: -1 (no view: the read runs on pandas) when the part does not
-        name one label, tested before the lookup, as a list or an index selects rows."""
-        conditions = []
-        code = self.code_of(hold, level, part, kind, conditions)
-        if not conditions:
-            return code
-        return cst.IfExp(test=self._conjunction(conditions), body=code, orelse=cst.parse_expression('-1'),
-                         lpar=[cst.LeftParen()], rpar=[cst.RightParen()])
+        """``code_of`` for a part of a view's prefix, -1 (no view: the read runs on pandas) when the part does not
+        name one label (``pcode``: a list or an index selects rows); no binding, as a prefix may be evaluated in a
+        comprehension's iterable."""
+        o = self.o
+        arg, how = o.key_part(part, kind, self.updated_of.get(id(part)))
+        if self._label_unknown(part, how):
+            return self._m('pcode', o.ref(hold), cst.Integer(str(level)), arg)
+        return self.code_of(hold, level, part, kind)
 
     def _native_test(self, hold, conditions):
         test = self._positive(self.o.slot(hold))

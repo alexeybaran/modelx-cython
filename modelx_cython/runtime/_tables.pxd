@@ -193,6 +193,14 @@ cdef inline bint is_label(_key_t key) noexcept:
 cdef int missing_codes(PreparedRef ref, const Py_ssize_t* codes, int count) except -1
 
 
+# The code of a part of a view's prefix: -1 (no view, the read runs on pandas) for a part that does not name one label.
+cdef inline Py_ssize_t pcode(PreparedRef ref, int level, _key_t key) except -2:
+    if _key_t is object:
+        if not is_label(key):
+            return -1
+    return kcode(ref, level, key)
+
+
 cdef inline Py_ssize_t _row_c(PreparedRef ref, const Py_ssize_t* codes, int count) except -2:
     cdef Py_ssize_t row = (<PreparedTable>ref).row_codes(codes, count)
     if row < 0:
