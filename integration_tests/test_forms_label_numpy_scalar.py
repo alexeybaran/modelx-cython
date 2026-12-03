@@ -7,7 +7,9 @@ from forms_probe import compare
 
 FRAMES = {'T': 'pd.DataFrame({"x": [1.0, 2.0, 3.0]}, index=pd.Index([2, 4, 6], name="k"))',
           'M': 'pd.DataFrame({"x": [1.0, 2.0, 3.0]}, index=pd.MultiIndex.from_tuples([(0, 2), (0, 4), (1, 6)], '
-               'names=["s", "t"]))'}
+               'names=["s", "t"]))',
+          'G': 'pd.DataFrame({"x": [1.0, 2.0, 3.0]}, index=pd.MultiIndex.from_tuples([("A", 2), ("A", 4), ("B", 6)], '
+               'names=["p", "t"]))'}
 CELLS = {
     'first_power': ('t', 'return float(data.T().index[0] ** -1) + t'),
     'max_power': ('t', 'return float(data.T().index.max() ** -2) + t'),
@@ -20,6 +22,10 @@ CELLS = {
     'max_int_type': ('', 'return type(int(data.T().index.max())).__name__'),
     'view_labels': ('t', 'sub = data.M().loc[policy_id % 2]\n'
                          'return repr((int(sub.index[0]), int(sub.index[-1]), sub.index[t % len(sub.index)]))'),
+    'builtin_extremes': ('t', 'T = data.T()\nreturn repr((max(T.index), min(T.index), T.index.max(), T.index.min() + t))'),
+    'part_extremes': ('t', 'T = data.M()\nreturn repr((T.index.max()[1], T.index.min()[1] + t, T.index.max()[0]))'),
+    'part_extremes_mixed': ('t', 'T = data.G()\nreturn repr((T.index.max()[1], T.index.min()[1] + t, T.index.max()[0]))'),
+    'walk_extreme': ('t', 'T = data.M()\nreturn repr((max(b for a, b in T.index), min(b for a, b in T.index) - t))'),
 }
 
 

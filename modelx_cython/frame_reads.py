@@ -134,7 +134,8 @@ def _balanced(text):
 
 
 # R5: the native reads of an index label or extreme: pandas gives numpy.int64 for them (``T.index[0]``,
-# ``T.index.max()``, ``sub.index.asof(t)``), not the Python int of an index walk
+# ``T.index.max()``, ``sub.index.asof(t)``, ``T.index.max()[1]``), not the Python int of an index walk or of the
+# builtin ``max(T.index)``
 LABEL_READS = frozenset(('label_ll', 'max_ll', 'min_ll', 'max_part_ll', 'min_part_ll', 'level_max_ll', 'level_min_ll'))
 
 
@@ -149,8 +150,10 @@ def _label_read(read):
 
 
 def _builtin_number(node):
-    """``int(...)`` or ``float(...)``: its value is Python's number, whatever it converts."""
-    return isinstance(node, cst.Call) and isinstance(node.func, cst.Name) and node.func.value in ('int', 'float')
+    """``int(...)``, ``float(...)``, or the builtin ``max(...)``/``min(...)`` over an index walk: its value is Python's
+    number (iterating an index gives Python ints)."""
+    return (isinstance(node, cst.Call) and isinstance(node.func, cst.Name)
+            and node.func.value in ('int', 'float', 'max', 'min'))
 
 
 def _value_read(read):
@@ -1522,7 +1525,7 @@ class _Rewrite(cst.CSTTransformer):
         kind = self.native.get(id(result)) or self.selections.get(id(result))
         label = (kind in ('i64', None) and isinstance(original, (cst.Subscript, cst.Call))
                  and isinstance(result, cst.IfExp) and _label_read(result.body) is not None
-                 and not _builtin_number(original))     # int(T.index[0]) lowered as one read: Python's int
+                 and not _builtin_number(original))     # int(T.index[0]), max(T.index) lowered as one read: Python's int
         if (result is not updated and isinstance(result, cst.IfExp) and (
                 kind in CTYPE and isinstance(original, cst.Subscript) and _value_read(result.body) is not None
                 or label) and self.o.numpy_use(original, 'i64' if label else kind)):
