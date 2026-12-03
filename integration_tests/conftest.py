@@ -4,8 +4,17 @@ Markers (T-5c): ``fuzz_full`` (the full shape fuzz, a seed from MX_CY_FUZZ_SEED 
 (free-threaded race tests) are left out of the default run. Select them with ``-m fuzz_full`` or ``-m stress``.
 """
 import os
+import sys
+from pathlib import Path
 
 os.environ.setdefault("MX_CY_STRICT_LOWERING", "1")
+
+# The suites run with --import-mode=importlib from any directory (CI: a temporary one), which puts no test directory
+# on sys.path: the helper modules beside the tests (forms_probe, test_table_probe, _diag_run8_c, table_matrix_*) are
+# found through these two entries.
+for _path in (Path(__file__).resolve().parent, Path(__file__).resolve().parent / "table_matrix"):
+    if str(_path) not in sys.path:
+        sys.path.insert(0, str(_path))
 
 OPT_IN = ("fuzz_full", "stress")
 
