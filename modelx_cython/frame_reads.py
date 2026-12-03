@@ -148,6 +148,11 @@ def _label_read(read):
     return None
 
 
+def _builtin_number(node):
+    """``int(...)`` or ``float(...)``: its value is Python's number, whatever it converts."""
+    return isinstance(node, cst.Call) and isinstance(node.func, cst.Name) and node.func.value in ('int', 'float')
+
+
 def _value_read(read):
     """The native read of a cell value in ``read`` (possibly cast to a C type), else None."""
     if (isinstance(read, cst.Call) and _code(read.func) == '_mx_cy.cast' and len(read.args) == 2
@@ -1496,7 +1501,8 @@ class _Rewrite(cst.CSTTransformer):
         result = super().on_leave(original, updated)
         kind = self.native.get(id(result)) or self.selections.get(id(result))
         label = (kind in ('i64', None) and isinstance(original, (cst.Subscript, cst.Call))
-                 and isinstance(result, cst.IfExp) and _label_read(result.body) is not None)
+                 and isinstance(result, cst.IfExp) and _label_read(result.body) is not None
+                 and not _builtin_number(original))     # int(T.index[0]) lowered as one read: Python's int
         if (result is not updated and isinstance(result, cst.IfExp) and (
                 kind in CTYPE and isinstance(original, cst.Subscript) and _value_read(result.body) is not None
                 or label) and self.o.numpy_use(original, 'i64' if label else kind)):

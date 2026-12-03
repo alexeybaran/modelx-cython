@@ -1,7 +1,8 @@
 """An index label or extreme read natively keeps numpy's rules where its use differs from a C integer's: pandas gives
 ``numpy.int64`` for ``T.index[0]``, ``T.index.max()``, ``T.index.min()`` and ``sub.index.asof(t)``. A negative
 integer power of it raises ValueError, as live; its type is numpy's. Where the use does not differ (a comparison, a
-key, ``int()``), the read stays a C integer."""
+key, ``int()``), the read stays a C integer; ``int()`` of it is
+Python's int, as live."""
 from forms_probe import compare
 
 FRAMES = {'T': 'pd.DataFrame({"x": [1.0, 2.0, 3.0]}, index=pd.Index([2, 4, 6], name="k"))',
@@ -15,6 +16,10 @@ CELLS = {
     'first_type': ('', 'return type(data.T().index[0]).__name__'),
     'max_compare': ('t', 'return 1.0 if data.T().index.max() > t else 0.0'),
     'first_int': ('t', 'return int(data.T().index[0]) * 2 + t'),
+    'first_int_type': ('', 'return type(int(data.T().index[0])).__name__'),
+    'max_int_type': ('', 'return type(int(data.T().index.max())).__name__'),
+    'view_labels': ('t', 'sub = data.M().loc[policy_id % 2]\n'
+                         'return repr((int(sub.index[0]), int(sub.index[-1]), sub.index[t % len(sub.index)]))'),
 }
 
 
