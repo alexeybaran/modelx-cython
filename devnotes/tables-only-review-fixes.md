@@ -34,6 +34,9 @@ returns is accepted and documented here.
 - **View key parts** (found by the fuzz test once it stopped crashing; predates R3). A view's read or prefix looked up
   a list, an array or an index as one label: TypeError where live selects rows. The read now tests is_label. A prefix
   part goes through `pcode`, which is -1 when the part is not one label (350bcf4, 93ccad1).
+- **A local named like its Cell** (`M = data.M()`): the pandas branch of a lowered read put the Cell call in place of
+  the local and also renamed the Cell's attribute (`self.data.self.data.M()()`), which stopped the build in
+  `without_fallbacks`. The substitution now leaves attribute and keyword names alone.
 - **R9.** A frame of a child space of an item class is computed per item. It is no longer taken as shared, so it keeps
   the per-item evaluation threshold (b95eb7c).
 - **R10.** Every key pandas treats as list-like selects rows: range, ExtensionArray, Categorical, frozenset, dict views
@@ -75,13 +78,6 @@ returns is accepted and documented here.
 
   Side finding: test_tracer.py defines `test_logger_dedup_retains_native_admission_observations` twice, so the first
   copy never runs.
-
-## Open items
-
-- **A translator crash.** A formula that binds a MultiIndex frame to a local named `M`
-  (`M = data.M()` then `M.index.max()[1]`, or `max(b for a, b in M.index)`) stops the build with an AttributeError in
-  `without_fallbacks` (`'Call' object has no attribute 'value'`). The same formula with the local named `T` compiles.
-  The crash predates this block; its cause has not been looked at.
 
 ## Not in this branch
 

@@ -3263,6 +3263,13 @@ class _Rewrite(cst.CSTTransformer):
                 if original.value in keys:
                     return keys[original.value]
                 return new
+
+            # the name of an attribute or of a keyword is no local (`self.data.M()` keeps its `M`)
+            def leave_Attribute(self, original, new):
+                return new.with_changes(attr=original.attr)
+
+            def leave_Arg(self, original, new):
+                return new.with_changes(keyword=original.keyword)
         return updated.visit(Swap()) if (frames or keys or swaps) else updated
 
     def prefix_membership(self, original, updated, index, target):
