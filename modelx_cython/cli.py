@@ -41,7 +41,7 @@ import subprocess
 from typing import IO, TYPE_CHECKING, Sequence, Optional, Tuple
 
 from modelx_cython.consts import MX_MODEL_MOD, MX_SPACE_MOD, MX_SYS_MOD
-from modelx_cython.config import TransSpec
+from modelx_cython.config import TransSpec, space_tree
 from modelx_cython.tracer import trace_calls, MxCallTraceLogger, MxCodeFilter
 from modelx_cython.builder import ModuleInfo
 from modelx_cython.parser import ModuleVisitor
@@ -382,6 +382,9 @@ def _translate(args: argparse.Namespace, setup_file: pathlib.Path) -> None:
             raise FileNotFoundError(f"{e}. Add '--no-spec' to omit the spec file.") from e
 
     spec = TransSpec(d)
+    # a spec entry for a Space that is not where it is written would be ignored: fail before the
+    # sample runs
+    spec.check_spaces(space_tree(orig_path))
     clock = _PhaseClock()
     logger = run_sample(orig_path, args.sample, new_model_name=model_name)
     clock.lap('trace')

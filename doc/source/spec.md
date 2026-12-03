@@ -42,7 +42,11 @@ dicts of the same shape:
 ### `spaces`
 
 Maps child space names to the spec dicts of those spaces.  Spaces that are
-not listed use no spec.
+not listed use no spec.  An entry must name a child Space of the level it is
+written at: `mx2cy` stops with an error naming the entry, and where a Space of
+that name is in the model, before the sample runs (a nested Space written at
+the top level would otherwise be ignored, and its ranges inferred from the
+sample).
 
 ### `cells_param_size`
 

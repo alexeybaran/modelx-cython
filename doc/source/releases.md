@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Spec entries are checked against the model
+
+A `spaces` entry of the spec that names no child Space of the level it is written at is an
+error, raised before the sample runs and naming the entry and where a Space of that name is;
+it used to be ignored, and the Space's ranges inferred from the sample. A call outside the range
+compiled for a Cell now names the values passed as well as the Cell, its arguments and ranges.
+
 ### Compiled kernels called from Cells
 
 The spec key `native_kernels` names compiled Cython modules with a `.pxd`. A Cell's call of a

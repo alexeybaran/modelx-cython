@@ -83,6 +83,30 @@ class CompilerPolicy:
         return cls(**values)
 
 
+class SpecError(ValueError):
+    """A spec entry that does not match the model."""
+
+
+def _spec_path(path):
+    return ''.join(f"['spaces'][{name!r}]" for name in path) or 'the model level'
+
+
+def space_tree(model_path):
+    """``{Space name: {child name: ...}}`` of the exported model package at ``model_path``, read
+    from its layout: the classes ``_c_<Space>`` of a package's ``_mx_classes.py`` are the Spaces
+    of its level, and the children of ``<Space>`` are in the subpackage ``_m_<Space>``."""
+    import pathlib
+    import re
+    pattern = re.compile(r'^class ' + SPACE_PREF + r'(\w+)\(', re.MULTILINE)
+
+    def level(directory):
+        module = directory / '_mx_classes.py'
+        names = pattern.findall(module.read_text(encoding='utf-8')) if module.is_file() else []
+        return {name: level(directory / (MODULE_PREF + name)) for name in names}
+
+    return level(pathlib.Path(model_path))
+
+
 class TransSpec:
     """Wrapper around the user-supplied translation-spec dictionary.
 
@@ -201,6 +225,50 @@ class TransSpec:
         self._data = data
         self.policy = CompilerPolicy.resolve(data)
         self.automatic_optimizations = self.policy.automatic_optimizations
+
+    def check_spaces(self, tree) -> None:
+        """Raise :exc:`SpecError` for each ``"spaces"`` entry naming no Space at its level.
+
+        ``tree`` maps each Space of the model to the tree of its child Spaces
+        (:func:`space_tree`). A spec entry for a Space that is not a child of the level it is
+        written at would be ignored: the Space's declared ranges would be missing and inferred
+        from the sample instead. The error names the entry's path in the spec and, when a Space
+        of that name is elsewhere in the model, where it is."""
+        found = {}
+
+        def index(level, path):
+            for name, children in level.items():
+                found.setdefault(name, []).append(path + (name,))
+                index(children, path + (name,))
+
+        index(tree, ())
+        errors = []
+
+        def walk(data, level, path):
+            spaces = data.get(self.SPACES)
+            if spaces is None:
+                return
+            if not isinstance(spaces, dict):
+                errors.append(f"{_spec_path(path)}['spaces'] must be a dict, not {type(spaces).__name__}")
+                return
+            for name, child in spaces.items():
+                entry = _spec_path(path + (name,))
+                where = '.'.join(path) or 'the model'
+                if name not in level:
+                    message = f"spec entry {entry}: {where} has no child Space {name!r}"
+                    places = ['.'.join(p) for p in found.get(name, ())]
+                    if places:
+                        message += (f"; a Space {name!r} is at {', '.join(places)}: write its entry in "
+                                    f"the 'spaces' of {' or '.join(repr('.'.join(p[:-1]) or 'the model') for p in found[name])}")
+                    errors.append(message)
+                elif not isinstance(child, dict):
+                    errors.append(f"spec entry {entry} must be a dict, not {type(child).__name__}")
+                else:
+                    walk(child, level[name], path + (name,))
+
+        walk(self._data, tree, ())
+        if errors:
+            raise SpecError('; '.join(errors))
 
     def get_declared_sizes(self, object_path: str):
         """Return ``(tuples, names)`` of the ``"cells_param_size"`` entries in
