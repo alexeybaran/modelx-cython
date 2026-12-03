@@ -51,6 +51,23 @@ SEVERAL_ROWS_WHY = 'a key part selects several rows'
 SCALAR_C_TYPES = frozenset(('bint', 'long long', 'double'))
 SCALAR_OPERATORS = (cst.Add, cst.Subtract, cst.Multiply, cst.Divide, cst.FloorDivide, cst.Modulo)
 MUTATORS = frozenset(('__setitem__', '__delitem__', 'update', 'insert', 'pop'))
+# builtins that edit none of their arguments (FrameReads._may_edit_arguments)
+NON_EDITING_BUILTINS = frozenset((
+    'len', 'float', 'int', 'str', 'bool', 'sum', 'min', 'max', 'abs', 'round', 'sorted', 'list', 'tuple', 'set',
+    'frozenset', 'dict', 'enumerate', 'zip', 'range', 'iter', 'next', 'any', 'all', 'isinstance', 'type', 'repr', 'hash',
+    'id', 'reversed', 'divmod', 'pow', 'format', 'print'))
+# methods whose result can be a view of the frame or Series they are called on (pandas 2 without copy-on-write; numpy):
+# an edit of the result can edit it. Other methods (copy, assign, merge, ...) return a new object.
+VIEW_METHODS = frozenset(('to_numpy', '__array__', 'view', 'ravel', 'reshape', 'squeeze', 'xs', 'get', 'head', 'tail',
+                          'droplevel'))
+NUMPY_WRITERS = frozenset(('copyto', 'put', 'place', 'putmask', 'fill_diagonal', 'put_along_axis'))
+
+
+def _self_chain(expr):
+    """Whether ``expr`` is ``self`` or an attribute chain on it (``self.np.zeros``, ``self.data.T``)."""
+    while isinstance(expr, cst.Attribute):
+        expr = expr.value
+    return isinstance(expr, cst.Name) and expr.value == 'self'
 # the native reads of a cell value (pandas returns numpy.float64 / numpy.int64 for them)
 VALUE_READS = frozenset(('f64_1', 'f64_c', 'i64_1', 'i64_c', 'f64_row', 'i64_row'))
 # calls whose result does not depend on whether the argument is a numpy scalar or a Python number
@@ -642,9 +659,37 @@ class FrameReads:
         return prefix is not None and prefix[4] == cell
 
     def _root(self, expr):
-        while isinstance(expr, (cst.Attribute, cst.Subscript)):
-            expr = expr.value
-        return expr
+        """What an edit target is rooted at: through attributes, subscripts and the methods of a value that can return
+        a view of it (VIEW_METHODS: ``df.to_numpy()[0, 0]``), to a name, a call, or a display."""
+        while True:
+            if isinstance(expr, (cst.Attribute, cst.Subscript)):
+                expr = expr.value
+            elif (isinstance(expr, cst.Call) and isinstance(expr.func, cst.Attribute)
+                    and expr.func.attr.value in VIEW_METHODS and not _self_chain(expr.func.value)):
+                expr = expr.func.value
+            else:
+                return expr
+
+    def _may_edit_arguments(self, call):
+        """Whether the callee may edit a frame passed to it: a function the scan cannot follow (a name other than a
+        builtin of NON_EDITING_BUILTINS, a Reference other than numpy, pandas or math, numpy's writers), or a mutator
+        called unbound (``type(df).__setitem__(df, ...)``). A model cell does not (its arguments are hashable keys),
+        nor does a method of a value (pandas' methods do not edit their arguments; a mutator edits its receiver,
+        which the scan notes itself)."""
+        func = call.func
+        if isinstance(func, cst.Name):
+            return func.value not in NON_EDITING_BUILTINS or func.value in self.facts.formula.binds
+        if not isinstance(func, cst.Attribute):
+            return True
+        if not _self_chain(func):
+            return func.attr.value in MUTATORS and not isinstance(func.value, (cst.Name, cst.Attribute, cst.Subscript))
+        if self._cell_call(call):
+            return False
+        module = func.value
+        if (isinstance(module, cst.Attribute) and isinstance(module.value, cst.Name) and module.value.value == 'self'
+                and module.attr.value in ('np', 'pd', 'math', 'numpy', 'pandas')):
+            return func.attr.value in NUMPY_WRITERS
+        return True
 
     def _warn_edits(self, mutated):
         """A table that is a cell's value is assumed fixed once it is first read: every compiled read of it uses the
@@ -669,22 +714,38 @@ class FrameReads:
         owner, found, f = self, set(), self.facts.formula
         unknown = []
 
-        def note(expr, seen=()):
+        def note(expr, seen=(), strict=True):
+            """``expr`` (or what it is rooted at) may be edited: the receivers it is, or holds, are marked. ``strict``
+            also marks a name the scan cannot follow (every read of the formula then stays pandas)."""
             root = owner._root(expr)
             got = owner._receiver(root)
             if got is not None:
                 found.add(_code(got[0]))
-            elif isinstance(root, cst.Call) and owner._cell_call(root):
-                found.add(_code(root))          # a cell's value, a frame the sample did not trace among them
+            elif strict and isinstance(root, cst.Call) and owner._cell_call(root):
+                found.add(_code(root))          # a cell's value edited: a frame the sample did not trace among them
+            if isinstance(root, (cst.List, cst.Tuple, cst.Set)):
+                for element in root.elements:   # ``held = [df]``: an edit through the container edits df
+                    note(element.value, seen, strict)
+            elif isinstance(root, cst.Dict):
+                for element in root.elements:
+                    if isinstance(element, cst.DictElement):
+                        note(element.value, seen, strict)
             if not isinstance(root, cst.Name) or root.value in seen:
                 return
             name = root.value
             unpacked = f.unpacked.get(name, ())
-            if name == 'self' or (name in f.other and not name.startswith('_mx_') and not (
-                    unpacked and f.binds.get(name, 0) == len(unpacked) + len(f.values.get(name, ())))):
+            if strict and (name == 'self' or (name in f.other and not name.startswith('_mx_') and not (
+                    unpacked and f.binds.get(name, 0) == len(unpacked) + len(f.values.get(name, ()))))):
                 unknown.append(name)            # (a local the compiler generates is no frame)
             for value in (*f.values.get(name, ()), *unpacked):    # (``a, b = x, y``: its values, as plain)
-                note(value, (*seen, name))
+                note(value, (*seen, name), strict)
+
+        def frame_valued(arg):
+            """An argument that may be a frame, a view of one or its indexer (``df``, ``df.loc``, ``df["x"]``), not a
+            value read from it (``df.loc[k, "x"]``)."""
+            if isinstance(arg, cst.Subscript):
+                return isinstance(arg.value, (cst.Name, cst.Call))
+            return isinstance(arg, (cst.Name, cst.Call, cst.Attribute))
 
         class Scan(cst.CSTVisitor):
             def visit_Assign(self, n):
@@ -705,9 +766,15 @@ class FrameReads:
 
             def visit_Call(self, n):
                 if isinstance(n.func, cst.Attribute) and (
-                        n.func.attr.value in MUTATORS
+                        n.func.attr.value in MUTATORS or n.func.attr.value == 'pipe'
                         or any(a.keyword is not None and a.keyword.value == 'inplace' for a in n.args)):
                     note(n.func.value)
+                if isinstance(n.func, cst.Name) and n.func.value in f.values:
+                    note(n.func)                # ``setter = df.loc.__setitem__; setter(k, v)``: a method of a frame
+                editing = owner._may_edit_arguments(n)
+                for arg in n.args:              # a callee the scan cannot follow may edit a frame passed to it
+                    if (editing or arg.keyword is not None and arg.keyword.value == 'out') and frame_valued(arg.value):
+                        note(arg.value, strict=False)
         node.visit(Scan())
         return _EveryReceiver() if unknown else found
 
