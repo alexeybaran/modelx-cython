@@ -300,7 +300,7 @@ T5_ITEMS = {
 KNOWN = {}
 
 # Boundary types that equal upstream modelx-cython's (a C-typed cell result, an array-valued cell)
-BOUNDARY = {'float for numpy.float64', 'int for numpy.int64', 'memoryview for ndarray', 'vector for list'}
+BOUNDARY = {'float for numpy.float64', 'int for numpy.int64', 'memoryview for ndarray'}
 
 MODEL = '''\
 import modelx as mx
@@ -437,8 +437,6 @@ def boundary(a, b):
         return kind
     if isinstance(a, np.ndarray) and type(b).__name__ == "_memoryviewslice" and np.array_equal(a, np.asarray(b)):
         return "memoryview for ndarray"
-    if isinstance(a, list) and type(b).__name__ in ("I64Vec", "F64Vec") and list(b) == a:
-        return "vector for list"
     if isinstance(a, (list, tuple)) and type(a) is type(b) and len(a) == len(b):
         parts = [boundary(x, y) if not same(x, y) else "" for x, y in zip(a, b)]
         if all(p is not None for p in parts):
