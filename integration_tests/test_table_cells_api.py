@@ -37,8 +37,10 @@ def build():
 
 CHECKS = """\
 import sys
+from functools import reduce
 from importlib import import_module
 from importlib.machinery import ExtensionFileLoader
+from operator import add
 import pandas as pd
 from tables_model import FRAME, build
 
@@ -57,7 +59,7 @@ def total(m, workers):
 
 
 def direct(m):
-    return sum(m.Projection[i].pv() for i in (1, 2, 3, 4))
+    return fold(m.Projection[i].pv() for i in (1, 2, 3, 4))
 
 
 def live(raw=None, factor=None):
@@ -67,13 +69,19 @@ def live(raw=None, factor=None):
             m.Data.raw = raw
         if factor is not None:
             m.Projection.factor = factor
-        return sum(m.Projection[i].pv() for i in (1, 2, 3, 4))
+        return fold(m.Projection[i].pv() for i in (1, 2, 3, 4))
     finally:
         m.close()
 
 
+def fold(values):
+    # a + b + c + d on both sides: sum() compensates its rounding for floats (a compiled C-typed cell gives float)
+    # but not for numpy.float64 (live), which can differ in the last bit
+    return reduce(add, values)
+
+
 def close(a, b):
-    return abs(a - b) <= 1e-9 * max(1.0, abs(b))
+    return a == b
 
 
 base = live()

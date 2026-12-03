@@ -7,7 +7,6 @@ The first read resolves them, a missing key raises KeyError at the read, and col
 Serial and Direct reads match the export exactly. The four-worker total allows rounding.
 """
 from http import HTTPStatus
-from math import isclose
 import subprocess
 import sys
 import textwrap
@@ -113,5 +112,5 @@ def test_constant_key_reads_check_enum_keys_and_hold_codes(tmp_path):
         out[package] = run.stdout.splitlines()
     one, four = out['exported_cy'][0].split()
     assert one == out['exported'][0].split()[0], out
-    assert isclose(float(four), float(one), rel_tol=1e-12), out
+    assert float(four) == float(one), out       # four workers sum as one does
     assert out['exported_cy'][1:] == out['exported'][1:], out

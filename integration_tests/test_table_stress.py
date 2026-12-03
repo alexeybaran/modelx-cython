@@ -42,7 +42,7 @@ def build():
 """
 
 CHECKS = """\
-import math, sys
+import sys
 from importlib import import_module
 
 m = import_module("stress_nomx_cy").mx_model
@@ -54,7 +54,7 @@ for run in range(int(sys.argv[1])):
     fresh = Model()                 # a new model: the first readers publish the table while the others read it
     fresh._mx_collect_workers = 4
     results.append(fresh.Projection.collect().sum.pv)
-bad = [r for r in results if not math.isclose(r, base, rel_tol=1e-12)]
+bad = [r for r in results if r != base]
 assert results and not bad, (base, bad[:3])
 print("ok", len(results), "collects")
 """
