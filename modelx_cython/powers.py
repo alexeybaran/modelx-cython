@@ -516,6 +516,10 @@ class _LocalKind(OperandKind):
                 and isinstance(expr.args[0].value.value, cst.Name) and expr.args[0].value.value.value == '_mx_cy'
                 and expr.args[0].value.attr.value in self._CASTS):
             return self._CASTS[expr.args[0].value.attr.value]
+        from modelx_cython.frame_reads import read_c_type
+        if (ctype := read_c_type(expr)) is not None:
+            # a lowered table read: its provider function returns this C type
+            return self._CASTS[ctype]
         if (isinstance(func, cst.Name) and func.value in ('min', 'max', 'abs') and expr.args
                 and not any(arg.keyword or arg.star for arg in expr.args)
                 and (func.value != 'abs' or len(expr.args) == 1)

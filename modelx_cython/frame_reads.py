@@ -53,10 +53,23 @@ SCALAR_OPERATORS = (cst.Add, cst.Subtract, cst.Multiply, cst.Divide, cst.FloorDi
 MUTATORS = frozenset(('__setitem__', '__delitem__', 'update', 'insert', 'pop'))
 # the native reads of a cell value (pandas returns numpy.float64 / numpy.int64 for them)
 VALUE_READS = frozenset(('f64_1', 'f64_c', 'i64_1', 'i64_c', 'f64_row', 'i64_row'))
+# the C type of the value of a native read, by its provider function (runtime/_tables.pxd), for read_c_type
+READ_C_TYPES = {**dict.fromkeys(('f64_1', 'f64_c', 'f64_row', 'field_f64'), 'double'),
+                **dict.fromkeys(('i64_1', 'i64_c', 'i64_row', 'label_ll', 'max_ll', 'min_ll', 'max_part_ll',
+                                 'min_part_ll', 'level_max_ll', 'level_min_ll'), 'longlong')}
 # calls whose result does not depend on whether the argument is a numpy scalar or a Python number
 NUMPY_NEUTRAL_CALLS = frozenset(('float', 'int', 'bool'))
 # calls that return one of their numeric arguments (its type goes on)
 NUMPY_PASSING_CALLS = frozenset(('abs', 'min', 'max', 'sum'))
+
+
+def read_c_type(call):
+    """The C type ('double' or 'longlong') a native table read ``call`` returns, else None: the passes that classify
+    a formula's locals (powers.formula_local_kinds) take a lowered read by it as they take a Cell's C return."""
+    func = call.func
+    if isinstance(func, cst.Attribute) and isinstance(func.value, cst.Name) and func.value.value == module_name(PROVIDER):
+        return READ_C_TYPES.get(func.attr.value)
+    return None
 
 
 def _several(part):

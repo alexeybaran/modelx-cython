@@ -332,6 +332,24 @@ def test_loop_bound_from_an_array_element_proves_the_power():
     assert out.count("_mx_sys._mx_pow(") == 1 and "**" not in out, out
 
 
+def test_loop_bound_from_a_lowered_table_read_proves_the_power():
+    """A native table read (frame_reads.read_c_type) has the C type its provider function returns, as a Cell does:
+    a bound from ``label_ll``, its pandas fallback cast to that type, proves the power. A fallback without the
+    cast, or the same function name in another module, proves nothing."""
+    from modelx_cython.frame_reads import PROVIDER
+    from modelx_cython.native_sources import module_name
+    read = f"{module_name(PROVIDER)}.label_ll(ref, 3, 1)"
+    body = (f"last = ({read} if t else _mx_cy.cast(_mx_cy.longlong, x))\n    v = 1.0 / (1.0 + self.rate(t))\n"
+            "    total = 0.0\n    for k in range(last + 1):\n        total += v ** ((k - t) / 12.0)\n    return total")
+    out = _rewrite(body)
+    assert out.count("_mx_sys._mx_pow(") == 1 and "**" not in out, out
+    assert "**" in _rewrite(body.replace("_mx_cy.cast(_mx_cy.longlong, x)", "x"))
+    assert "**" in _rewrite(body.replace(module_name(PROVIDER), "_mx_helper_000000000000"))
+    double = f"{module_name(PROVIDER)}.f64_1(ref, 0, 2)"
+    assert _rewrite(f"v = {double}\n    total = 0.0\n    total += v ** (t / 12.0)\n    return total").count(
+        "_mx_sys._mx_pow(") == 1
+
+
 def test_kind_maps_feed_the_classifier():
     """build_kind_maps' output is what OperandKind consumes, so a ref
     typed through it must classify the same way."""
