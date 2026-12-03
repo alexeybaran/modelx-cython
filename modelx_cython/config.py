@@ -50,6 +50,10 @@ class CompilerPolicy:
     # compiled Cython modules whose cpdef functions a Cell calls natively through a Reference
     # (spec key native_kernels: a list of module names; native_kernels.py)
     native_kernels: tuple = ()
+    # stop the build when a cached Cell's numeric argument has no range in cells_param_size
+    # (spec key require_declared_ranges, default off): a range from the sample only covers the
+    # sample, not a larger model bound later
+    require_declared_ranges: bool = False
     @classmethod
     def resolve(cls, data):
         automatic = data.get('automatic_optimizations', True)
@@ -62,7 +66,8 @@ class CompilerPolicy:
             infer_types=data.get('infer_types', True),
             collect_workers=data.get('collect_workers', 1),
             final_spaces=data.get('final_spaces', False),
-            native_kernels=data.get('native_kernels', ()))
+            native_kernels=data.get('native_kernels', ()),
+            require_declared_ranges=data.get('require_declared_ranges', False))
         for name, value in values.items():
             if name not in ('native_cache_hits', 'collect_workers', 'native_kernels') and type(value) is not bool:
                 raise ValueError(f'{name} must be a boolean')
@@ -85,6 +90,23 @@ class CompilerPolicy:
 
 class SpecError(ValueError):
     """A spec entry that does not match the model."""
+
+
+def undeclared_ranges(report):
+    """``Space.Cell(argument)`` of every cached Cell's numeric argument whose range the admission
+    report (:func:`modelx_cython.admission.describe`) does not list as declared."""
+    out = []
+    for key, entry in report.items():
+        if entry.get('cache') == 'scalar':
+            continue
+        declared = entry.get('declared_sizes') or {}
+        for argument, c_type in (entry.get('arguments') or {}).items():
+            if c_type in ('long long', 'long', 'int', 'double') and argument not in declared:
+                cls, formula = key.split('._mx_classes.')[-1].split('.')[-2:]
+                spaces = [p[len(MODULE_PREF):] for p in key.split('._mx_classes.')[0].split('.')[1:]]
+                cell = formula[len('_f_'):] if formula.startswith('_f_') else formula
+                out.append(f"{'.'.join((*spaces, cls[len(SPACE_PREF):], cell))}({argument})")
+    return sorted(out)
 
 
 def _spec_path(path):

@@ -104,3 +104,41 @@ def test_mx2cy_rejects_the_spec_before_tracing(tmp_path):
     assert done.returncode != 0
     assert "a Space 'Inner' is at Outer.Inner" in done.stderr
     assert 'the sample must not run' not in done.stderr
+
+
+def test_undeclared_ranges_rule():
+    from modelx_cython.config import undeclared_ranges
+    report = {
+        'm._m_P._mx_classes._c_Q._f_f': {'cache': 'dense', 'arguments': {'t': 'long long', 'k': 'object'},
+                                          'declared_sizes': {}},
+        'm._mx_classes._c_P._f_g': {'cache': 'dense', 'arguments': {'t': 'long long'},
+                                     'declared_sizes': {'t': 'P'}},
+        'm._mx_classes._c_P._f_h': {'cache': 'scalar', 'arguments': {}, 'declared_sizes': {}},
+    }
+    assert undeclared_ranges(report) == ['P.Q.f(t)']
+
+
+def test_mx2cy_require_declared_ranges(tmp_path):
+    import subprocess, sys
+    import modelx as mx
+    m = mx.new_model('DeclaredRanges')
+    try:
+        s = m.new_space('S')
+        s.new_cells('f', lambda t: t * 2.0)
+        s.new_cells('g', lambda u: u * 3.0)
+        m.export(tmp_path / 'exported')
+    finally:
+        m.close()
+    (tmp_path / 'sample.py').write_text('from exported import mx_model as m\nm.S.f(3)\nm.S.g(2)\n')
+    spec = {'require_declared_ranges': True, 'spaces': {'S': {'cells_param_size': {'t': 600}}}}
+    (tmp_path / 'spec.py').write_text(repr(spec))
+    done = subprocess.run([sys.executable, '-m', 'modelx_cython', 'exported', '--translate-only'],
+                          cwd=tmp_path, capture_output=True, text=True)
+    assert done.returncode != 0
+    assert "not declared in 'cells_param_size'" in done.stderr and 'S.g(u)' in done.stderr
+    assert 'S.f(t)' not in done.stderr
+    spec['spaces']['S']['cells_param_size']['u'] = 10
+    (tmp_path / 'spec.py').write_text(repr(spec))
+    done = subprocess.run([sys.executable, '-m', 'modelx_cython', 'exported', '--translate-only'],
+                          cwd=tmp_path, capture_output=True, text=True)
+    assert done.returncode == 0, done.stderr[-2000:]

@@ -798,6 +798,7 @@ class CombinedRefInfo:
     is_relative: bool = False
     is_math: bool = False           # the sampled value was the standard math module
     kernel: tuple = None            # (module, function or None) of a module or its function
+    array: tuple = None             # (dtype, ndim) of a sampled array (binding.py)
 
     def __init__(self, module,
                  cls,
@@ -830,6 +831,7 @@ class CombinedRefInfo:
             self.mx_class = rt_info.mx_class
             self.is_math = getattr(rt_info, 'is_math', False)
             self.kernel = getattr(rt_info, 'kernel', None)
+            self.array = getattr(rt_info, 'array', None)
             self.decl_type_expr = decl_type_expr
             self.is_relative = is_relative
         else:

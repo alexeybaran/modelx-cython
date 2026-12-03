@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Compile small, run large
+
+`modelx_cython.bind(compiled, source)` sets the data References of an exported model of the same
+structure on a compiled model, checking them against what the sample saw (recorded in the
+package's `_mx_refs.json`): one model compiled from a small version of itself runs any model of
+its structure (see {doc}`bind`). The spec key `require_declared_ranges` stops the build when a
+range would be the sample's.
+
 ### Spec entries are checked against the model
 
 A `spaces` entry of the spec that names no child Space of the level it is written at is an

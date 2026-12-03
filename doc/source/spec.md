@@ -246,6 +246,12 @@ Cell an object.
 : `true` (default) compiles generated model modules with Cython's C type
   inference for untyped locals; `false` keeps Cython's default.
 
+`require_declared_ranges`
+: Model level, `true` or `false` (default `false`). `true` stops the build, before the C
+  compiler runs, when an integer or real argument of a cached Cell has no range in
+  `cells_param_size`, listing each as `Space.Cell(argument)`: a range taken from the sample
+  covers the sample only, not a larger model bound to the compiled one (see {doc}`bind`).
+
 (native-kernels)=
 ## Compiled kernels called from Cells
 

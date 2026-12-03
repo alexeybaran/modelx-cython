@@ -33,3 +33,5 @@ __version__ : str
 
 version_info = (0, 1, 1, 'dev0')
 __version__ = ".".join([str(x) for x in version_info])
+
+from modelx_cython.binding import bind, BindError  # noqa: E402,F401  (compile small, run large)

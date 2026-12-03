@@ -517,7 +517,18 @@ def _translate(args: argparse.Namespace, setup_file: pathlib.Path) -> None:
                  c_warnings=getattr(args, 'c_warnings', False),
                  include_dirs=[m.include_dir for m in kernel_modules(policy.native_kernels).values()])
     report = describe(module_infos)
+    if policy.require_declared_ranges:
+        from modelx_cython.config import SpecError, undeclared_ranges
+        missing = undeclared_ranges(report)
+        if missing:
+            raise SpecError(
+                "spec key 'require_declared_ranges': the range of these arguments of cached Cells "
+                "is not declared in 'cells_param_size' and would be only what the sample passed: "
+                + ', '.join(missing))
     (model_path / '_mx_admission.json').write_text(json.dumps(report, indent=2), encoding='utf-8')
+    from modelx_cython import binding
+    (model_path / binding.REFS_FILE).write_text(
+        json.dumps(binding.describe_refs(module_infos), indent=1, sort_keys=True), encoding='utf-8')
     from modelx_cython import incremental
     build = incremental.fingerprint(debug_info=bool(getattr(args, 'debug_info', False)),
                                     c_warnings=bool(getattr(args, 'c_warnings', False)),

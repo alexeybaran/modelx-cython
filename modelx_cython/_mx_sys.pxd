@@ -498,5 +498,6 @@ cdef class BaseSpace(BaseParent):
     cdef dict _mx_cells
 
     cdef BaseSpace _space
-    cdef dict _mx_itemspaces
+    # readonly: modelx_cython.bind refuses a model that has made items
+    cdef readonly dict _mx_itemspaces
     cdef public list _mx_roots
