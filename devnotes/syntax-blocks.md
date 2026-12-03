@@ -33,53 +33,139 @@ Totals: `git diff --numstat 0cb1cb7 e23959e`. A path is a test when it matches
    shared code are comments that mention Collect; they stay in their blocks. The test is
    `test_native_collect.py` (6 lines).
 
-### Top level
+### Top level (revised after review)
+
+The infrastructure first put in "Shared infrastructure" serves pandas tables only. Its importers at e23959e:
+- `key_facts` is imported only by `frame_reads`.
+- The table-lowering core, the fallbacks and audit, and the table runtime serve only the table pass.
+
+Those rows are therefore now part of **Pandas tables** (rows T-…). "Cross-block" keeps only lines that at least
+two of {tables, vectors, reductions, enums} need, and each is named below.
 
 | Top level | Non-test lines | Test lines |
 |---|---:|---:|
-| Pandas tables (P1–P7, PX) | 3305 | 6126 |
-| Shared infrastructure (S1–S5, R) | 3077 | 935 |
-| Vectors (V) | 2838 | 1694 |
-| Generators/reductions (G) | 1244 | 1379 |
-| Other (E, L, O, D) | 2190 | 2195 |
-| Collect / fast-SEC (C) | 1 | 6 |
-| **Total** | **12655** | **12335** |
+| Pandas tables: forms P1–P7, table infrastructure T-*, cross-block tests PX | 6,225 | 7,061 |
+| Cross-block shared (cell-wrapping scaffold, shared report and build lines) | 597 | — |
+| Vectors | 2,838 | 1,694 |
+| Generators/reductions | 1,244 | 1,379 |
+| Enums proper (test lines include the scaffold's tests) | 731 | 1,063 |
+| Typed item locals and riders | 236 | 161 |
+| Other passes (row O; the block each change serves is below) | 586 | 971 |
+| Config, docs, devnote, packaging, license | 197 | — |
+| Collect / fast-SEC | 1 | 6 |
+| **Total** | **12,655** | **12,335** |
 
-| Block | Non-test lines | Test lines | Files (non-test lines) |
+### Rows
+
+| Row | Non-test | Test | Files (non-test lines) |
 |---|---:|---:|---|
-| P1: Pandas tables: row attribute read (row cells, model_point()["x"] from .loc[label]) | 928 | 656 | row_cells.py 410, frame_reads.py 279, _tables.pyx 110, transformer.py 70, _tables.pxd 59 |
-| P2: Pandas tables: keyed .loc[key, col] / .at read | 476 | 406 | frame_reads.py 325, _tables.pxd 94, _tables.pyx 57 |
-| P3: Pandas tables: per-policy sub-table / prefix view (.loc[group]) | 459 | 72 | frame_reads.py 389, transformer.py 62, _tables.pxd 8 |
-| P4: Pandas tables: index.asof / searchsorted (ordered lookups) | 292 | 182 | frame_reads.py 186, _tables.pyx 78, _tables.pxd 28 |
-| P5: Pandas tables: key in index (membership) | 132 | 144 | frame_reads.py 104, _tables.pyx 17, _tables.pxd 11 |
-| P6: Pandas tables: loops over an index, index extremes, ZIP over a prefix | 708 | 437 | frame_reads.py 538, _tables.pyx 117, _tables.pxd 53 |
-| P7: Pandas tables: admission/typing at load (frame schema, frame cells and binding, masks) | 310 | 500 | table_cells.py 203, tracer.py 45, usage.py 39, frame_reads.py 23 |
-| PX: Pandas tables: cross-block tests (matrix, fuzz, probe, stress; test lines only) | 0 | 3729 | — |
-| S5: Shared: table-lowering core (holds, signatures, binding emission, pass driver) | 865 | 0 | frame_reads.py 752, transformer.py 84, holds.py 29 |
-| S1: Shared: key typing (key_facts, receiver/value facts) | 589 | 0 | key_facts.py 426, frame_reads.py 163 |
-| S2: Shared: fallbacks and strict/read audit | 576 | 935 | frame_reads.py 410, admission.py 166 |
-| S3: Shared: reports (build reports, admission entries, CLI) | 191 | 0 | admission.py 92, cli.py 74, frame_reads.py 18, transformer.py 7 |
-| R: Shared: table runtime support (PreparedTable build/decide/bind, runtime table_cells) | 719 | 0 | _tables.pyx 513, _tables.pxd 123, table_cells.py 83 |
-| S4: Shared: build plumbing (provider pruning, helper install) | 137 | 0 | helpers.py 137 |
-| V: Vectors: list-valued float/int cells (create, index write, append, sum/zip, vector caches) | 2838 | 1694 | vectors.py 2132, _native_vectors.pyx 320, _native_vectors.pxd 250, table_cells.py 81, tracer.py 33, builder.py 13, admission.py 9 |
-| G: Generators/reductions: sum/any/all/max/min over generators or tuples, exact sum state | 1244 | 1379 | reductions.py 983, _float_sum_state.pxd 233, _native_streams.pxd 28 |
-| E: Other: IntEnum labels and the cell-wrapping scaffold (L1) | 1171 | 1063 | enums.py 641, table_cells.py 440, _mx_sys.pxd 50, tracer.py 25, table_cells.py 15 |
-| L: Other: typed item locals and riders (L4) | 236 | 161 | item_locals.py 197, inline_entries.py 39 |
-| O: Other: compiler passes touched (powers, ordered arguments, native math, tracer, transformer, builder, ...) | 586 | 971 | helpers.py 182, transformer.py 139, powers.py 82, ordered_arguments.py 70, tracer.py 31, builder.py 24, native_math.py 21, space_results.py 12, scopes.py 11, formula_passes.py 9, held_arrays.py 5 |
-| D: Other: config switches, docs, devnote, packaging, license | 197 | 0 | reads-no-recorder.md 127, config.py 29, LICENSE.lifelib.txt 21, releases.md 10, pyproject.toml 6, spec.md 4 |
-| C: Collect / fast-SEC ties | 1 | 6 | admission.py 1 |
-| **Total** | **12655** | **12335** | |
+| P1 tables: row attribute read (row cells, `model_point()["x"]`) | 928 | 656 | row_cells.py 410, frame_reads.py 279, _tables.pyx 110, transformer.py 70, _tables.pxd 59 |
+| P2 tables: keyed `.loc[key, col]` / `.at` | 476 | 406 | frame_reads.py, _tables.pyx/.pxd (`kcode`, `f64_1`, `code_*`) |
+| P3 tables: per-policy sub-table / prefix view (`.loc[group]`) | 459 | 72 | frame_reads.py, transformer.py (prefix cells), _tables (`label_ll`) |
+| P4 tables: `index.asof` / `searchsorted` | 242 | 182 | frame_reads.py (`_asof*`, asof statements, 41 lines of `index_call`), _tables (`asof_at*`, `search`, `prefix_range`) |
+| P5 tables: `key in index` (membership) | 132 | 144 | frame_reads.py (`leave_Comparison`, `prefix_membership`), _tables (`contains_1`, `selects_rows`) |
+| P6 tables: loops over an index, index extremes and builtins, ZIP over a prefix | 758 | 437 | frame_reads.py (walks, comprehensions, `zip_prefix`, extremes, 50 lines of `index_call`), _tables (`zip_*`, `level_*`, `max/min_*`) |
+| P7 tables: admission/typing at load (frame schema, frame cells and binding, masks) | 310 | 500 | table_cells.py 203, tracer.py 45, usage.py 39, frame_reads.py 23 |
+| T-core: table-lowering core (holds, signatures, binding emission, pass driver) | 865 | — | frame_reads.py 752, transformer.py 84, holds.py 29 |
+| T-key typing (`key_facts`, receiver and value facts) | 589 | — | key_facts.py 426, frame_reads.py 163 |
+| T-fallbacks/audit (guarded reads, `without_fallbacks`, read audit, site scan) | 576 | 935 | frame_reads.py 410, admission.py 166 (`table_read_sites`) |
+| T-runtime (PreparedTable build/decide/bind, runtime table cells) | 719 | — | _tables.pyx 513, _tables.pxd 123, runtime/table_cells.py 83 |
+| T-reports (`_mx_table_reads.json`, signatures, audit summary, `_record`) | 96 | — | cli.py 71, frame_reads.py 18, transformer.py 7 |
+| T-build (omit an unused table provider) | 75 | — | helpers.py 75 (`omit_unused_prepared_tables`) |
+| PX tables: cross-block tests (matrix, fuzz, probe, stress, runtime contract) | 0 | 3,729 | — |
+| X-scaffold: cell-wrapping scaffold (D103 `_mx_cell_<name>` renames, `TableCell` properties) | 440 | — | table_cells.py 440 (`RenameMembers`, `rewrite_class`, `renames`, `enum_cells`) |
+| X-reports: admission entries for every block | 92 | — | admission.py 92 |
+| X-build: provider install and cimport graph | 65 | — | helpers.py 62 (`_known_native_edges` 39, `install` 21, `valid_identifier` 2), cli.py 3 (provider install) |
+| V vectors | 2,838 | 1,694 | vectors.py 2,132, _native_vectors.pyx 320, .pxd 250, table_cells.py 81, tracer.py 33, admission.py 9, builder.py 13 |
+| G generators/reductions | 1,244 | 1,379 | reductions.py 983, _float_sum_state.pxd 233, _native_streams.pxd 28 |
+| E enums proper | 731 | 1,063 | enums.py 641, _mx_sys.pxd 50, tracer.py 25, runtime/table_cells.py 15 (`enum_member`) |
+| L typed item locals and riders | 236 | 161 | item_locals.py 197, inline_entries.py 39 |
+| O other passes | 586 | 971 | see "Row O" |
+| D config, docs, devnote, packaging, license | 197 | — | devnote 127, config.py 29, license 21, docs 14, pyproject 6 |
+| C Collect / fast-SEC | 1 | 6 | admission.py 1 (`collect_outputs`); test_native_collect.py 6 |
+| **Total** | **12,655** | **12,335** | |
 
-Notes on the rows:
-- **P4** includes `index_call` (91 lines). It is the dispatcher for `X.index.asof/searchsorted` and also for
-  `X.index.max()/.min()` and len/list/sorted/min/max of `X.index`. Those latter forms belong to P6 but share the
-  function, so P4 is overstated and P6 understated by part of its 91 lines.
-- **P6** includes index extremes (`.max()`/`.min()`, `max(a for a, s in T.index)`) and the ZIP over a prefix.
-- **P7** includes the frame cells of a Data Space (`table_cells.py` frame binding, the `_mx_prepared_<name>`
-  accessor), the tracer's `frame_schema`, `usage.py`'s pandas result types, and the mask decline (`_mask`).
-- **S2** includes `admission.table_read_sites`, which is the audit's site scan.
-- **E** is `enums.py`, the D103 cell-wrapping scaffold (`table_cells.RenameMembers` apart from its vector
-  methods) and the enum schema check.
+**Pandas tables total: 6,225** non-test lines. That is 3,305 in the seven forms and 2,920 in table-only
+infrastructure.
+
+Notes:
+- **`index_call` (91 lines) is split by branch.**
+  - P4 (41 lines): the `asof`/`searchsorted` repeatability guard; `int(X.index.asof(x))`; the `searchsorted`
+    branch with its int-level check; asof as a key part; and the bare asof value.
+  - P6 (50 lines): the header and docstring; len/list/tuple/set/sorted/min/max of `X.index`; column builtins and
+    `tolist`; `level_extreme`; and the `max`/`min` branches.
+- **The scaffold is cross-block.** `RenameMembers`/`rewrite_class` rename a zero-argument Cell to
+  `_mx_cell_<name>` and give its public name a property. It does this for **frame cells** (tables), **enum-valued
+  cells** (`enum_cells`) and **vector cells** (`vector_cells`; its vector-specific methods, 81 lines, are in V).
+  `transformer.py` calls `module_renames` for every class.
+- **T-reports and X-reports.** cli.py's added lines are the table reports and audit (tables), except three lines
+  that install the helper providers (cross-block). The admission entries (`describe`, `slow_paths`,
+  `expressions_*`, `cache_detail`) carry fields for all blocks: table reads, row inlining, reductions,
+  enum comparisons, vector caches and powers.
+- **Test lines are assigned by test file name.** The enum tests cover enums proper and the scaffold together.
+
+### Floor of each table infrastructure row (estimates)
+
+The floor is the lines needed if only **one** form were supported: keyed `.loc[key, col]` on a frame cell. The
+rest grows with the number of forms. These are by-definition judgements, not measured by building a one-form
+compiler.
+
+| Row | Lines | Floor (est.) | Grows with forms (est.) | Basis |
+|---|---:|---:|---:|---|
+| T-core | 865 | ~500 | ~365 | The pass driver, holds and binding, and read signatures are needed by any form. The rest is per-form dispatch in `leave_Subscript`/`leave_Call`/`leave_SimpleStatementLine` and the prefix-cell plumbing. |
+| T-key typing | 589 | ~400 | ~190 | Integer/text typing of key parts (`is_int`, `_Formula` facts) is needed by any keyed read. `int_label`, enum keys and extreme parts serve P3–P6. |
+| T-fallbacks/audit | 576 | ~400 | ~175 | Guarded emission, `without_fallbacks`, edit detection (`_mutated`) and the audit with its site scan are needed for correctness with one form. `numpy_use`, `audit_subtables` and the argument checks grow with forms. |
+| T-runtime | 719 | ~600 | ~120 | PreparedTable build, level coding, `_decide`, `prepare` and `bind_*` are needed by any form. Row-kind and other per-form decisions grow. |
+| T-reports | 96 | ~60 | ~35 | The build report and the audit summary are fixed. Per-form fields are small. |
+| T-build | 75 | 75 | 0 | Needed as soon as one table provider exists. |
+| **Total** | **2,920** | **~2,035** | **~885** | |
+
+### Row O: what each change serves (586 lines)
+
+| File | Lines | Serves |
+|---|---:|---|
+| helpers.py | 182 | Independent of the blocks: native math helper calls (math module members, local math imports, unused math imports dropped). |
+| transformer.py | 139 | Cross-block wiring: the pass pipeline calls `vectors.lower`, `NativeReductions`, `enums.Constants` and `type_item_locals`, and declares vector caches, enum storage and typed References in the `.pxd`. |
+| powers.py | 82 | Independent: proofs for native `**` on scalars (native-return arithmetic, `float`-annotated locals), and the report of declined powers in loops. |
+| ordered_arguments.py | 70 | Independent: typed built-in min/max and math clamps. It reports untyped calls through `reductions.untyped_entry`, so it depends on G. |
+| tracer.py | 31 | V and E: traced vector shapes and their merge, enum information on traced values. |
+| builder.py | 24 | Mixed: 6 tables (`_can_bind_native_result`), 4 vectors (return type, cache), 6 enums (Reference enum facts), 8 independent (declared lower bounds R-3-lower). |
+| native_math.py | 21 | Independent: math calls through a module Reference. |
+| space_results.py | 12 | Independent: native rounding of index arguments. |
+| scopes.py | 11 | Tables: the table pass's generated walrus and except bindings are not scope effects. |
+| formula_passes.py | 9 | G: an addressed reduction state stays a C variable. |
+| held_arrays.py | 5 | Independent: documentation and the item-space guard of held arrays. |
+
+### Dependencies between blocks (imports at e23959e)
+
+Most imports between block modules are **function-level (lazy)**; only `reductions → admission` is at module
+level. "X needs Y" below means X's code imports Y somewhere it runs.
+
+| Block | Needs | Through |
+|---|---|---|
+| Tables (frame_reads, key_facts, row_cells, table_cells frame part) | Scaffold, Enums | `frame_reads → table_cells` (`data_frame_cells`); `table_cells → enums` |
+| Tables | Vectors (lazy, one branch each) | `key_facts → vectors.ALIAS` (recognises `ivec_get`); `table_cells → vectors.TYPES/ALIAS` (vector-cell renames) |
+| Tables | Item locals / inline entries | `frame_reads → inline_entries.allows_exact_receiver` |
+| Vectors | Generators | `vectors → reductions._EMPTY`; `_native_vectors.pxd` cimports `_float_sum_state` |
+| Vectors | powers (O) | `vectors → powers` |
+| Enums | Generators | `enums → reductions.formula_lines / untyped_entry` |
+| Generators | admission (X-reports) | `reductions → admission.untyped_entry` (module level) |
+| Scaffold | Enums, Vectors | `table_cells → enums`; vector-cell renames |
+| Item locals | none | — |
+
+**Separable as they stand (no source change):**
+- Generators alone, with admission.
+- Item locals alone.
+- Enums with Generators.
+- Vectors with Generators.
+- Tables only together with the scaffold and Enums. Vectors are needed lazily, by two branches.
+
+The stack layering that was built and tested earlier matches this. L1 (enums + scaffold), L2 (tables), L3
+(reductions) and L4 (vectors, item locals) each passed their suites stacked in that order; the ties found then
+are recorded in `devnotes/syntax-stack-on-63.md` on branch `r5/syntax-stack-on-63`. The import graph shows two reverse ties that the layer order
+absorbs:
+- enums → reductions: the helper functions only;
+- tables → vectors: lazy branches.
 
 ## C. Switching blocks off without source changes
 
