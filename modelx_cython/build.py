@@ -178,7 +178,7 @@ def fp_contract_off(cmdclass, providers=(), debug_info=True, warnings=True):
 
 def create_setup(model_name: str, modules: Sequence[str], setup_file: pathlib.Path, source_root=None,
                  source_modules=None, cell_sources=None, providers=(), jobs=1, annotate=False,
-                 debug_info=False, c_warnings=False):
+                 debug_info=False, c_warnings=False, include_dirs=()):
     """Write a ``setup.py`` that cythonizes the translated modules.
 
     The generated script calls :func:`setuptools.setup` with
@@ -214,6 +214,9 @@ def create_setup(model_name: str, modules: Sequence[str], setup_file: pathlib.Pa
         Keep the C compiler's debug information (default False: see :data:`NO_DEBUG_INFO`).
     c_warnings : bool, optional
         Keep the C compiler's warnings (default False: see :data:`NO_WARNINGS`).
+    include_dirs : sequence of str, optional
+        More directories to cimport from (the kernel modules of the spec key
+        ``native_kernels``).
     """
 
     # Cython's generated pickle state builds a recursive boolean chain over
@@ -266,7 +269,7 @@ def create_setup(model_name: str, modules: Sequence[str], setup_file: pathlib.Pa
                 cell_sources={cell_sources!r},
                 nthreads={jobs!r},
                 annotate={annotate!r},
-                include_path=[package_include_path()],
+                include_path=[package_include_path(), *{include_dirs!r}],
                 compiler_directives={{"freethreading_compatible": True}}
             ),
             cmdclass=fp_contract_off({{}}, {provider_names!r}, debug_info={debug_info!r},
@@ -280,6 +283,7 @@ def create_setup(model_name: str, modules: Sequence[str], setup_file: pathlib.Pa
             modules_str=modules_str, recursion_budget=recursion_budget,
             cell_sources=cell_sources, jobs=int(jobs) if jobs and jobs > 1 else 0,
             annotate=bool(annotate), debug_info=bool(debug_info), c_warnings=bool(c_warnings),
+            include_dirs=list(dict.fromkeys(str(d) for d in include_dirs)),
             provider_names=sorted(f'{model_name}.{path.stem}' for path in providers)),
         encoding="utf-8")
 

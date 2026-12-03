@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Compiled kernels called from Cells
+
+The spec key `native_kernels` names compiled Cython modules with a `.pxd`. A Cell's call of a
+`cpdef` function of such a module through a Reference holding the module or the function
+compiles to a C call behind an identity check of the Reference: no Python call and no boxing
+of C numbers, and the call as written when the Reference holds anything else (see
+{ref}`native-kernels`).
+
 ### Cheaper builds
 
 Measured on a 600-month asset-liability model (lifelib ALM core, 31,000 generated lines, four

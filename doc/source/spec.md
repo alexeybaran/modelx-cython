@@ -242,6 +242,48 @@ Cell an object.
 : `true` (default) compiles generated model modules with Cython's C type
   inference for untyped locals; `false` keeps Cython's default.
 
+(native-kernels)=
+## Compiled kernels called from Cells
+
+`native_kernels`
+: Model level: a list of module names. Each is a compiled Cython module with a
+  `.pxd` file beside it (a *kernel module*): `mypkg.kern` built from
+  `mypkg/kern.pyx`, or from `mypkg/kern.py` in pure Python mode, with
+  `mypkg/kern.pxd` declaring its functions. A Cell's call of a function that
+  the `.pxd` declares `cpdef` at its top level, through a Reference whose
+  sampled value is the module or that function, compiles to a C call:
+
+  ```python
+  # kern.pxd
+  cpdef double step(const double[::1] x, long long t) noexcept nogil
+  # the model
+  space.K = kern                  # a Reference holding the module
+  space.step = kern.step          # or one holding the function
+  space.new_cells('g', lambda t: K.step(arr, t) + step(arr, t))
+  # the spec
+  {"native_kernels": ["mypkg.kern"]}
+  ```
+
+  The compiled call is `(kern.step(arr, t) if self.K is <the module> else
+  self.K.step(arr, t))`, with the module cimported: the arguments are converted
+  to the declared C types by Cython (C numbers are passed as they are, an array
+  is acquired as the declared memoryview) and the result is the C value, with
+  no Python call. While the Reference holds the object the sample saw, the C
+  function runs; a Reference rebound to anything else is called as written, so
+  the live, the exported and the compiled model compute alike. A function
+  returning a C number has the result of the call as written converted to that
+  type. Only calls with positional arguments are compiled this way, and only
+  of functions the `.pxd` declares `cpdef` (a `cdef` function has no Python
+  name for the live and exported models to call). The module must be
+  importable when `mx2cy` runs and when the compiled model is imported; Cython
+  checks at import that its signatures are those of the `.pxd` the model was
+  compiled against.
+
+  Measured on a Cell calling a kernel 6,000 times (one core, ns per call): two
+  `double` arguments 44 to 10; a module-level array and an index 139 to 110,
+  of which about 95 ns acquire the buffer of the array object (pass a C number,
+  or call the kernel once per block of work, where that matters).
+
 ## Final Space classes
 
 `final_spaces`

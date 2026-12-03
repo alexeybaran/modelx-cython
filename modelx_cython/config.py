@@ -47,6 +47,9 @@ class CompilerPolicy:
     # declare every compiled Space class final (spec key final_spaces, default off): no Python
     # override check in a cpdef method, direct calls; such a class cannot be subclassed
     final_spaces: bool = False
+    # compiled Cython modules whose cpdef functions a Cell calls natively through a Reference
+    # (spec key native_kernels: a list of module names; native_kernels.py)
+    native_kernels: tuple = ()
     @classmethod
     def resolve(cls, data):
         automatic = data.get('automatic_optimizations', True)
@@ -58,10 +61,15 @@ class CompilerPolicy:
             native_cache_hits=data.get('native_cache_hits', 'auto' if automatic and miss else 'none'),
             infer_types=data.get('infer_types', True),
             collect_workers=data.get('collect_workers', 1),
-            final_spaces=data.get('final_spaces', False))
+            final_spaces=data.get('final_spaces', False),
+            native_kernels=data.get('native_kernels', ()))
         for name, value in values.items():
-            if name not in ('native_cache_hits', 'collect_workers') and type(value) is not bool:
+            if name not in ('native_cache_hits', 'collect_workers', 'native_kernels') and type(value) is not bool:
                 raise ValueError(f'{name} must be a boolean')
+        kernels = values['native_kernels']
+        if not isinstance(kernels, (list, tuple)) or not all(type(k) is str for k in kernels):
+            raise ValueError('native_kernels must be a list of module names')
+        values['native_kernels'] = tuple(kernels)
         if type(values['collect_workers']) is not int or values['collect_workers'] < 1:
             raise ValueError('collect_workers must be a positive integer')
         if type(values['native_cache_hits']) is not str or values['native_cache_hits'] not in (

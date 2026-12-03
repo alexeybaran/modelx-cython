@@ -797,6 +797,7 @@ class CombinedRefInfo:
     decl_type_expr: str = ''
     is_relative: bool = False
     is_math: bool = False           # the sampled value was the standard math module
+    kernel: tuple = None            # (module, function or None) of a module or its function
 
     def __init__(self, module,
                  cls,
@@ -828,6 +829,7 @@ class CombinedRefInfo:
             self.type_ = rt_info.type_
             self.mx_class = rt_info.mx_class
             self.is_math = getattr(rt_info, 'is_math', False)
+            self.kernel = getattr(rt_info, 'kernel', None)
             self.decl_type_expr = decl_type_expr
             self.is_relative = is_relative
         else:

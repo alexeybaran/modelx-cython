@@ -479,6 +479,8 @@ class RuntimeValueInfo:
                       and not -(1 << 63) <= value < (1 << 63) else type(value))
         self.mx_class = mx_class
         self.is_math = value is math        # the standard math module (native_math.py)
+        from modelx_cython.native_kernels import sampled_kernel
+        self.kernel = sampled_kernel(value)  # a module or its function (native_kernels.py)
 
     @classmethod
     def init_mxobj(cls, value, module):
@@ -524,6 +526,7 @@ class RuntimeParamInfo(RuntimeValueInfo):
         info.type_ = None
         info.mx_class = ''
         info.is_math = False
+        info.kernel = None
         return info
 
 

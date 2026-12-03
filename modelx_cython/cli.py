@@ -57,6 +57,7 @@ from modelx_cython.formula_passes import lower_formula_semantics
 from modelx_cython.build import cell_functions, create_setup
 from modelx_cython.syntax import read_literal
 from modelx_cython.native_sources import install as install_native_sources
+from modelx_cython.native_kernels import kernel_modules
 import libcst as cst
 
 _logger = logging.getLogger(__name__)
@@ -510,7 +511,8 @@ def _translate(args: argparse.Namespace, setup_file: pathlib.Path) -> None:
                  cell_sources=cell_sources, providers=provider_sources,
                  jobs=getattr(args, 'jobs', 1), annotate=getattr(args, 'annotate', False),
                  debug_info=getattr(args, 'debug_info', False),
-                 c_warnings=getattr(args, 'c_warnings', False))
+                 c_warnings=getattr(args, 'c_warnings', False),
+                 include_dirs=[m.include_dir for m in kernel_modules(policy.native_kernels).values()])
     report = describe(module_infos)
     (model_path / '_mx_admission.json').write_text(json.dumps(report, indent=2), encoding='utf-8')
     from modelx_cython import incremental

@@ -636,6 +636,9 @@ class ModuleTransformer(m.MatcherDecoratableTransformer, ParentScopeAddin):
         from modelx_cython import native_math
         node, lowered = native_math.lower(node, cls_info, cells)
         self._math_calls += lowered
+        from modelx_cython import native_kernels
+        node, _ = native_kernels.lower(node, cls_info, cells, self._kernel_modules,
+                                       self._kernel_alias)
         if self._native_collect_shapes:
             node = collect.native_collect.field_reads(
                 node, cls_info, self._native_collect_shapes,
@@ -656,6 +659,9 @@ class ModuleTransformer(m.MatcherDecoratableTransformer, ParentScopeAddin):
         self._held_names = Names(self._module_node)
         self._held_pins = {}
         self._math_calls = 0
+        from modelx_cython import native_kernels
+        self._kernel_modules = native_kernels.kernel_modules(self.module.spec.policy.native_kernels)
+        self._kernel_aliases = {}
         self._native_collect_shapes = collect.native_shapes(self.module)
         self._collect_gathers = []
         self._collect_record_refs = {}
@@ -671,6 +677,20 @@ class ModuleTransformer(m.MatcherDecoratableTransformer, ParentScopeAddin):
                         self._collect_record_refs[cls_name] = fields
                         self._collect_factories[cls_name] = formula
         return self.wrapper.visit(self)
+
+    def _kernel_alias(self, module, function=None):
+        """The names of the kernel ``module`` cimported and imported in this module, or of its
+        ``function`` as imported."""
+        if module not in self._kernel_aliases:
+            index = len(self._kernel_aliases)
+            self._kernel_aliases[module] = (self._held_names.reserve(f'_mx_kc_{index}'),
+                                            self._held_names.reserve(f'_mx_km_{index}'), {})
+        cimported, imported, functions = self._kernel_aliases[module]
+        if function is None:
+            return cimported, imported
+        if function not in functions:
+            functions[function] = self._held_names.reserve(f'{imported}_{function}')
+        return functions[function]
 
     def _pin_held_item(self, owner, producer):
         key = owner, producer
@@ -695,6 +715,15 @@ class ModuleTransformer(m.MatcherDecoratableTransformer, ParentScopeAddin):
                 f"from cython.cimports.{parent} import {child}",
                 config=updated_node.config_for_parsing,
             ))
+        for kernel, (cimported, imported, functions) in sorted(self._kernel_aliases.items()):
+            # native_kernels.py: the module's C functions, and the module object (and functions)
+            # the calls compare
+            package, _, last = kernel.rpartition('.')
+            stmts.append(cst.parse_statement(
+                f"from cython.cimports{'.' + package if package else ''} import {last} as {cimported}"))
+            stmts.append(cst.parse_statement(f"import {kernel} as {imported}"))
+            for function, alias in sorted(functions.items()):
+                stmts.append(cst.parse_statement(f"{alias} = {imported}.{function}"))
 
         module = updated_node.with_changes(
             body=(
