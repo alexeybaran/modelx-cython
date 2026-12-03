@@ -236,6 +236,3 @@ retry.columns = pd.Index(['amount'])
 with count(retry) as hits:
     assert item.anchors() == [(0, 4.0), (10, 8.0)] and hits == ['A']
 ''')
-    (tmp_path / 'spec.py').write_text("{'strict_lowering': True, 'verify_inputs': True}", encoding='utf-8')
-    run('-m', 'modelx_cython', 'exported', '--sample', 'sample.py', '--spec', 'spec.py', '--translate-only')
-    assert '.zip_prepared_prefix(' not in (compiled / '_mx_classes.py').read_text(encoding='utf-8')

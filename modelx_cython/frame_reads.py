@@ -198,13 +198,60 @@ class _EveryReceiver(frozenset):
         return True
 
 
+EVERY_FRAME = _EveryReceiver()
+
+
+def edited_frames(module_node, module, resolver, policy):
+    """(EVERY_FRAME, why) when some formula of ``module`` edits a traced frame in place, or edits an object the
+    compiler cannot name (through ``self``, a Reference, a loop target, unpacking: ``_mutated``'s unknown); else
+    (frozenset(), None). A frame is one object for all its readers, and another cell can return the same object (a
+    frame cell's ``return T()``, a Reference), so an edit anywhere makes every read of every frame of the module
+    stay pandas: a prepared copy would not see the edit."""
+    for cls_node in getattr(module_node, 'body', ()):
+        cls_info = module.classes.get(cls_node.name.value) if isinstance(cls_node, cst.ClassDef) else None
+        if cls_info is None:
+            continue
+        for node in cls_node.body.body:
+            if not isinstance(node, cst.FunctionDef):
+                continue
+            # the formulas only: ``_f_<cell>``, or the cell's own method when it has no separate formula (an uncached
+            # cell); the public method of a cached cell stores the value it computes (``self._v_<cell> = ...``)
+            name = node.name.value
+            if name.startswith('__'):
+                continue                        # special methods (the space's own __call__) are no formulas
+            cells = cls_info.cells.get(name[3:] if name.startswith('_f_') else name)
+            if (cells is None or not node.params.params or node.params.params[0].name.value != 'self'
+                    or not name.startswith('_f_') and cells.has_formula_def):
+                continue
+            reads = FrameReads(resolver, cls_info, cells, set(), policy, builtin_int=False)
+            reads.facts = reads._facts(node)
+            found = reads._mutated(node)
+            if found or isinstance(found, _EveryReceiver):     # (an _EveryReceiver is an empty set)
+                what = 'an object it cannot name' if isinstance(found, _EveryReceiver) else ', '.join(sorted(found))
+                return EVERY_FRAME, f'{cls_info.name}.{cells.name} edits {what} in place'
+    return frozenset(), None
+
+
+class _Mutated(frozenset):
+    """The receivers whose reads stay pandas in one formula: those it edits itself, or all (``edited_frames``)."""
+
+    def __new__(cls, local, edited):
+        self = super().__new__(cls, local)
+        self.every = isinstance(local, _EveryReceiver) or isinstance(edited, _EveryReceiver)
+        return self
+
+    def __contains__(self, code):
+        return self.every or frozenset.__contains__(self, code)
+
+
 class FrameReads:
     """``lower(node)`` returns the formula with recognised reads lowered; ``lowered`` lists what was lowered
     (one dict per read) and ``declined`` why a read of a frame receiver was not."""
 
     def __init__(self, resolver, cls_info, cells, providers, policy, row_names=None, prefix_cells=None,
                  param_cells=None, *, builtin_int, builtin_type=False, builtin_extrema=frozenset(),
-                 builtin_zip_walk=False, row_inline=None):
+                 builtin_zip_walk=False, row_inline=None, edited=frozenset()):
+        self.edited = edited    # edited_frames of the module: EVERY_FRAME, or nothing
         self.param_cells = param_cells or {}    # T-5c: cell with parameters -> (names, its `T.loc[key]` expression)
         self.row_names = row_names or {}       # code of an inlined row expression -> its row cell (assignments)
         self.row_inline = row_inline
@@ -511,7 +558,7 @@ class FrameReads:
         self.bindings = {}      # receiver code -> its binding (_Hold of the table field)
         self.code_fields, self.row_fields = {}, {}
         self.tuple_guards = {}  # T-5c: code of a part ``k[i]`` of a key tuple held at run time -> (code of k, count)
-        self.mutated = self._mutated(node)
+        self.mutated = _Mutated(self._mutated(node), self.edited)
         self.asof_locals = self._asof_locals(node)
         self.views = {}         # T-5: view local -> _View
         self.ambiguous = set()  # T-5: codes of `T.loc[a, b]` prefixes (row prefix or row and column)
@@ -520,7 +567,7 @@ class FrameReads:
         self.declarations = []  # T-5: C Py_ssize_t locals of the formula (loop positions)
         self.local_count = 0
         rewriter = _Rewrite(self)
-        if self.builtin_zip_walk and not getattr(self.policy, 'verify_inputs', False):
+        if self.builtin_zip_walk:
             zipped = rewriter.zip_prefix(node.body.body)
             if zipped is not None:
                 self.providers.add(PROVIDER)
@@ -644,12 +691,17 @@ class FrameReads:
             got = owner._receiver(root)
             if got is not None:
                 found.add(_code(got[0]))
+            elif isinstance(root, cst.Call) and owner._cell_call(root):
+                found.add(_code(root))          # a cell's value, a frame the sample did not trace among them
             if not isinstance(root, cst.Name) or root.value in seen:
                 return
-            if root.value == 'self' or (root.value in f.other and not root.value.startswith('_mx_')):
-                unknown.append(root.value)      # (a local the compiler generates is no frame)
-            for value in f.values.get(root.value, ()):
-                note(value, (*seen, root.value))
+            name = root.value
+            unpacked = f.unpacked.get(name, ())
+            if name == 'self' or (name in f.other and not name.startswith('_mx_') and not (
+                    unpacked and f.binds.get(name, 0) == len(unpacked) + len(f.values.get(name, ())))):
+                unknown.append(name)            # (a local the compiler generates is no frame)
+            for value in (*f.values.get(name, ()), *unpacked):    # (``a, b = x, y``: its values, as plain)
+                note(value, (*seen, name))
 
         class Scan(cst.CSTVisitor):
             def visit_Assign(self, n):
@@ -752,7 +804,7 @@ class FrameReads:
                                         f'    except Exception:\n        self.{field} = {missed}\n')]
         # T-4.2: one binding per receiver and item (or per call outside items): the frame's PreparedTable, or a
         # table whose every slot is -1; each read then takes its slot from the table by its signature id
-        function = 'bind_ref_checked' if getattr(self.policy, 'verify_inputs', False) else 'bind_ref'
+        function = 'bind_ref'
         receiver = _code(hold.receiver)
         if self.per_item:
             held = self.published(hold.receiver)
@@ -1015,6 +1067,15 @@ class FrameReads:
             return f'{_code(receiver.func.value)}._mx_prepared_{name}()'
         return None
 
+    def _cell_call(self, expr):
+        """Whether ``expr`` calls a cell of the model (``X.<cell>(...)``)."""
+        from .usage import RESOLVED, _extract_self_chain
+        chain = _extract_self_chain(expr.func) if isinstance(expr.func, cst.Attribute) else None
+        if not isinstance(chain, list) or not chain:
+            return False
+        status, fqname = self.resolver.resolve_chain(self.cls_info.fqname, chain)
+        return status == RESOLVED and fqname in getattr(self.resolver, '_cell_infos', {})
+
     def shared_frame(self, receiver):
         """Whether ``receiver`` is a frame every item reads alike: one the Data space publishes, or a frame cell of a
         class without items whose public name is not renamed (another class of the module has a member of that name,
@@ -1274,7 +1335,7 @@ def without_fallbacks(node):
             return updated
 
         def leave_Call(self, original, updated):     # the frame a binding prepares or looks up is not read
-            if isinstance(updated.func, cst.Attribute) and updated.func.attr.value in ('bind_ref', 'bind_ref_checked', 'bind_own') \
+            if isinstance(updated.func, cst.Attribute) and updated.func.attr.value in ('bind_ref', 'bind_own') \
                     and _code(updated.func.value) == module:
                 return updated.with_changes(args=[])
             return updated
@@ -2737,7 +2798,8 @@ class _Rewrite(cst.CSTTransformer):
 
     def _plain(self, original, call, schema):
         """The frame ``call`` is read as stored: not edited by the formula, of a unique index (else the reason)."""
-        why = ('the formula edits this frame in place' if _code(call) in self.o.mutated
+        why = ('a formula of the model edits a frame in place' if self.o.mutated.every
+               else 'the formula edits this frame in place' if _code(call) in self.o.mutated
                else None if schema.get('unique') else 'the index is not unique (pandas)')
         if why:
             self._record(original, 'pandas', call, why)

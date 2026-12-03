@@ -56,9 +56,6 @@ class CompilerPolicy:
     # substitution); reads of a traced DataFrame or Series are lowered onto a PreparedTable bound to
     # the real frame (frame_reads.py). False restores the admission of the older table layer.
     prepared_tables: bool = True
-    # T-4: opt-in check mode: each hold of a prepared table first checks that the frame still equals the copy
-    # prepared when it was bound, and raises if it was edited in place without a clear
-    verify_inputs: bool = False
     # T-5c: a formula whose table-read lowering raises an internal error is compiled as written (its reads on
     # pandas) and the build report says so; strict turns that internal error into a build failure (test suites)
     strict_lowering: bool = False
@@ -77,7 +74,6 @@ class CompilerPolicy:
             typed_table_reads=data.get('typed_table_reads', True),
             strict_tables=data.get('strict_tables', os.environ.get('MX_CY_STRICT_TABLES') == '1'),
             prepared_tables=data.get('prepared_tables', True),
-            verify_inputs=data.get('verify_inputs', False),
             strict_lowering=data.get('strict_lowering', os.environ.get('MX_CY_STRICT_LOWERING') == '1'),
             collect_workers=data.get('collect_workers', 1))
         for name, value in values.items():

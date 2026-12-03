@@ -599,42 +599,6 @@ def native_slots(frame):
     return sum(1 for i in range(table.n_slots) if table.slots[i] > 0)
 
 
-def check_unchanged(frame):
-    """T-4 check mode (spec key ``verify_inputs``): raise if ``frame`` no longer equals the copy prepared when it was
-    bound, i.e. it was edited in place after its first read."""
-    cdef PreparedTable table = prepared(frame)
-    cdef PreparedTable fresh
-    if table is None:
-        return
-    fresh = prepare(frame)
-    if fresh is None or not _same(table, fresh):
-        raise RuntimeError(
-            f'a table read by compiled code was edited in place after it was bound ({type(frame).__name__} of '
-            f'shape {getattr(frame, "shape", None)}): its fast reads use the copy prepared at the first read; give '
-            f'the edited frame to a new model instance instead')
-
-
-cdef bint _same(PreparedTable a, PreparedTable b):
-    if a.nrows != b.nrows or a.nlevels != b.nlevels or a.level_labels != b.level_labels:
-        return False
-    if a.column_positions != b.column_positions or a.objects != b.objects:
-        return False
-    if len(a._arrays) != len(b._arrays):
-        return False
-    for x, y in zip(a._arrays, b._arrays):
-        if x.dtype != y.dtype or x.shape != y.shape:
-            return False
-        if not np.array_equal(x, y, equal_nan=x.dtype.kind == 'f'):
-            return False
-    return True
-
-
-cdef object bind_ref_checked(object frame):
-    """``bind_ref`` in check mode: the frame is first checked against its prepared copy."""
-    check_unchanged(frame)
-    return bind_ref(frame)
-
-
 cdef Py_ssize_t hold_code(object table, int level, object value) except -2:
     """T-4: one plus the code of ``value`` at ``level`` of a held table (resolved once per item), or -1 when the
     table is not prepared or the value is absent (the read then runs on pandas, which raises as it does)."""

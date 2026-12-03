@@ -23,7 +23,10 @@ RUNTIME = Path(__file__).resolve().parents[1] / 'runtime'
 PROBE = textwrap.dedent('''\
     # cython: freethreading_compatible=True
     import numpy as np
-    from _tables cimport PreparedRef, PreparedTable, bind_own, slot
+    from _tables cimport PreparedRef, PreparedTable, bind_own, prepared, slot
+
+    def looked_up(frame):
+        return prepared(frame)
 
     def flat_f64(PreparedTable table, long long key, Py_ssize_t slot):
         cdef Py_ssize_t row = table.code_ll(0, key) if table.nlevels == 1 else -1
@@ -395,7 +398,7 @@ def test_frame_bound_again_is_prepared_again(tables):
     second = bind(frame)                    # the frame Cell of the new model
     assert second is not first and probe.value(second, 11, 'q') == 99.0
     assert probe.value(first, 11, 'q') == 2.0      # what the first model's items hold is not changed under them
-    _tables.check_unchanged(frame)          # a read that looks the frame up finds the table bound last
+    assert probe.looked_up(frame) is second     # a read that looks the frame up finds the table bound last
 
 
 @pytest.mark.parametrize('name,frame', list(frames()), ids=[n for n, _ in frames()])
@@ -417,13 +420,3 @@ def test_hundred_thousand_reads(tables, name, frame):
             continue
         assert (probe.value(table, key, 'q'), probe.value(table, key, 'k')) == want, (name, key)
 
-
-def test_check_mode_detects_an_edit(tables):
-    """T-4 verify_inputs: a frame edited in place after it was bound is detected; an unchanged one passes."""
-    _tables, probe = tables
-    frame = pd.DataFrame({'q': [1.0, 2.0, 3.0], 'k': np.arange(3, dtype=np.int64)}, index=pd.Index([10, 11, 12]))
-    _tables.check_unchanged(frame)          # binds it, then checks: unchanged
-    _tables.check_unchanged(frame)
-    frame.loc[11, 'q'] = 9.0
-    with pytest.raises(RuntimeError, match='edited in place'):
-        _tables.check_unchanged(frame)
