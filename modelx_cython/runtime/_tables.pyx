@@ -329,6 +329,7 @@ cdef PreparedTable _build(object value):
     pos_row = np.zeros(max(1, n), dtype=np.intp)       # T-5: pandas position -> stored row
     pos_row[order] = np.arange(n, dtype=np.intp)
     table.ordered = bool((order == np.arange(n)).all())
+    table.monotonic = bool(index.is_monotonic_increasing)
     # T-5: per prefix depth d, whether the stored rows of every prefix of d levels are in pandas order (a walk of a
     # view of that depth is then in pandas order); depth 0 is the whole table
     within = [table.ordered]
@@ -700,6 +701,14 @@ cdef object i64_box(PreparedRef ref, long long value, bint field):
     if field and (<PreparedTable>ref).row_float:
         return _float64(value)
     return _int64(value)
+
+
+cdef object part_box(PreparedRef ref, long long value):
+    """A part of a MultiIndex's extreme (``T.index.max()[1]``) as pandas returns it: of the end row's labels
+    (``numpy.int64``) when the index is monotonic increasing, else of a tuple pandas builds from Python ints."""
+    if (<PreparedTable>ref).monotonic:
+        return _int64(value)
+    return value
 
 
 # ---- T-5: index walks ------------------------------------------------------------------------------------

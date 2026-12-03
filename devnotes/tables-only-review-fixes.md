@@ -19,8 +19,10 @@ returns is accepted and documented here.
 - **R5, labels.**
   - An index label or extreme is boxed as numpy.int64 where numpy's rules differ from a C integer's (61bd8f4).
   - `int()` of a label stays a Python int (a59be8a).
-  - The builtin `max(T.index)` and `min(...)` over an index walk give Python's int, as live (see the commit after
-    2dc2d71).
+  - The builtin `max(T.index)` and `min(...)` over an index walk give Python's int, as live (6a2e1cb).
+  - A part of a MultiIndex's extreme (`T.index.min()[1]`) is numpy.int64 when the index is monotonic increasing
+    (pandas returns its end row's labels) and Python's int otherwise (pandas' tuple of Python ints): `part_box` reads
+    the flag the table records when prepared.
 - **R6, numpy arithmetic.** `/`, `**`, `//` and `%` on a native read follow numpy (C pow, inf or nan on division by
   zero, numpy's floor division and modulo) through inline helpers in `_tables.pxd` (d36ab64).
 - **R8, the test_fuzz_vector_keys SIGSEGV.**
@@ -76,10 +78,6 @@ returns is accepted and documented here.
 
 ## Open items
 
-- **A part of a MultiIndex extreme can differ in type only.** In the probe's sgrid (`extreme_part_key__sgrid`),
-  live gives a Python int for `T.index.min()[1]`, and the compiled read gives numpy.int64 with the same value. A
-  MultiIndex built with from_tuples or from_product gives numpy.int64 live, as compiled does. The probe frame's level
-  is probably object-dtype holding Python ints (not verified). test_probe_compiled_equals_live fails on it.
 - **A translator crash.** A formula that binds a MultiIndex frame to a local named `M`
   (`M = data.M()` then `M.index.max()[1]`, or `max(b for a, b in M.index)`) stops the build with an AttributeError in
   `without_fallbacks` (`'Call' object has no attribute 'value'`). The same formula with the local named `T` compiles.

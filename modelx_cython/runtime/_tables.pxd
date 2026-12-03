@@ -36,6 +36,7 @@ cdef class PreparedTable:
     cdef const Py_ssize_t* grid            # combined code -> stored row, or -1 (when the product is small)
     cdef const Py_ssize_t* pos_row         # T-5: pandas position -> stored row
     cdef readonly bint ordered             # T-5: the stored order is pandas order (the index is lexsorted)
+    cdef readonly bint monotonic           # the index is monotonic increasing (pandas' extremes are its end rows)
     cdef readonly tuple ordered_within     # T-5: per prefix depth, the stored rows of each prefix in pandas order
     cdef readonly tuple level_names        # T-5: index.names
     cdef bint has_grid
@@ -127,6 +128,7 @@ cdef Py_ssize_t hold_row(object table, object key, bint assigned) except -2
 cdef object object_field(PreparedRef ref, Py_ssize_t slot, Py_ssize_t row)
 cdef object f64_box(double value)
 cdef object i64_box(PreparedRef ref, long long value, bint field)
+cdef object part_box(PreparedRef ref, long long value)
 
 
 # ---- reads by level codes (T-4; T-5: the one read path for every key) and held rows ----------------------------

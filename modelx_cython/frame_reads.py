@@ -1852,6 +1852,8 @@ class _Rewrite(cst.CSTTransformer):
             fallback = fallback.args[1].value
         if kind == 'f64':
             boxed = self._m('f64_box', read)        # (an int64 field of a row pandas widens is read as a double)
+        elif _value_read(read) is None and _label_read(read).func.attr.value in ('max_part_ll', 'min_part_ll'):
+            boxed = self._m('part_box', _label_read(read).args[0].value, read)     # numpy.int64 or int, as pandas
         elif _value_read(read) is None:             # R5: a label or an extreme, numpy.int64 as pandas gives it
             boxed = self._m('i64_box', _label_read(read).args[0].value, read, cst.Name('False'))
         else:
