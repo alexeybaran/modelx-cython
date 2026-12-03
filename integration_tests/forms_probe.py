@@ -5,7 +5,7 @@
 and an item Space ``P`` on ``policy_id`` with ``cells`` (name -> (parameters, body)) and the References ``data``
 and ``np``. The sample calls every cell of the ids ``sample_ids`` (every one by default), at ``t`` = 0..2 for a cell of
 ``t``. It returns the build report (``_mx_table_reads.json``) and the list of differences from live over ``ids``: a
-value (rel 1e-10, abs 1e-7), or the type of the error raised (live's FormulaError gives its original error's type).
+value (exactly: kind and value, NaN-aware), or the type of the error raised (live's FormulaError gives its original error's type).
 """
 import json
 import subprocess
@@ -37,6 +37,7 @@ def build():
 
 CHECKS = '''\
 import json, math, re, sys
+import numpy as np
 from importlib import import_module
 from probe_model import CELLS, IDS, build
 
@@ -52,20 +53,27 @@ def outcome(call):
             found = re.search(r"\\n(\\w+): ", str(error))
             text = found.group(1) if found else text
         return ["raise", text]
-    try:
-        return ["ok", float(value)]
-    except (TypeError, ValueError):
-        return ["ok", repr(value)]
+    # the kind of a number (numpy's scalars are their Python kind: a compiled cell of C result returns a Python
+    # number where live returns numpy's), its exact value; anything else by its repr
+    if isinstance(value, (bool, np.bool_)):
+        return ["ok", "bool", bool(value)]
+    if isinstance(value, (int, np.integer)):
+        return ["ok", "int", int(value)]
+    if isinstance(value, (float, np.floating)):
+        return ["ok", "float", float(value)]
+    return ["ok", type(value).__name__, repr(value)]
 
 
 def same(a, b):
-    if a[0] != b[0] or type(a[1]) is not type(b[1]):
+    """Exactly equal: the same kind and value (NaN equals NaN, 0.0 and -0.0 differ), or the same error type."""
+    if a[0] != b[0] or a[1:-1] != b[1:-1]:
         return False
-    if isinstance(a[1], float):
-        if math.isnan(a[1]) or math.isnan(b[1]):
-            return math.isnan(a[1]) and math.isnan(b[1])
-        return abs(a[1] - b[1]) <= max(1e-7, 1e-10 * abs(b[1]))
-    return a[1] == b[1]
+    x, y = a[-1], b[-1]
+    if isinstance(x, float) and isinstance(y, float):
+        if math.isnan(x) or math.isnan(y):
+            return math.isnan(x) and math.isnan(y)
+        return x == y and math.copysign(1.0, x) == math.copysign(1.0, y)
+    return x == y
 
 
 compiled, live = Model(), build()
