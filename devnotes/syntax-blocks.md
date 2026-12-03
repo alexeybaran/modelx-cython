@@ -1,9 +1,8 @@
 # Syntax extension by functional block: compiler cost and switches
 
 Round 5, on `r5/reads-no-recorder`. This note answers the coordinator's block-attribution request: A (cost per
-block) and C (switches). B (sites per model) and D (PA_UK and Term_US profiles) are **not done**: they need the
-19 committed SECH builds in the lifelib fork (`r5/myga-sec-readable` at bca1db76), and this session was refused
-access to that repository. See "Not done" at the end.
+block) and C (switches). For B (sites per model) and D (PA_UK and Term_US), the last section points to the model
+worker's `sech/BLOCKS.md` in the lifelib fork and gives the compiler-side review of it.
 
 ## A. Lines added in `0cb1cb7..e23959e`, by block
 
@@ -184,20 +183,60 @@ a build. Two also read environment variables. **None of these has been run for t
 | Enums E, item locals L | none | **No.** |
 | Native math (its lines here are in O) | `native_math: False` | Yes (it predates this range). |
 
-## B and D: not done
+## B and D: per-model sites and the two models below 1
 
-**B. Lowered sites per block per model** needs the translate and admission reports of the 19 SECH builds
-(`sech/harness` in the lifelib fork at bca1db76). **D. PA_UK and Term_US** needs those builds or their profiles.
+Access to the lifelib fork was granted afterwards. **B and D are answered by the model worker's
+`sech/BLOCKS.md`**, sections 4 and 5, on `r5/myga-sec-readable` at **f454820**, a descendant of bca1db76. That
+page uses this note's block names. The compiler side reviewed it as follows; nothing was rebuilt.
 
-This session has access only to `alexeybaran/modelx-cython`. Its request to add `alexeybaran/lifelib` was refused,
-both earlier in round 5 and for this request. Per the brief, the step stops there and is not worked around.
+### B: the mapping from report forms to blocks
 
-Two ways to complete them:
-- Grant this session access to the lifelib fork.
-- Have the model worker, who has the builds, send for each model the per-cell counts already in the reports:
-  - from `_mx_table_reads.json`, entries by `form`: L1/L2/L3 keyed and row reads, L6 asof, L8 walks, and so on;
-  - from `_mx_admission.json`, `native_reductions`, `row_fields_inlined`, `native_enum_comparisons`, the vector
-    cells (`return_type` F64Vec/I64Vec) and `slow_paths`.
+`sech/harness/blocks_sites.py` counts sites from each build's `_mx_table_reads.json` and `_mx_admission.json`:
+P1 = L2, P2 = L1, P3 = L3, P4 = L6, P5 = L7, P6 = L8 + L5, P7 = frames prepared at bind, V = `vectors.lowered`,
+G = `native_expressions` less native math, plus `native_tuple_int_loops`, E = `native_enum_*`.
 
-  The mapping from report fields to the blocks above is direct: L-forms to P1–P6, admission counters to G, E and
-  V.
+Checked against the forms `frame_reads.py` records at e23959e (the `_record(...)` calls):
+
+| Form | Recorded by | Effect on the page's counts |
+|---|---|---|
+| L1 | `_column_read`, `leave_Subscript`, `named_read`, `object_read` | **P2 is slightly overstated, P1 understated.** `named_read` and `object_read` are row-field reads (a field by a name chosen at run time, an object field), which this note puts in P1. |
+| L2 | `_row_field`, `row_cell_field`, `row_local_read`, the row inlining in `leave_SimpleStatementLine` | P1 as stated. |
+| L3 | `view_read`, `column_item`, `_prefix_read`, `ordered_view_read`, `_asof_read` | P3 counts **reads through** a view or prefix, not the view assignments themselves. An asof-keyed read (`sub.loc[sub.index.asof(m)]`) counts once in P3 (L3) and once in P4 (L6). |
+| L4 | `column_keyed` | **Not counted** by the page. These are keyed reads of a selected column (P2). The counts are not in the page, so whether any build has one is unknown. |
+| L5 | index extremes, `_builtin`, `index_call` | P6 as stated. |
+| L6 | `_asof`, `asof_statement`, `index_call`, `ordered_view_read` | P4 as stated. |
+| L7 | `leave_Comparison`, `prefix_membership` | P5 as stated. |
+| L8 | walks, comprehensions, `zip_prefix`, `iterrows_loop`, column builtins, **`searchsorted`** (`index_call`) | **`searchsorted` sites go to P6, not P4.** This note puts `searchsorted` in P4. |
+
+None of these changes a block from zero to non-zero or back. The page's main findings stand:
+- **E (enums) has 0 sites in all 19 builds.** The texts use the released integer codes.
+- **P1 dominates** with 694 sites, then P7 (236), P2 (120) and G (69).
+- **P4 is used by 2 models and P3 by 6.**
+- **886 reads stay on pandas**, all in `Data` at load time except one reporting cell.
+
+An independent recount needs the build reports, which are not committed (`sech.py build` writes them to a work
+directory), or the released product folders from lifelib-products (`SECH_PRODUCTS`) to restage the builds. This
+fork lacks `spec_sec.py` and the `_SEC` texts for the UK products.
+
+### D: PA_UK and Term_US
+
+The page's section 5 reads per-cell self costs from the callgrind dumps of both builds. The released text was
+built on the reference compiler eb7fcc4 and the higher-level text on e23959e.
+
+**PA_UK (0.690): checked on the compiler side.** The page says most of the gap (about 437,000 of 735,468
+instructions per projection) is `improve_factor` and `inflation_factor` raising `base ** k`. This is a double
+raised to an int, inside `try: ... except OverflowError`, with the same text in both. The reference compiler
+emits an object power there and the proposed compiler a C power.
+
+I compiled that cell's exact text with each compiler:
+- eb7fcc4: `factor = _mx_cy.cast(object, base) ** _mx_cy.cast(object, n)`;
+- e23959e: `factor = base ** n`, with values equal to live.
+
+So **PA_UK's gap is mostly a compiler difference** (powers.py in this range), not a text difference. Measured
+with the same compiler on both texts, the ratio would be much closer to 1 (inferred, not measured). The page estimates that 59% of the gap
+is this power.
+
+**Term_US (0.946): the text.** The page attributes 60% of the gap to the released `mort_rate_base`, which calls
+`data.mort_age_first()` and `data.mort_age_last()` on every step. The higher-level text tests `a not in
+table.index`, lowered to a C membership test (P5, L7). The rest is the premium read: padded arrays against a keyed
+read with a membership test. This is consistent with the compiled forms. It was not re-measured here.
