@@ -94,10 +94,14 @@ from modelx_cython.typedefs import CY_BOOL_T
 
 
 def _outside_logical_domain(cell, axes):
+    """The statement raising the error of a call of ``cell`` outside ``axes``: one call of the
+    runtime's ``_mx_out_of_range`` (see ``_mx_sys.pxd``), which names the Cell, each argument,
+    the value passed and the range, and tells where the range is declared."""
     bounds = ', '.join(f'{axis.key} in [{axis.lower}, {axis.stop})' for axis in axes)
-    message = (f'{cell.model_path}: argument index out of range. Expected {bounds}. '
-               f'Sample the required indices or set {TransSpec.CELLS_PARAM_SIZE!r} in the spec.')
-    return f'raise IndexError({message!r})\n'
+    names = ''.join(f'{axis.key!r}, ' for axis in axes)
+    values = ''.join(f'{axis.key}, ' for axis in axes)
+    return (f'raise {MX_SYS_MOD}._mx_out_of_range({cell.model_path!r}, {bounds!r}, ({names}), '
+            f'({values}))\n')
 
 
 def _guard_associative_cache(cell, body):

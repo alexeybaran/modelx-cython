@@ -15,6 +15,17 @@ cdef inline object _mx_named(object error, str path):
     return error
 
 
+cdef inline object _mx_out_of_range(str path, str expected, tuple names, tuple values):
+    """The IndexError of a call of the Cell ``path`` whose arguments ``names`` are ``values``,
+    outside the range compiled for it, ``expected`` (declared in the spec, or sampled): it names
+    the Cell, each argument, its value and its range."""
+    given = ', '.join([f'{name}={value!r}' for name, value in zip(names, values)])
+    return _mx_named(IndexError(
+        f"{path}: argument index out of range. Expected {expected}, got {given}. The range is "
+        "fixed when the model is compiled: declare it in 'cells_param_size' in the spec and "
+        "rebuild, or sample the required indices."), path)
+
+
 cdef inline object _mx_integral(object value, str path):
     """``value`` from Python for a C integer: an int, a float that is a whole number, or anything
     else through the index protocol. A fractional float or a value that is not an integer raises

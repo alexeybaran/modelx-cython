@@ -103,8 +103,8 @@ plus one, and the adjustment is logged at `INFO` level.  For parameter
 tuples with no spec entry, the upper bound is the observed maximum plus
 one; a sampled argument below a declared lower bound lowers it the same way.
 Calling a cached Cell with an integer coordinate outside its accepted range
-raises {py:exc}`IndexError` naming the Cell, each argument's accepted range and
-the key `cells_param_size`. To extend the negative range, include the required
+raises {py:exc}`IndexError` naming the Cell, each argument's accepted range, the
+values passed and the key `cells_param_size`. To extend the negative range, include the required
 negative indices in the sample or declare a `(lower, stop)` pair.
 
 ### `cells`
