@@ -15,6 +15,7 @@ only, and the seven round-5 commits touch only table files.
 | 40822d5 | 66945ce's tree (L1 + L2) without IntEnum definitions. Removed: `enums.py`; L1's `reductions.py` stub (enum helpers only); the enum half of the scaffold (`enum_cells`, enum parameters and members in `RenameMembers`, `runtime.enum_member`); the enum report fields; `_mx_sys.pxd`'s enum schema check; tracer and builder enum info; the transformer enum wiring; the enum key parts in `frame_reads`/`key_facts`; the enum docs; and the 13 enum test files. An `IntEnum`-typed Reference is still not taken as a plain int key: the guard now tests `enum.Enum` directly. |
 | 5c1d8ba … 5cdaf06 | The seven round-5 commits 4743ddc … e23959e, cherry-picked with `-x`. One conflict was resolved: `test_read_audit.py` at c04ca11 also carried L4's provider-pruning tests. The two that use the vector provider were dropped; the other three were kept. |
 | ad64310, (this) | This note (its Suites section repaired in the second commit); `test_constant_key_reads` restated for a compiler without enums; an unused import removed from `test_read_audit.py`. |
+| (review) | The stray wheel removed, and dead references to the removed blocks removed (see "Review fixes"). |
 
 ## Lines by block (`git diff --numstat 0cb1cb7 HEAD`)
 
@@ -53,7 +54,34 @@ Against the full syntax range (0cb1cb7..e23959e, 12,655 non-test lines), the bra
 equal that range's, except P2 (−15: enum key parts), P3 (−1) and P7 (−8). The scaffold is 207 of 440 lines (the enum half
 removed). The other rows are smaller only by the enum hooks.
 
+## Review fixes
+
+- **A stray file.** 40822d5 contains `pyflakes-4.1.0-py2.py3-none-any.whl` at the repository root.
+  - How it got there: a `pip download pyflakes` run in this worktree while checking the edits, then committed by
+    `git add -A`.
+  - It is removed in the review commit. It stays in 40822d5's tree because history is not rewritten. **When the
+    PR branch is cut, build 40822d5's content without that file in any commit.**
+  - Checked: `git diff --name-only --diff-filter=A 0cb1cb7 HEAD` against the files the syntax range itself adds
+    or changes (0cb1cb7..e23959e) leaves only this note and the wheel. Nothing else stray came in.
+- **`test_item_locals_compiled.py`** is 0cb1cb7's own test, unchanged on this branch. It checks that a compiled
+  Cell looping over an ItemSpace's items computes the live values, which is base behaviour, not the removed typed
+  item locals. It is kept.
+- **Mentions of the removed blocks:**
+  - `frame_reads.py`:
+    - a comment about a compiler-filled vector local is reworded;
+    - `_vector_argument` (a list or array display passed to `asof`/`searchsorted`, kept on pandas) is live table
+      logic, renamed `_several_values_argument`;
+    - a docstring aside about reduction lowering is removed.
+    - The other 8 matches are `enumerate`.
+  - `helpers.py`: `_native_vectors`/`_native_streams` are removed from the built-in provider names, along with
+    the `_native_streams` header case.
+  - `key_facts.py` keeps `import enum` and the guard `not issubclass(type_, enum.Enum)`. It is live: without
+    it, a Reference whose value is an IntEnum member, or an IntEnum class, would count as a plain int key part.
+
 ## Released SEC texts: generated sources
+
+Owner decision: prepared tables stay **on** by default. The switch-off result below is kept as evidence that the
+switch restores the base output exactly.
 
 The released SEC texts use pandas in `Data`: they read CSVs into DataFrames and use `.index.max()`, `.loc`,
 `reset_index` and masks. The table compiler therefore acts on them when prepared tables are on.

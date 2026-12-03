@@ -235,8 +235,7 @@ class _ScopedHelperCalls(HelperCalls):
 
 _BUILTIN_PROVIDERS = {
     'modelx_cython._numeric_cache', 'modelx_cython._wide_numeric_cache', 'modelx_cython._mx_native_collect',
-    'modelx_cython.runtime._native_math', 'modelx_cython.runtime._native_vectors',
-    'modelx_cython.runtime._native_streams',
+    'modelx_cython.runtime._native_math',
 }
 _SHIPPED_HEADERS = {'modelx_cython._rounding'}
 _CYTHON_HEADERS = {
@@ -350,7 +349,7 @@ def omit_unused_prepared_tables(providers, model_path, cimports):
             return
     for dependency in sorted(other_providers | _SHIPPED_HEADERS):
         package, _, name = dependency.rpartition('.')
-        header = dependency in _SHIPPED_HEADERS or dependency.endswith('._native_streams')
+        header = dependency in _SHIPPED_HEADERS
         for suffix in ('.pxd',) if header else ('.pxd', '.pyx'):
             try:
                 source = read_resource(package, name + suffix)

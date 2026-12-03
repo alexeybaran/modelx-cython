@@ -647,7 +647,7 @@ class FrameReads:
             if not isinstance(root, cst.Name) or root.value in seen:
                 return
             if root.value == 'self' or (root.value in f.other and not root.value.startswith('_mx_')):
-                unknown.append(root.value)      # (a generated local, a vector result the compiler fills, is no frame)
+                unknown.append(root.value)      # (a local the compiler generates is no frame)
             for value in f.values.get(root.value, ()):
                 note(value, (*seen, root.value))
 
@@ -1777,7 +1777,7 @@ class _Rewrite(cst.CSTTransformer):
             left = not side or (side[0].keyword.value == 'side' and _literal_str(side[0].value) == 'left')
             if len(plain) != 1 or len(side) > 1 or not (right or left) or _text(plain[0].value):
                 return None         # (a text x is pandas' own TypeError, never a C double)
-            if self._vector_argument(original, plain[0].value, view):
+            if self._several_values_argument(original, plain[0].value, view):
                 return None
             hold = self._take(view.call, view.depth, -3)
             start, stop, test = self._view_parts(view, hold)
@@ -1799,7 +1799,7 @@ class _Rewrite(cst.CSTTransformer):
         if (func.attr.value == 'asof' and len(original.args) == 1 and not original.args[0].keyword
                 and not _text(original.args[0].value)):
             # T-5c: a bare asof value: the label when one is <= x, else pandas' own asof (NaN stays pandas')
-            if self._vector_argument(original, original.args[0].value, view):
+            if self._several_values_argument(original, original.args[0].value, view):
                 return None
             hold = self._take(view.call, view.depth, -3)
             start, stop, test = self._view_parts(view, hold)
@@ -1910,7 +1910,7 @@ class _Rewrite(cst.CSTTransformer):
         return (isinstance(subscript, cst.Subscript) and subscript.slice[0] is element
                 and isinstance(subscript.value, cst.Attribute) and subscript.value.attr.value in ('loc', 'at'))
 
-    def _vector_argument(self, call, arg, view):
+    def _several_values_argument(self, call, arg, view):
         """Whether the argument of ``X.index.asof(x)`` / ``.searchsorted(x)`` is a display that selects several values
         (as a key part), so the call stays on pandas (recorded). Any other argument is checked at run time."""
         if not isinstance(arg, SEVERAL_ROWS):
@@ -1945,7 +1945,7 @@ class _Rewrite(cst.CSTTransformer):
         view = self._view(func.value.value) if not _text(call.args[0].value) else None
         if view is None or not self._one_level(view) or view.schema['levels'][view.depth] != 'int':
             return None
-        if self._vector_argument(call, call.args[0].value, view):
+        if self._several_values_argument(call, call.args[0].value, view):
             return None
         hold = self._take(view.call, view.depth, -3)
         start, stop, test = self._view_parts(view, hold)
@@ -2810,8 +2810,8 @@ class _Rewrite(cst.CSTTransformer):
 
     def _hoist_walk(self, updated):
         """T-5c: ``f(gen if test else pandas_gen, ...)`` for a builtin f of one iterable -> ``f(gen, ...) if test else
-        f(pandas_gen, ...)``: a generator passed straight to the builtin is a loop for Cython (and for the reduction
-        lowering), where the generator behind a conditional runs as a generator object."""
+        f(pandas_gen, ...)``: a generator passed straight to the builtin is a loop for Cython, where the generator
+        behind a conditional runs as a generator object."""
         if not (isinstance(updated.func, cst.Name) and updated.func.value in WALK_BUILTINS and updated.args
                 and not updated.args[0].keyword and not updated.args[0].star
                 and all(a.keyword is not None for a in updated.args[1:])
