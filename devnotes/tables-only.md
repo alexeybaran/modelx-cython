@@ -14,7 +14,7 @@ only, and the seven round-5 commits touch only table files.
 |---|---|
 | 40822d5 | 66945ce's tree (L1 + L2) without IntEnum definitions. Removed: `enums.py`; L1's `reductions.py` stub (enum helpers only); the enum half of the scaffold (`enum_cells`, enum parameters and members in `RenameMembers`, `runtime.enum_member`); the enum report fields; `_mx_sys.pxd`'s enum schema check; tracer and builder enum info; the transformer enum wiring; the enum key parts in `frame_reads`/`key_facts`; the enum docs; and the 13 enum test files. An `IntEnum`-typed Reference is still not taken as a plain int key: the guard now tests `enum.Enum` directly. |
 | 5c1d8ba … 5cdaf06 | The seven round-5 commits 4743ddc … e23959e, cherry-picked with `-x`. One conflict was resolved: `test_read_audit.py` at c04ca11 also carried L4's provider-pruning tests. The two that use the vector provider were dropped; the other three were kept. |
-| (this) | This note; `test_constant_key_reads` restated for a compiler without enums; an unused import removed from `test_read_audit.py`. |
+| ad64310, (this) | This note (its Suites section repaired in the second commit); `test_constant_key_reads` restated for a compiler without enums; an unused import removed from `test_read_audit.py`. |
 
 ## Lines by block (`git diff --numstat 0cb1cb7 HEAD`)
 
@@ -74,16 +74,16 @@ The other 18 released texts are not available here: they are in lifelib-products
 ## Suites
 
 Toolchain: Python 3.13.18, Cython 3.2.4, pandas 3.1.2, numpy 2.5.5, gcc 13.3, modelx f83a55a (Collect-capable).
-Run at 5cdaf06, before the last commit.
+Run at 5cdaf06, before the commit that adds this note.
 
-- **Unit:** 563 passed, 7 skipped ( targets).
+- **Unit:** 563 passed, 7 skipped (`test_samples` targets).
 - **Compiled and integration**, the CI step: 906 passed, 1 skipped (the free-threaded collect test), 2 failed.
-  - : SIGSEGV, the known garbage-collector crash. 59e8036 and
-     have it as well.
-  - : it asserted that an IntEnum member key compiles to the enum module constant, a
+  - `test_fuzz_vector_keys_compiled_equals_live`: SIGSEGV, the known garbage-collector crash. 59e8036 and
+    `r5/reads-no-recorder` have it as well.
+  - `test_constant_key_reads`: it asserted that an IntEnum member key compiles to the enum module constant, a
     feature of the removed enum block. Its part (1) is restated for this branch: the key is an object key checked
-    at run time (). Its held codes, KeyError and value comparisons with live are unchanged. Rerun
-    after the change: it passes, as does  (21 passed together).
+    at run time (`is_label`). Its held codes, KeyError and value comparisons with live are unchanged. Rerun after
+    the change: it passes, as does `test_read_audit.py` (21 passed together).
 
-Removed with their blocks: the 13 enum test files of L1, and the two vector-provider tests of .
+Removed with their blocks: the 13 enum test files of L1, and the two vector-provider tests of `test_read_audit.py`.
 L3 and L4 tests were never on this branch. The table tests are all kept.
