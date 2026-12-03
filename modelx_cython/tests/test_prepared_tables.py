@@ -23,13 +23,28 @@ RUNTIME = Path(__file__).resolve().parents[1] / 'runtime'
 PROBE = textwrap.dedent('''\
     # cython: freethreading_compatible=True
     import numpy as np
-    from _tables cimport PreparedRef, PreparedTable, bind_own, slot
+    from _tables cimport PreparedRef, PreparedTable, bind_own, slot, f64_2, f64_c, i64_2, i64_c, contains_2, contains_c, row_2, row_c
 
     def flat_f64(PreparedTable table, long long key, Py_ssize_t slot):
         cdef Py_ssize_t row = table.code_ll(0, key) if table.nlevels == 1 else -1
         if row < 0:
             raise KeyError(key)
         return table.f64_at(row, slot)
+
+    def two_part(PreparedTable table, Py_ssize_t c0, Py_ssize_t c1, Py_ssize_t f64_slot, Py_ssize_t i64_slot):
+        """The two-part readers and the general ones, each an outcome: ('ok', value) or ('raise', the error)."""
+        cdef PreparedRef ref = <PreparedRef>table
+        out = []
+        for read in (lambda: f64_2(ref, f64_slot, c0, c1), lambda: f64_c(ref, f64_slot, 2, c0, c1, 0, 0, 0, 0),
+                     lambda: i64_2(ref, i64_slot, c0, c1), lambda: i64_c(ref, i64_slot, 2, c0, c1, 0, 0, 0, 0),
+                     lambda: row_2(ref, c0, c1), lambda: row_c(ref, 2, c0, c1, 0, 0, 0, 0)):
+            try:
+                out.append(('ok', read()))
+            except Exception as error:
+                out.append(('raise', type(error), error.args))
+        out.append(('ok', contains_2(ref, c0, c1)))
+        out.append(('ok', contains_c(ref, 2, c0, c1, 0, 0, 0, 0)))
+        return out
 
     def code_int(PreparedTable table, int level, long long key):
         return table.code_ll(level, key)
@@ -254,6 +269,28 @@ def test_int_key_codes_on_every_level_kind(tables):
             assert got == (want[level] if want is not None and level != 2 else -1), (level, key, got, want)
     for key in (-2 ** 63, 2 ** 63 - 1):
         assert probe.code_int(table, 0, key) == -1 and probe.code_int(table, 1, key) == -1
+
+
+@pytest.mark.parametrize('rows, span, grid', [(40, 8, True), (2000, 1000, False)])    # without the grid: a search
+def test_two_part_readers_equal_the_general_ones(tables, rows, span, grid):
+    """f64_2/i64_2/contains_2/row_2 give what f64_c/i64_c/contains_c/row_c give for the same two codes: the value,
+    the membership, the row, and on a miss the same KeyError (codes out of range and absent combinations)."""
+    _tables, probe = tables
+    rng = np.random.default_rng(rows)
+    pairs = sorted({(int(a), int(b)) for a, b in zip(rng.integers(0, span, rows), rng.integers(0, span, rows))})
+    frame = pd.DataFrame({'q': np.arange(len(pairs)) * 0.5, 'k': np.arange(len(pairs), dtype=np.int64) * 7},
+                         index=pd.MultiIndex.from_tuples([(a * 3, b) for a, b in pairs], names=['a', 'b']))
+    table = _tables.prepare(frame)
+    assert table is not None
+    n0, n1 = len(table.level_labels[0]), len(table.level_labels[1])
+    assert (n0 * n1 <= 65536) == grid
+    codes = [(c0, c1) for c0 in (-1, 0, n0 - 1, n0) for c1 in (-1, 0, n1 - 1, n1)]
+    codes += [(int(a), int(b)) for a, b in zip(rng.integers(0, n0, 300), rng.integers(0, n1, 300))]
+    codes += [probe.key_codes(table, key) for key in frame.index[::max(1, len(frame) // 200)]]
+    for c0, c1 in codes:
+        out = probe.two_part(table, c0, c1, 1, 1)
+        assert out[0] == out[1] and out[2] == out[3] and out[4] == out[5] and out[6] == out[7], (c0, c1, out)
+    assert any(out[0][0] == 'ok' for out in map(lambda c: probe.two_part(table, *c, 1, 1), codes))
 
 
 def test_extremes(tables):

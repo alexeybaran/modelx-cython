@@ -52,10 +52,10 @@ SCALAR_C_TYPES = frozenset(('bint', 'long long', 'double'))
 SCALAR_OPERATORS = (cst.Add, cst.Subtract, cst.Multiply, cst.Divide, cst.FloorDivide, cst.Modulo)
 MUTATORS = frozenset(('__setitem__', '__delitem__', 'update', 'insert', 'pop'))
 # the native reads of a cell value (pandas returns numpy.float64 / numpy.int64 for them)
-VALUE_READS = frozenset(('f64_1', 'f64_c', 'i64_1', 'i64_c', 'f64_row', 'i64_row'))
+VALUE_READS = frozenset(('f64_1', 'f64_2', 'f64_c', 'i64_1', 'i64_2', 'i64_c', 'f64_row', 'i64_row'))
 # the C type of the value of a native read, by its provider function (runtime/_tables.pxd), for read_c_type
-READ_C_TYPES = {**dict.fromkeys(('f64_1', 'f64_c', 'f64_row', 'field_f64'), 'double'),
-                **dict.fromkeys(('i64_1', 'i64_c', 'i64_row', 'label_ll', 'max_ll', 'min_ll', 'max_part_ll',
+READ_C_TYPES = {**dict.fromkeys(('f64_1', 'f64_2', 'f64_c', 'f64_row', 'field_f64'), 'double'),
+                **dict.fromkeys(('i64_1', 'i64_2', 'i64_c', 'i64_row', 'label_ll', 'max_ll', 'min_ll', 'max_part_ll',
                                  'min_part_ll', 'level_max_ll', 'level_min_ll'), 'longlong')}
 # calls whose result does not depend on whether the argument is a numpy scalar or a Python number
 NUMPY_NEUTRAL_CALLS = frozenset(('float', 'int', 'bool'))
@@ -1540,10 +1540,10 @@ class _Rewrite(cst.CSTTransformer):
 
     @staticmethod
     def code_args(codes):
-        """(function suffix, arguments) of a read by level codes: ``_1`` with the one code, else ``_c`` with the count
-        and six codes (unused ones 0)."""
-        if len(codes) == 1:
-            return '_1', codes
+        """(function suffix, arguments) of a read by level codes: ``_1`` with the one code, ``_2`` with the two codes,
+        else ``_c`` with the count and six codes (unused ones 0)."""
+        if len(codes) in (1, 2):
+            return f'_{len(codes)}', codes
         return '_c', [cst.Integer(str(len(codes))), *codes, *[cst.Integer('0')] * (MAX_PARTS - len(codes))]
 
     def _codes(self, hold, prefix, parts, levels, conditions=None):

@@ -239,6 +239,47 @@ cdef inline bint contains_1(PreparedRef ref, Py_ssize_t c0) noexcept nogil:
     return _row_1(ref, c0) >= 0
 
 
+# the same reads of a two-part key, the common case: no code array, the miss raised out of line (missing_2)
+cdef int missing_2(PreparedRef ref, Py_ssize_t c0, Py_ssize_t c1) except -1
+
+
+cdef inline Py_ssize_t _row_2(PreparedRef ref, Py_ssize_t c0, Py_ssize_t c1) noexcept nogil:
+    """``row_codes`` of a two-part key: the stored row, or -1."""
+    cdef long long combined
+    if ((<PreparedTable>ref).nlevels != 2 or c0 < 0 or c0 >= (<PreparedTable>ref).level_size[0]
+            or c1 < 0 or c1 >= (<PreparedTable>ref).level_size[1]):
+        return -1
+    combined = c0 * (<PreparedTable>ref).radix[0] + c1 * (<PreparedTable>ref).radix[1]
+    if (<PreparedTable>ref).has_grid:
+        return (<PreparedTable>ref).grid[combined]
+    return (<PreparedTable>ref).row_search(combined)
+
+
+cdef inline double f64_2(PreparedRef ref, Py_ssize_t slot, Py_ssize_t c0, Py_ssize_t c1) except? -1.0:
+    cdef Py_ssize_t row = _row_2(ref, c0, c1)
+    if row < 0:
+        missing_2(ref, c0, c1)
+    return (<PreparedTable>ref).f64_at(row, slot - 1)
+
+
+cdef inline long long i64_2(PreparedRef ref, Py_ssize_t slot, Py_ssize_t c0, Py_ssize_t c1) except? -1:
+    cdef Py_ssize_t row = _row_2(ref, c0, c1)
+    if row < 0:
+        missing_2(ref, c0, c1)
+    return (<PreparedTable>ref).i64_at(row, slot - 1)
+
+
+cdef inline bint contains_2(PreparedRef ref, Py_ssize_t c0, Py_ssize_t c1) noexcept nogil:
+    return _row_2(ref, c0, c1) >= 0
+
+
+cdef inline Py_ssize_t row_2(PreparedRef ref, Py_ssize_t c0, Py_ssize_t c1) except -2:
+    cdef Py_ssize_t row = _row_2(ref, c0, c1)
+    if row < 0:
+        missing_2(ref, c0, c1)
+    return row
+
+
 # T-5: the stored row of a complete key (a row local ``row = T.loc[key]``); KeyError as pandas
 cdef inline Py_ssize_t row_c(PreparedRef ref, int count, Py_ssize_t c0, Py_ssize_t c1, Py_ssize_t c2,
                              Py_ssize_t c3, Py_ssize_t c4, Py_ssize_t c5) except -2:

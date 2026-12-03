@@ -193,12 +193,12 @@ def _check_compiled_paths(root):
     report = json.loads((root / '_mx_table_reads.json').read_text(encoding='utf-8'))
     native = report[f'Matrix.{NATIVE_CASE}']
     assert any(read['form'] == 'L1' for read in native), native
-    assert {'f64_1', 'f64_c'} & _attributes(root, NATIVE_CASE), native
+    assert {'f64_1', 'f64_2', 'f64_c'} & _attributes(root, NATIVE_CASE), native
     fallback = report[f'Matrix.{FALLBACK_CASE}']
     assert any(read['form'] == 'pandas' and 'selects several rows' in read['reason']
                for read in fallback), fallback
     attributes = _attributes(root, FALLBACK_CASE)
-    assert 'loc' in attributes and not {'f64_1', 'f64_c', 'kcode'} & attributes, fallback
+    assert 'loc' in attributes and not {'f64_1', 'f64_2', 'f64_c', 'kcode'} & attributes, fallback
 
 
 class Matrix:

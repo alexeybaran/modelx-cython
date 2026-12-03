@@ -724,6 +724,13 @@ cdef int missing_codes(PreparedRef ref, const Py_ssize_t* codes, int count) exce
     raise KeyError(parts if count > 1 else parts[0])
 
 
+cdef int missing_2(PreparedRef ref, Py_ssize_t c0, Py_ssize_t c1) except -1:
+    """``missing_codes`` of a two-part key, out of line so that the reads of two parts stay small."""
+    cdef Py_ssize_t[2] codes
+    codes[0] = c0; codes[1] = c1
+    return missing_codes(ref, codes, 2)
+
+
 cdef object object_field(PreparedRef ref, Py_ssize_t slot, Py_ssize_t row):
     return (<PreparedTable>ref).object_at(row - 1, slot - 1)
 
