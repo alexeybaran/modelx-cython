@@ -1,0 +1,23 @@
+"""An index label or extreme read natively keeps numpy's rules where its use differs from a C integer's: pandas gives
+``numpy.int64`` for ``T.index[0]``, ``T.index.max()``, ``T.index.min()`` and ``sub.index.asof(t)``. A negative
+integer power of it raises ValueError, as live; its type is numpy's. Where the use does not differ (a comparison, a
+key, ``int()``), the read stays a C integer."""
+from forms_probe import compare
+
+FRAMES = {'T': 'pd.DataFrame({"x": [1.0, 2.0, 3.0]}, index=pd.Index([2, 4, 6], name="k"))',
+          'M': 'pd.DataFrame({"x": [1.0, 2.0, 3.0]}, index=pd.MultiIndex.from_tuples([(0, 2), (0, 4), (1, 6)], '
+               'names=["s", "t"]))'}
+CELLS = {
+    'first_power': ('t', 'return float(data.T().index[0] ** -1) + t'),
+    'max_power': ('t', 'return float(data.T().index.max() ** -2) + t'),
+    'min_type': ('', 'return type(data.T().index.min()).__name__'),
+    'asof_power': ('t', 'sub = data.M().loc[policy_id % 2]\nreturn float(sub.index.asof(t + 4) ** -1)'),
+    'first_type': ('', 'return type(data.T().index[0]).__name__'),
+    'max_compare': ('t', 'return 1.0 if data.T().index.max() > t else 0.0'),
+    'first_int': ('t', 'return int(data.T().index[0]) * 2 + t'),
+}
+
+
+def test_a_label_read_keeps_numpys_rules(tmp_path):
+    reads, failures = compare(tmp_path, FRAMES, CELLS, ids=(1, 2))
+    assert not failures, '\n'.join(failures)

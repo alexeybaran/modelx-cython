@@ -116,6 +116,21 @@ def _balanced(text):
     return depth == 0
 
 
+# R5: the native reads of an index label or extreme: pandas gives numpy.int64 for them (``T.index[0]``,
+# ``T.index.max()``, ``sub.index.asof(t)``), not the Python int of an index walk
+LABEL_READS = frozenset(('label_ll', 'max_ll', 'min_ll', 'max_part_ll', 'min_part_ll', 'level_max_ll', 'level_min_ll'))
+
+
+def _label_read(read):
+    """The native read of an index label or extreme in ``read`` (possibly cast to long long), else None."""
+    if (isinstance(read, cst.Call) and _code(read.func) == '_mx_cy.cast' and len(read.args) == 2
+            and _code(read.args[0].value) == CTYPE['i64']):
+        read = read.args[1].value
+    if isinstance(read, cst.Call) and isinstance(read.func, cst.Attribute) and read.func.attr.value in LABEL_READS:
+        return read
+    return None
+
+
 def _value_read(read):
     """The native read of a cell value in ``read`` (possibly cast to a C type), else None."""
     if (isinstance(read, cst.Call) and _code(read.func) == '_mx_cy.cast' and len(read.args) == 2
@@ -1411,11 +1426,13 @@ class _Rewrite(cst.CSTTransformer):
     def on_leave(self, original, updated):
         result = super().on_leave(original, updated)
         kind = self.native.get(id(result)) or self.selections.get(id(result))
-        if (kind in CTYPE and result is not updated and isinstance(original, cst.Subscript)
-                and isinstance(result, cst.IfExp) and _value_read(result.body) is not None
-                and self.o.numpy_use(original, kind)):
+        label = (kind in ('i64', None) and isinstance(original, (cst.Subscript, cst.Call))
+                 and isinstance(result, cst.IfExp) and _label_read(result.body) is not None)
+        if (result is not updated and isinstance(result, cst.IfExp) and (
+                kind in CTYPE and isinstance(original, cst.Subscript) and _value_read(result.body) is not None
+                or label) and self.o.numpy_use(original, 'i64' if label else kind)):
             self.native.pop(id(result), None)
-            result = self._boxed(result, kind)     # (a read checked per call for one label: its native branch too)
+            result = self._boxed(result, 'i64' if label else kind)  # (a read checked per call: its native branch too)
         self.updated_of[id(original)] = result
         if result is not updated and isinstance(original, (cst.Subscript, cst.Call, cst.Comparison, cst.For,
                                                              cst.GeneratorExp, cst.ListComp)):
@@ -1722,6 +1739,8 @@ class _Rewrite(cst.CSTTransformer):
             fallback = fallback.args[1].value
         if kind == 'f64':
             boxed = self._m('f64_box', read)        # (an int64 field of a row pandas widens is read as a double)
+        elif _value_read(read) is None:             # R5: a label or an extreme, numpy.int64 as pandas gives it
+            boxed = self._m('i64_box', _label_read(read).args[0].value, read, cst.Name('False'))
         else:
             field = _value_read(read).func.attr.value == 'i64_row'
             boxed = self._m('i64_box', _value_read(read).args[0].value, read, cst.Name('True' if field else 'False'))
