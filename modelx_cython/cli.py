@@ -250,7 +250,14 @@ def main_handler(args: argparse.Namespace, stdout: IO[str], stderr: IO[str]) -> 
     are read and written as UTF-8 regardless of locale.
 
     Unless ``args.translate_only`` is set, compiles the result with
-    :func:`compile_main`.
+    :func:`compile_main`, ``args.jobs`` extension modules at a time.
+    When both run, on Linux the translation runs in a forked child
+    process (:func:`_run_in_child`) that exits before the compiler
+    starts, so that the memory of the traced model is released first;
+    an error in the translation is then reported by the child (its
+    traceback, or a :exc:`SystemExit` message) and its exit status is
+    returned.  Set the environment variable ``MX2CY_IN_PROCESS`` to
+    translate in the process itself.
 
     Parameters
     ----------
@@ -278,149 +285,211 @@ def main_handler(args: argparse.Namespace, stdout: IO[str], stderr: IO[str]) -> 
 
     orig_path = pathlib.Path(args.model_path).resolve()
     work_dir = orig_path.parent
-    model_name = orig_path.name + "_cy"
-    model_path = work_dir / model_name
     setup_file = pathlib.Path(args.setup) if args.setup else work_dir / "setup.py"
 
     if not args.compile_only:
-        increment_backups(model_path)
-        shutil.copytree(orig_path, model_path)
-        shutil.copy(pathlib.Path(__file__).parent / (MX_SYS_MOD + ".pxd"), model_path)
-
-        if args.no_spec:
-            d = {}
+        if not args.translate_only and _translate_in_child():
+            # The traced model stays in the process that traced it; the C compiler's processes
+            # start after that process has exited, so the two peaks of memory do not add up.
+            code = _run_in_child(lambda: _translate(args, setup_file))
+            if code:
+                return code
         else:
-            try:
-                d = read_literal(pathlib.Path(args.spec).read_text(encoding="utf-8"))
-            except FileNotFoundError as e:
-                raise FileNotFoundError(f"{e}. Add '--no-spec' to omit the spec file.") from e
-
-        spec = TransSpec(d)
-        logger = run_sample(orig_path, args.sample, new_model_name=model_name)
-        rel_model_path = model_path.relative_to(model_path.parent)
-
-        modules = [rel_model_path / (MX_SYS_MOD + ".py")]
-
-        # Phase 1: parse all sources and build all module infos.
-        # Every model/space module is translated, including those whose
-        # cells the sample never exercised (e.g. enum-only spaces):
-        # other modules may reference their classes in pxd declarations,
-        # so their pxd files must exist.
-        units = []
-        for m, src_path in iter_module_files(model_path):
-            subs = m.split(".")
-            assert subs.pop(0) == model_path.name
-            assert subs[-1] in [MX_MODEL_MOD, MX_SPACE_MOD]
-            if subs[-1] == MX_MODEL_MOD and m not in logger.modules:
-                # The model module defines the model class, which the
-                # transformer does not handle; it is translated only when
-                # the sample traced cells in it.
-                continue
-            pxd_path = subs.copy()
-            subs[-1] = subs[-1] + ".py"
-            pxd_path[-1] = pxd_path[-1] + ".pxd"
-            abs_src_path = model_path / "/".join(subs)
-            rel_src_path = rel_model_path / "/".join(subs)
-            abs_pxd_path = model_path / "/".join(pxd_path)
-            abs_init_path = model_path / "/".join(subs[:-1] + ["__init__.pxd"])
-            source = abs_src_path.read_text(encoding="utf-8")
-            visitor = ModuleVisitor(module=m, source=source)
-            module_info = ModuleInfo(m, visitor, logger, spec)
-            for cls in sorted(visitor.locked_classes):
-                if cls in module_info.classes:
-                    _logger.info(
-                        f"{m}.{cls} is locked: its cells run their formulas "
-                        "under the model lock")
-            units.append(_TransUnit(
-                m, source, visitor, module_info,
-                abs_src_path, rel_src_path, abs_pxd_path, abs_init_path))
-
-        # Phase 2: classify cross-module usage of array-returning cells
-        # so that get_rettype_expr can fall back to object where needed.
-        pairs = [(u.visitor, u.module_info) for u in units]
-        apply_verdicts(pairs, analyze_usage(pairs))
-
-        # Cells called with keyword arguments anywhere in the model must
-        # keep plain Python public methods: Cython C-level calls are
-        # positional-only.
-        kwarg_names = set().union(
-            *(u.visitor.kwarg_called_names for u in units))
-        for u in units:
-            for cls_info in u.module_info.classes.values():
-                for cells in cls_info.cells.values():
-                    if cells.name in kwarg_names:
-                        cells.called_with_kwargs = True
-                        _logger.info(
-                            f"{cells.method_fqname} stays a Python method because "
-                            "a call with keyword arguments matches its name")
-
-        # Every cells return type is final by now, so the operands of a
-        # '**' can be typed: see modelx_cython.powers.  So can the values
-        # a formula binds to its parameters: a parameter bound to a value
-        # not provably of its C type is typed object in the formula.
-        module_infos = {u.module_info.fqname: u.module_info for u in units}
-        resolver = build_resolver(module_infos)
-        cells_kinds, ref_kinds = build_kind_maps(module_infos)
-        demote_rebound_params(module_infos, resolver, cells_kinds, ref_kinds)
-
-        policy = spec.policy
-
-        # Phase 3: transform and write out
-        runtime_path = model_path / (MX_SYS_MOD + '.py')
-        runtime_syntax = cst.parse_module(runtime_path.read_text(encoding='utf-8'))
-
-        helper_providers = set()
-        dense_entries = {}
-        formula_entries = {}
-        translated_modules = {}
-        for u in units:
-            trans = ModuleTransformer(
-                u.source, u.module_info,
-                resolver=resolver,
-                cells_kinds=cells_kinds,
-                ref_kinds=ref_kinds,
-                collect_modules=module_infos,
-            )
-            pxd = PXDGenerator(u.module_info)
-
-            translated_modules[u.fqname] = EntryModule(trans.transformed, function_origins=trans.function_origins,
-                                                     entry_domains=trans.entry_domains)
-            helper_providers.update(trans.helper_providers)
-            if trans.dense_entries:
-                dense_entries[u.module_info.fqname] = trans.dense_entries
-            if trans.formula_entries:
-                formula_entries[u.module_info.fqname] = trans.formula_entries
-            u.abs_pxd_path.write_text(pxd.code, encoding="utf-8")
-            u.abs_init_path.write_text("from . cimport _mx_classes", encoding="utf-8")
-            modules.append(u.rel_src_path)
-
-        provider_sources = install_native_sources(helper_providers, model_path)
-        modules.extend(provider_sources)
-        with shared_facts():    # passes read the facts of formulas they leave unchanged again
-            translated_modules = lower_entries(translated_modules, dense_entries, formula_entries, policy)
-        cell_sources = {}
-        for u in units:
-            with shared_facts():
-                state = lower_formula_semantics(translated_modules[u.fqname], u.module_info,
-                                                infer_types=policy.infer_types)
-            from modelx_cython.locked_entries import lower_locked_entries
-            state = lower_locked_entries(state, u.module_info)
-            translated_modules[u.fqname] = state
-            # the printed text must mean the tree the passes built (no dropped parentheses)
-            from modelx_cython import reparse_check
-            u.abs_src_path.write_text(reparse_check.check(state.syntax, name=u.rel_src_path.as_posix()),
-                                      encoding='utf-8')
-            cell_sources[u.rel_src_path.as_posix()] = cell_functions(state, u.module_info)
-        create_setup(model_name, modules=modules, setup_file=setup_file, source_root=work_dir,
-                     source_modules=(runtime_syntax, *(state.syntax for state in translated_modules.values())),
-                     cell_sources=cell_sources, providers=provider_sources)
-        report = describe(module_infos)
-        (model_path / '_mx_admission.json').write_text(json.dumps(report, indent=2), encoding='utf-8')
+            _translate(args, setup_file)
 
     if args.translate_only:
         return 0
     else:
-        return compile_main(work_dir, setup_file)
+        return compile_main(work_dir, setup_file, jobs=getattr(args, 'jobs', 1))
+
+
+def _translate_in_child() -> bool:
+    """Whether ``mx2cy`` traces and translates in a child process before compiling: on Linux,
+    where ``os.fork`` copies the process as it is, the user's entry point included; elsewhere,
+    and with the environment variable ``MX2CY_IN_PROCESS`` set, in the process itself."""
+    return (sys.platform.startswith('linux') and hasattr(os, 'fork')
+            and not os.environ.get('MX2CY_IN_PROCESS'))
+
+
+def _run_in_child(task) -> int:
+    """Run ``task`` in a forked child process and return its exit status, as the interpreter
+    would give it for the same outcome: 0 on return, the code of a :exc:`SystemExit` (a message
+    printed to stderr, then 1), and 1 with the traceback printed for any other exception."""
+    for stream in (sys.stdout, sys.stderr):
+        stream.flush()
+    pid = os.fork()
+    if pid == 0:    # child
+        code = 1
+        try:
+            task()
+            code = 0
+        except SystemExit as exc:
+            if exc.code is None:
+                code = 0
+            elif isinstance(exc.code, int):
+                code = exc.code
+            else:
+                print(exc.code, file=sys.stderr)
+                code = 1
+        except BaseException:
+            import traceback
+            traceback.print_exc()
+            code = 1
+        finally:
+            try:
+                logging.shutdown()
+                sys.stdout.flush()
+                sys.stderr.flush()
+            finally:
+                os._exit(code)
+    _, status = os.waitpid(pid, 0)
+    return os.waitstatus_to_exitcode(status)
+
+
+def _translate(args: argparse.Namespace, setup_file: pathlib.Path) -> None:
+    """Copy, trace, translate and write the ``setup.py`` of the model at ``args.model_path``
+    (the translation of :func:`main_handler`)."""
+    orig_path = pathlib.Path(args.model_path).resolve()
+    work_dir = orig_path.parent
+    model_name = orig_path.name + "_cy"
+    model_path = work_dir / model_name
+
+    increment_backups(model_path)
+    shutil.copytree(orig_path, model_path)
+    shutil.copy(pathlib.Path(__file__).parent / (MX_SYS_MOD + ".pxd"), model_path)
+
+    if args.no_spec:
+        d = {}
+    else:
+        try:
+            d = read_literal(pathlib.Path(args.spec).read_text(encoding="utf-8"))
+        except FileNotFoundError as e:
+            raise FileNotFoundError(f"{e}. Add '--no-spec' to omit the spec file.") from e
+
+    spec = TransSpec(d)
+    logger = run_sample(orig_path, args.sample, new_model_name=model_name)
+    rel_model_path = model_path.relative_to(model_path.parent)
+
+    modules = [rel_model_path / (MX_SYS_MOD + ".py")]
+
+    # Phase 1: parse all sources and build all module infos.
+    # Every model/space module is translated, including those whose
+    # cells the sample never exercised (e.g. enum-only spaces):
+    # other modules may reference their classes in pxd declarations,
+    # so their pxd files must exist.
+    units = []
+    for m, src_path in iter_module_files(model_path):
+        subs = m.split(".")
+        assert subs.pop(0) == model_path.name
+        assert subs[-1] in [MX_MODEL_MOD, MX_SPACE_MOD]
+        if subs[-1] == MX_MODEL_MOD and m not in logger.modules:
+            # The model module defines the model class, which the
+            # transformer does not handle; it is translated only when
+            # the sample traced cells in it.
+            continue
+        pxd_path = subs.copy()
+        subs[-1] = subs[-1] + ".py"
+        pxd_path[-1] = pxd_path[-1] + ".pxd"
+        abs_src_path = model_path / "/".join(subs)
+        rel_src_path = rel_model_path / "/".join(subs)
+        abs_pxd_path = model_path / "/".join(pxd_path)
+        abs_init_path = model_path / "/".join(subs[:-1] + ["__init__.pxd"])
+        source = abs_src_path.read_text(encoding="utf-8")
+        visitor = ModuleVisitor(module=m, source=source)
+        module_info = ModuleInfo(m, visitor, logger, spec)
+        for cls in sorted(visitor.locked_classes):
+            if cls in module_info.classes:
+                _logger.info(
+                    f"{m}.{cls} is locked: its cells run their formulas "
+                    "under the model lock")
+        units.append(_TransUnit(
+            m, source, visitor, module_info,
+            abs_src_path, rel_src_path, abs_pxd_path, abs_init_path))
+
+    # Phase 2: classify cross-module usage of array-returning cells
+    # so that get_rettype_expr can fall back to object where needed.
+    pairs = [(u.visitor, u.module_info) for u in units]
+    apply_verdicts(pairs, analyze_usage(pairs))
+
+    # Cells called with keyword arguments anywhere in the model must
+    # keep plain Python public methods: Cython C-level calls are
+    # positional-only.
+    kwarg_names = set().union(
+        *(u.visitor.kwarg_called_names for u in units))
+    for u in units:
+        for cls_info in u.module_info.classes.values():
+            for cells in cls_info.cells.values():
+                if cells.name in kwarg_names:
+                    cells.called_with_kwargs = True
+                    _logger.info(
+                        f"{cells.method_fqname} stays a Python method because "
+                        "a call with keyword arguments matches its name")
+
+    # Every cells return type is final by now, so the operands of a
+    # '**' can be typed: see modelx_cython.powers.  So can the values
+    # a formula binds to its parameters: a parameter bound to a value
+    # not provably of its C type is typed object in the formula.
+    module_infos = {u.module_info.fqname: u.module_info for u in units}
+    resolver = build_resolver(module_infos)
+    cells_kinds, ref_kinds = build_kind_maps(module_infos)
+    demote_rebound_params(module_infos, resolver, cells_kinds, ref_kinds)
+
+    policy = spec.policy
+
+    # Phase 3: transform and write out
+    runtime_path = model_path / (MX_SYS_MOD + '.py')
+    runtime_syntax = cst.parse_module(runtime_path.read_text(encoding='utf-8'))
+
+    helper_providers = set()
+    dense_entries = {}
+    formula_entries = {}
+    translated_modules = {}
+    for u in units:
+        trans = ModuleTransformer(
+            u.source, u.module_info,
+            resolver=resolver,
+            cells_kinds=cells_kinds,
+            ref_kinds=ref_kinds,
+            collect_modules=module_infos,
+        )
+        pxd = PXDGenerator(u.module_info)
+
+        translated_modules[u.fqname] = EntryModule(trans.transformed, function_origins=trans.function_origins,
+                                                 entry_domains=trans.entry_domains)
+        helper_providers.update(trans.helper_providers)
+        if trans.dense_entries:
+            dense_entries[u.module_info.fqname] = trans.dense_entries
+        if trans.formula_entries:
+            formula_entries[u.module_info.fqname] = trans.formula_entries
+        u.abs_pxd_path.write_text(pxd.code, encoding="utf-8")
+        u.abs_init_path.write_text("from . cimport _mx_classes", encoding="utf-8")
+        modules.append(u.rel_src_path)
+
+    provider_sources = install_native_sources(helper_providers, model_path)
+    modules.extend(provider_sources)
+    with shared_facts():    # passes read the facts of formulas they leave unchanged again
+        translated_modules = lower_entries(translated_modules, dense_entries, formula_entries, policy)
+    cell_sources = {}
+    for u in units:
+        with shared_facts():
+            state = lower_formula_semantics(translated_modules[u.fqname], u.module_info,
+                                            infer_types=policy.infer_types)
+        from modelx_cython.locked_entries import lower_locked_entries
+        state = lower_locked_entries(state, u.module_info)
+        translated_modules[u.fqname] = state
+        # the printed text must mean the tree the passes built (no dropped parentheses)
+        from modelx_cython import reparse_check
+        u.abs_src_path.write_text(reparse_check.check(state.syntax, name=u.rel_src_path.as_posix()),
+                                  encoding='utf-8')
+        cell_sources[u.rel_src_path.as_posix()] = cell_functions(state, u.module_info)
+    create_setup(model_name, modules=modules, setup_file=setup_file, source_root=work_dir,
+                 source_modules=(runtime_syntax, *(state.syntax for state in translated_modules.values())),
+                 cell_sources=cell_sources, providers=provider_sources,
+                 jobs=getattr(args, 'jobs', 1), annotate=getattr(args, 'annotate', False),
+                 debug_info=getattr(args, 'debug_info', False),
+                 c_warnings=getattr(args, 'c_warnings', False))
+    report = describe(module_infos)
+    (model_path / '_mx_admission.json').write_text(json.dumps(report, indent=2), encoding='utf-8')
 
 
 # Mapping from string names to logging levels
@@ -472,12 +541,14 @@ def parse_log_level(value):
         raise argparse.ArgumentTypeError(f"Invalid log level: {value}")
 
 
-def compile_main(work_dir: pathlib.Path, setup_file: pathlib.Path) -> int:
+def compile_main(work_dir: pathlib.Path, setup_file: pathlib.Path, jobs: int = 1) -> int:
     """Compile the translated model with the generated ``setup.py``.
 
     Runs ``sys.executable <setup_file> build_ext --inplace`` in a
     subprocess with ``work_dir`` as the working directory and with
-    ``work_dir`` prepended to the subprocess's ``PYTHONPATH``.
+    ``work_dir`` prepended to the subprocess's ``PYTHONPATH``; with
+    ``jobs`` > 1, ``--parallel <jobs>`` compiles that many extension
+    modules at a time.
 
     Parameters
     ----------
@@ -485,6 +556,8 @@ def compile_main(work_dir: pathlib.Path, setup_file: pathlib.Path) -> int:
         Directory containing the translated model package.
     setup_file : pathlib.Path
         Path to the ``setup.py`` script to run.
+    jobs : int, optional
+        Extension modules compiled at the same time (default 1).
 
     Returns
     -------
@@ -494,9 +567,28 @@ def compile_main(work_dir: pathlib.Path, setup_file: pathlib.Path) -> int:
 
     env = os.environ.copy()
     env["PYTHONPATH"] = str(work_dir) + os.pathsep + env.get("PYTHONPATH", "")
-    cmd = subprocess.run([sys.executable, str(setup_file), "build_ext", "--inplace"],
-                         env=env, cwd=str(work_dir))
-    return cmd.returncode
+    cmd = [sys.executable, str(setup_file), "build_ext", "--inplace"]
+    if jobs and jobs > 1:
+        cmd += ["--parallel", str(int(jobs))]
+    return subprocess.run(cmd, env=env, cwd=str(work_dir)).returncode
+
+
+def default_jobs() -> int:
+    """The CPUs this process may run on: the default of ``--jobs``."""
+    try:
+        return max(1, len(os.sched_getaffinity(0)))
+    except (AttributeError, OSError):
+        return max(1, os.cpu_count() or 1)
+
+
+def _positive_int(value):
+    try:
+        number = int(value)
+    except ValueError:
+        number = 0
+    if number < 1:
+        raise argparse.ArgumentTypeError(f"expected a positive integer, got {value!r}")
+    return number
 
 
 def main(argv: Sequence[str], stdout: IO[str], stderr: IO[str]) -> int:
@@ -587,12 +679,42 @@ def main(argv: Sequence[str], stdout: IO[str], stderr: IO[str]) -> int:
     )
 
     parser.add_argument(
+        "--jobs", "-j",
+        type=_positive_int,
+        default=None,
+        help="Modules cythonized and compiled at the same time (default: the number of CPUs)",
+    )
+
+    parser.add_argument(
+        "--debug-info",
+        action="store_true",
+        default=False,
+        help="Compile with the C compiler's debug information (default: without, -g0)",
+    )
+
+    parser.add_argument(
+        "--c-warnings",
+        action="store_true",
+        default=False,
+        help="Show the C compiler's warnings on the generated modules (default: off, -w)",
+    )
+
+    parser.add_argument(
+        "--annotate",
+        action="store_true",
+        default=False,
+        help="Write Cython's HTML annotation of each module (default: False)",
+    )
+
+    parser.add_argument(
         '--log-level',
         default=logging.WARNING,
         type=parse_log_level,
         help='Logging level: NOTSET(0), DEBUG(10), INFO(20), WARNING(30), ERROR(40), CRITICAL(50) (default: WARNING)'
     )
     args = parser.parse_args(argv)
+    if args.jobs is None:
+        args.jobs = default_jobs()
 
     # Configure logging
     logging.basicConfig(level=args.log_level)

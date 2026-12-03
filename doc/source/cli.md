@@ -8,7 +8,8 @@ executable script.  The command can also be invoked as
 
 ```text
 usage: mx2cy [-h] [--sample SAMPLE] [--spec SPEC | --no-spec] [--setup SETUP]
-             [--translate-only | --compile-only] [--log-level LOG_LEVEL]
+             [--translate-only | --compile-only] [--jobs JOBS] [--debug-info]
+             [--c-warnings] [--annotate] [--log-level LOG_LEVEL]
              model_path
 
 Translate an exported modelx model into Cython and compile it.
@@ -64,6 +65,33 @@ place.  The original package is never modified.
   translation, and just run the setup script on a previously translated
   package.  Mutually exclusive with `--translate-only`.
 
+`--jobs JOBS`, `-j JOBS`
+: Modules cythonized, and modules compiled by the C compiler, at the same
+  time (default: the number of CPUs this process may run on).  The
+  cythonization uses worker processes; if one fails, the modules left
+  without C source are cythonized again in the build process, so that the
+  error names its cells as a serial build does.  The C compiler is run with
+  `build_ext --parallel JOBS`.  Each running C compiler needs memory in
+  proportion to the module it compiles, up to about 1 GB for a module of
+  15,000 generated lines.
+
+`--debug-info`
+: Compile the model modules with the C compiler's debug information
+  (default: without it, `-g0` on GCC-style compilers; Python's own flags
+  usually ask for `-g`, which takes about a third of the compiler's time and
+  doubles its memory on a large module).  Python tracebacks of the compiled
+  model do not need it.
+
+`--c-warnings`
+: Show the C compiler's warnings on the generated model modules (default:
+  `-w`; Python's `-Wall` takes about a quarter of the compiler's time on a
+  large module, and the C that Cython generates is not written to be free
+  of warnings).
+
+`--annotate`
+: Write Cython's HTML annotation of each module next to its C source
+  (default: not written).
+
 `--log-level LOG_LEVEL`
 : Logging level: `NOTSET`(0), `DEBUG`(10), `INFO`(20), `WARNING`(30),
   `ERROR`(40), `CRITICAL`(50) (default: `WARNING`).  Either the name or
@@ -71,6 +99,17 @@ place.  The original package is never modified.
   decisions, such as cells whose observed types vary between calls, spec
   sizes overridden by larger observed argument values, and array-returning
   cells that fall back to an `object` return type.
+
+## Processes
+
+When `mx2cy` both translates and compiles, on Linux it traces and translates
+in a forked child process, which exits before the C compiler starts: the
+memory of the traced model is released first, and the peak memory of the
+build is the larger of the two steps instead of their sum.  An error in the
+translation is reported by the child (its traceback, or the message of a
+`SystemExit`), and its exit status is returned.  Set the environment
+variable `MX2CY_IN_PROCESS=1` to run the translation in the `mx2cy` process
+itself, as on other systems.
 
 ## Exit status
 

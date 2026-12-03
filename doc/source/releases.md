@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+### Cheaper builds
+
+Measured on a 600-month asset-liability model (lifelib ALM core, 31,000 generated lines, four
+cores): trace and compile 626 s to 264 s, peak memory of the compiler process 4.3 GB to 2.9 GB,
+same generated sources and bit-identical results.
+
+* The tracer runs on `sys.monitoring` (Python 3.12 and later): a function outside the model is
+  not traced after its first call, so library code called from Cells runs at full speed under
+  the sample. Before 3.12 the profile hook is used as before.
+* A trace whose result is an array, table or other object is kept only when it adds an
+  observation (a new type, array format or argument range), as scalar results already were,
+  and no kept trace holds its receiver: an ItemSpace that the sample releases (a `collect`, a
+  `del`) is freed during the trace instead of at its end.
+* `mx2cy` cythonizes and compiles the modules in parallel, `--jobs` at a time (default: the
+  number of CPUs), and compiles them without debug information and without C warnings
+  (`--debug-info`, `--c-warnings` restore them; together they took about half of the C
+  compiler's time and half of its memory). Cython's HTML annotation is no longer written by
+  default (`--annotate`).
+* On Linux the trace and translation run in a child process that exits before the C compiler
+  starts, so the memory of the traced model is not held during the compilation
+  (`MX2CY_IN_PROCESS=1` keeps them in the process).
+
 ### Enum definitions are recognised by type
 
 A Reference in any Space whose value is an `IntEnum` class (one whose members compare as

@@ -79,11 +79,23 @@ def package_include_path():
     return os.path.dirname(os.path.dirname(os.path.abspath(modelx_cython.__file__)))
 
 
-def cythonize_model(modules, *, cell_sources=None, **kwargs):
-    """Keep Cython's diagnostics and add cell paths to formula errors."""
+def cythonize_model(modules, *, cell_sources=None, nthreads=0, **kwargs):
+    """Keep Cython's diagnostics and add cell paths to formula errors.
+
+    With ``nthreads`` > 1 the modules are cythonized by that many worker processes, whose
+    diagnostics this process cannot read: on a compile error, the modules left without C source
+    are cythonized again here, one after another, so that the error names its cells as a serial
+    build does."""
     from Cython.Build import cythonize
     from Cython.Compiler.Errors import CompileError
 
+    if nthreads and nthreads > 1:
+        try:
+            return cythonize(modules, nthreads=nthreads, **kwargs)
+        except CompileError:
+            if not cell_sources:
+                raise
+            sys.stderr.write('Cythonizing again in this process to locate the error\n')
     if not cell_sources:
         return cythonize(modules, **kwargs)
 
@@ -128,9 +140,22 @@ def cythonize_model(modules, *, cell_sources=None, **kwargs):
 FP_CONTRACT_OFF = '-ffp-contract=off'
 
 
-def fp_contract_off(cmdclass, providers=()):
+# Debug information is off for generated model modules unless asked for (``mx2cy --debug-info``):
+# Python's own CFLAGS usually carry ``-g``, which takes about a third of the C compiler's time and
+# doubles its memory on a large model module, and Python tracebacks of a compiled model do not
+# use it.
+NO_DEBUG_INFO = '-g0'
+# Warnings are off for generated model modules unless asked for (``mx2cy --c-warnings``): Python's
+# CFLAGS usually carry ``-Wall``, whose analyses take about a quarter of the C compiler's time on
+# a large model module, and the C that Cython generates is not written to be warning-free.
+NO_WARNINGS = '-w'
+
+
+def fp_contract_off(cmdclass, providers=(), debug_info=True, warnings=True):
     """Return ``cmdclass`` with a ``build_ext`` that compiles model modules with
-    :data:`FP_CONTRACT_OFF` on GCC-style compilers. Provider modules keep their own
+    :data:`FP_CONTRACT_OFF` on GCC-style compilers, without debug information
+    (:data:`NO_DEBUG_INFO`) unless ``debug_info`` and without warnings
+    (:data:`NO_WARNINGS`) unless ``warnings``. Provider modules keep their own
     options (and their build-cache identity)."""
     from setuptools.command.build_ext import build_ext
 
@@ -139,16 +164,21 @@ def fp_contract_off(cmdclass, providers=()):
     class ModelFloatingPoint(cmdclass.get('build_ext', build_ext)):
         def build_extension(self, extension):
             args = list(extension.extra_compile_args or ())
-            if (extension.name not in providers and FP_CONTRACT_OFF not in args
+            if (extension.name not in providers
                     and self.compiler.compiler_type in ('unix', 'mingw32', 'cygwin')):
-                extension.extra_compile_args = [*args, FP_CONTRACT_OFF]
+                added = [flag for flag in (FP_CONTRACT_OFF, None if debug_info else NO_DEBUG_INFO,
+                                           None if warnings else NO_WARNINGS)
+                         if flag and flag not in args]
+                if added:
+                    extension.extra_compile_args = [*args, *added]
             return super().build_extension(extension)
 
     return {**cmdclass, 'build_ext': ModelFloatingPoint}
 
 
 def create_setup(model_name: str, modules: Sequence[str], setup_file: pathlib.Path, source_root=None,
-                 source_modules=None, cell_sources=None, providers=()):
+                 source_modules=None, cell_sources=None, providers=(), jobs=1, annotate=False,
+                 debug_info=False, c_warnings=False):
     """Write a ``setup.py`` that cythonizes the translated modules.
 
     The generated script calls :func:`setuptools.setup` with
@@ -174,6 +204,16 @@ def create_setup(model_name: str, modules: Sequence[str], setup_file: pathlib.Pa
     cell_sources : dict, optional
         Paths relative to the working directory and their cell functions (see
         :func:`cell_functions`), located in the source only on a Cython error.
+    jobs : int, optional
+        Worker processes that cythonize the modules (default 1: one after another). The C
+        compiler's parallelism is ``build_ext --parallel``, which :func:`compile_main
+        <modelx_cython.cli.compile_main>` passes.
+    annotate : bool, optional
+        Write Cython's HTML annotation of each module (default False).
+    debug_info : bool, optional
+        Keep the C compiler's debug information (default False: see :data:`NO_DEBUG_INFO`).
+    c_warnings : bool, optional
+        Keep the C compiler's warnings (default False: see :data:`NO_WARNINGS`).
     """
 
     # Cython's generated pickle state builds a recursive boolean chain over
@@ -194,7 +234,7 @@ def create_setup(model_name: str, modules: Sequence[str], setup_file: pathlib.Pa
 
     modules_str = textwrap.indent(",\n".join(
         ['"' + s.as_posix() + '"' for s in modules]
-    ), " " * 8)
+    ), " " * 12)
 
     setup_script = textwrap.dedent("""\
     from setuptools import setup
@@ -216,25 +256,30 @@ def create_setup(model_name: str, modules: Sequence[str], setup_file: pathlib.Pa
             return left.base_type.same_as(right.base_type)
         CArrayType.__eq__ = _mx_array_type_equal
 
-    setup(
-        name="{model_name}",
-        ext_modules=cythonize_model([
-    {modules_str}
-            ],
-            cell_sources={cell_sources!r},
-            annotate=True,
-            include_path=[package_include_path()],
-            compiler_directives={{"freethreading_compatible": True}}
-        ),
-        cmdclass=fp_contract_off({{}}, {provider_names!r})
-    )
+    # Worker processes that cythonize may import this script again: build only when it is run.
+    if __name__ == "__main__":
+        setup(
+            name="{model_name}",
+            ext_modules=cythonize_model([
+        {modules_str}
+                ],
+                cell_sources={cell_sources!r},
+                nthreads={jobs!r},
+                annotate={annotate!r},
+                include_path=[package_include_path()],
+                compiler_directives={{"freethreading_compatible": True}}
+            ),
+            cmdclass=fp_contract_off({{}}, {provider_names!r}, debug_info={debug_info!r},
+                                   warnings={c_warnings!r})
+        )
     """)
 
     setup_file.write_text(
         setup_script.format(
             model_name=model_name,
             modules_str=modules_str, recursion_budget=recursion_budget,
-            cell_sources=cell_sources,
+            cell_sources=cell_sources, jobs=int(jobs) if jobs and jobs > 1 else 0,
+            annotate=bool(annotate), debug_info=bool(debug_info), c_warnings=bool(c_warnings),
             provider_names=sorted(f'{model_name}.{path.stem}' for path in providers)),
         encoding="utf-8")
 

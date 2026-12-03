@@ -30,9 +30,12 @@ Running `mx2cy Model_nomx` executes the following phases, orchestrated by
    existing copy), and the static declaration file `_mx_sys.pxd` is placed
    into the copy.
 
-2. **Trace** — the sample script runs with
-   {py:func}`sys.setprofile` set to
-   {py:class}`~modelx_cython.tracer.MxCallTracer`, a tracer derived from
+2. **Trace** — the sample script runs under
+   {py:class}`~modelx_cython.tracer.MxCallTracer`, driven by
+   {py:mod}`sys.monitoring` on Python 3.12 and later
+   ({py:class}`~modelx_cython.tracer.MxMonitoringTracer`: a function
+   outside the model gets no event after its first one) and by
+   {py:func}`sys.setprofile` before, a tracer derived from
    [MonkeyType](https://github.com/Instagram/MonkeyType) that records
    *values* rather than types
    ({py:class}`~modelx_cython.monkeytype_tracing.CallTrace`) of the
@@ -43,7 +46,9 @@ Running `mx2cy Model_nomx` executes the following phases, orchestrated by
    change to the merged return type and no new fallback to log — is
    dropped as it arrives, so a function called many times keeps only a
    few traces alive, and the summary, its log messages included, is the
-   one all the traces give.  When
+   one all the traces give; a trace whose result is an array or another
+   object is kept on the same terms, and no kept trace holds its
+   receiver, so that an ItemSpace the sample releases is freed.  When
    tracing finishes, {py:class}`~modelx_cython.tracer.MxCallTraceLogger`
    condenses the traces into per-cells type summaries
    ({py:class}`~modelx_cython.tracer.RuntimeCellsInfo`), reference-value
@@ -99,9 +104,11 @@ Running `mx2cy Model_nomx` executes the following phases, orchestrated by
    positional-only.
 
 7. **Compile** — {py:func}`modelx_cython.cli.create_setup` writes a
-   `setup.py` that cythonizes all translated modules, and
-   {py:func}`modelx_cython.cli.compile_main` runs it with
-   `build_ext --inplace` in a subprocess.
+   `setup.py` that cythonizes all translated modules, `--jobs` at a time,
+   and {py:func}`modelx_cython.cli.compile_main` runs it with
+   `build_ext --inplace --parallel <jobs>` in a subprocess.  On Linux the
+   phases before this one run in a forked child process that has exited by
+   then (see {doc}`cli`).
 
 ## Naming conventions
 

@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from setuptools import Distribution
 from setuptools.command.build_ext import build_ext
 
-from modelx_cython.build import FP_CONTRACT_OFF, create_setup, fp_contract_off
+from modelx_cython.build import FP_CONTRACT_OFF, NO_DEBUG_INFO, NO_WARNINGS, create_setup, fp_contract_off
 
 
 def test_generated_setup_wraps_the_build_command(tmp_path):
@@ -15,17 +15,18 @@ def test_generated_setup_wraps_the_build_command(tmp_path):
                  setup_file, providers=[pathlib.PurePath("Model_nomx_cy/_mx_helper_x.pyx")])
     code = setup_file.read_text(encoding="utf-8")
     assert "cmdclass=fp_contract_off({}, " in code
-    assert "['Model_nomx_cy._mx_helper_x'])" in code
+    assert "['Model_nomx_cy._mx_helper_x'], debug_info=False" in code
+    assert "warnings=False)" in code
 
 
-def _built(compiler_type, name, providers=(), args=None):
+def _built(compiler_type, name, providers=(), args=None, debug_info=True, warnings=True):
     seen = []
 
     class Recording(build_ext):
         def build_extension(self, extension):
             seen.append(list(extension.extra_compile_args or ()))
 
-    command = fp_contract_off({"build_ext": Recording}, providers)["build_ext"](Distribution())
+    command = fp_contract_off({"build_ext": Recording}, providers, debug_info, warnings)["build_ext"](Distribution())
     command.compiler = SimpleNamespace(compiler_type=compiler_type)
     command.build_extension(SimpleNamespace(name=name, extra_compile_args=args))
     return seen[0]
@@ -40,3 +41,18 @@ def test_model_modules_get_the_flag_once_on_gcc_style_compilers():
 def test_providers_and_msvc_are_left_alone():
     assert _built("unix", "m._mx_helper_x", providers=["m._mx_helper_x"]) == []
     assert _built("msvc", "m._mx_classes") == []
+
+
+def test_model_modules_drop_debug_information_unless_asked():
+    assert _built("unix", "m._mx_classes", debug_info=False) == [FP_CONTRACT_OFF, NO_DEBUG_INFO]
+    assert _built("unix", "m._mx_classes", args=[NO_DEBUG_INFO], debug_info=False) == [
+        NO_DEBUG_INFO, FP_CONTRACT_OFF]
+    assert _built("unix", "m._mx_helper_x", providers=["m._mx_helper_x"], debug_info=False) == []
+    assert _built("msvc", "m._mx_classes", debug_info=False) == []
+
+
+def test_model_modules_drop_warnings_unless_asked():
+    assert _built("unix", "m._mx_classes", warnings=False) == [FP_CONTRACT_OFF, NO_WARNINGS]
+    assert _built("unix", "m._mx_classes", debug_info=False, warnings=False) == [
+        FP_CONTRACT_OFF, NO_DEBUG_INFO, NO_WARNINGS]
+    assert _built("unix", "m._mx_helper_x", providers=["m._mx_helper_x"], warnings=False) == []
