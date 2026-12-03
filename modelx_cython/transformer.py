@@ -842,19 +842,6 @@ class ModuleTransformer(m.MatcherDecoratableTransformer, ParentScopeAddin):
                                                 cells.name, type(error).__name__, error)
             return node
 
-    def _edited_frames(self):
-        """frame_reads.edited_frames of this module, found once before its first formula is lowered (a warning when
-        an edit keeps every table read on pandas)."""
-        if not hasattr(self, '_edited'):
-            from modelx_cython.frame_reads import edited_frames
-            self._edited, why = edited_frames(self._module_node, self.module, self._resolver, self.module.spec.policy)
-            if why:
-                import logging
-                logging.getLogger(__name__).warning(
-                    'every table read of %s stays pandas: %s, and a prepared copy would not see the edit',
-                    self.module.fqname, why)
-        return self._edited
-
     def _table_reads_lowered(self, node, cls_info, cells, builtin_keys, *, row_inline=None):
         cells.table_reads_typed, cells.table_reads_untyped, cells.table_reads_keys = 0, [], []
         cells.ordered_view_type_guard = False
@@ -873,7 +860,7 @@ class ModuleTransformer(m.MatcherDecoratableTransformer, ParentScopeAddin):
                                 builtin_type='type' in builtin_keys,
                                 builtin_extrema={'min', 'max'} & builtin_keys,
                                 builtin_zip_walk={'zip', 'int', 'float', 'str', 'type'} <= builtin_keys,
-                                row_inline=row_inline, edited=self._edited_frames())
+                                row_inline=row_inline)
             node = self._lower_frames(frames, node, cls_info, cells)
             cells.held_string_selector = frames.held_string_selector
             cells.ordered_view_type_guard = frames.ordered_view_type_guard

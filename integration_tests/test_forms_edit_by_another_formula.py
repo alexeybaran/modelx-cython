@@ -1,29 +1,24 @@
-"""A frame edited in place by one formula is read by another as edited, as live: the edit is found in any formula of
-the model, not only in the formula being lowered, so the reads of the edited frame stay pandas everywhere."""
+"""A table that is a cell's value is assumed fixed once it is first read (the owner's decision): a formula that edits
+one in place is the model's error, not followed by the other cells' compiled reads. The build warns about it, naming
+the cell and the table, and the editing formula's own reads of the table stay pandas, so that it sees its own edit."""
 from forms_probe import compare
 
 FRAMES = {'T': 'pd.DataFrame({"x": [1.0, 2.0, 3.0]}, index=pd.Index([0, 1, 2], name="k"))'}
 CELLS = {
-    'a_mut': ('', 'df = data.T()\ndf.loc[policy_id % 3, "x"] = 100.0 + policy_id\nreturn 0.0'),
-    'b_read': ('t', 'return data.T().loc[policy_id % 3, "x"] + t'),
+    'a_mut': ('t', 'df = data.T()\ndf.loc[policy_id % 3, "x"] = 100.0 + t\nreturn df.loc[policy_id % 3, "x"]'),
+    'b_read': ('t', 'return data.T().loc[(policy_id + 1) % 3, "x"] + t'),
 }
 
 
-def test_an_edit_by_another_formula_is_read_as_live(tmp_path):
-    reads, failures = compare(tmp_path, FRAMES, CELLS, ids=(1, 2, 3))
-    assert not failures, '\n'.join(failures)
+def test_an_edit_of_a_cells_table_is_warned_about_and_seen_by_its_formula(tmp_path):
+    reads, failures = compare(tmp_path, FRAMES, {'a_mut': CELLS['a_mut']}, ids=(1, 2, 3))
+    assert not failures, '\n'.join(failures)        # the editing formula reads its own edit, as live
+    log = (tmp_path / 'build.log').read_text(encoding='utf-8')
+    assert 'P.a_mut edits a table in place (self.data.T())' in log, log
 
 
-REFERENCE_EDIT = {
-    'a_mut': ('', 'data.raw_T.loc[policy_id % 3, "x"] = 200.0 + policy_id\nreturn 0.0'),
-    'b_read': ('t', 'return data.T().loc[policy_id % 3, "x"] + t'),
-}
-
-
-def test_an_edit_the_compiler_cannot_name_keeps_every_read_on_pandas(tmp_path):
-    """An edit through a Reference (``data.raw_T``, the object ``data.T()`` returns): the compiler cannot tell which
-    frame it edits, so every table read of the model stays pandas, and is read as live."""
-    reads, failures = compare(tmp_path, FRAMES, REFERENCE_EDIT, ids=(1, 2, 3))
-    assert not failures, '\n'.join(failures)
-    assert not any(entry.get('form') not in (None, 'pandas') for entries in reads.values() if isinstance(entries, list)
-                   for entry in entries if isinstance(entry, dict)), reads
+def test_an_edit_through_a_reference_is_warned_about(tmp_path):
+    cells = {'a_mut': ('', 'data.raw_T.loc[policy_id % 3, "x"] = 200.0\nreturn 0.0'), 'b_read': CELLS['b_read']}
+    compare(tmp_path, FRAMES, cells, ids=(1,))
+    log = (tmp_path / 'build.log').read_text(encoding='utf-8')
+    assert 'P.a_mut edits a table in place (an object it cannot name' in log, log

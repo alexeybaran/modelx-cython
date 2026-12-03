@@ -109,7 +109,8 @@ def compare(tmp_path, frames, cells, ids, sample_ids=None, spec=None):
         assert done.returncode == 0, f'{args}\n' + done.stdout[-4000:] + done.stderr[-8000:]
         return done
     run('build_model.py')
-    run('-m', 'modelx_cython', 'probe_nomx', '--sample', 'sample.py', '--spec', 'spec.py')
+    built = run('-m', 'modelx_cython', 'probe_nomx', '--sample', 'sample.py', '--spec', 'spec.py')
+    (tmp_path / 'build.log').write_text(built.stdout + built.stderr, encoding='utf-8')     # the build's warnings
     reads = json.loads((tmp_path / 'probe_nomx_cy' / '_mx_table_reads.json').read_text(encoding='utf-8'))
     failures = json.loads(run('checks.py', 'probe_nomx_cy').stdout.strip().splitlines()[-1])
     return reads, failures
