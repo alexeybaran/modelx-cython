@@ -100,7 +100,9 @@ def test_derived_space_field_admission_preserves_public_rows(tmp_path, override,
         assert all(not v["row_cell_inlined"] and "another class" in v["row_cell_kept"]
                    for v in rows.values())
         assert reader["row_fields_inlined"] == 0
-    elif override in ("reference", "alias_line", "early_alias", "shared_alias"):
+    elif override in ("alias_line", "early_alias"):
         assert reader["row_fields_inlined"] == 0
+    # "reference" and "shared_alias" read a frame cell of Space Other, named like Data's: not renamed, still shared
+    # by every item (frame_reads.shared_frame), so the field read is inlined as in "shared_published"
     else:
         assert reader["row_fields_inlined"] == 1

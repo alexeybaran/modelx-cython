@@ -429,7 +429,7 @@ class FrameReads:
             value = self._value_of(expr.value) if isinstance(expr, cst.Name) else None
             schema = self._schema_of_call(value) if value is not None else None
             found = (value, schema) if schema is not None else None
-        if found is not None and getattr(self, 'per_item', False) and self.published(found[0]) is None:
+        if found is not None and getattr(self, 'per_item', False) and not self.shared_frame(found[0]):
             evaluations = getattr(getattr(self.cells, '_rt', None), 'max_evaluations_per_receiver', 0) or 0
             if evaluations < PREPARE_MIN_EVALUATIONS:
                 return None
@@ -1015,6 +1015,23 @@ class FrameReads:
             return f'{_code(receiver.func.value)}._mx_prepared_{name}()'
         return None
 
+    def shared_frame(self, receiver):
+        """Whether ``receiver`` is a frame every item reads alike: one the Data space publishes, or a frame cell of a
+        class without items whose public name is not renamed (another class of the module has a member of that name,
+        or the class is in another module). It is prepared once and looked up by identity, never per item."""
+        if self.published(receiver) is not None:
+            return True
+        if not (isinstance(receiver, cst.Call) and not receiver.args and isinstance(receiver.func, cst.Attribute)):
+            return False
+        from .usage import RESOLVED, _extract_self_chain
+        chain = _extract_self_chain(receiver.func)
+        if not isinstance(chain, list) or not chain:
+            return False
+        status, fqname = self.resolver.resolve_chain(self.cls_info.fqname, chain)
+        owner = getattr(getattr(self.resolver, '_cell_infos', {}).get(fqname), 'parent', None)
+        return (status == RESOLVED and owner is not None
+                and owner.name not in owner.visitor.itemspace_classes)
+
     def published_provider(self, receiver):
         """The same-module Data class and Cell that publish this frame."""
         if not (isinstance(receiver, cst.Call) and not receiver.args and isinstance(receiver.func, cst.Attribute)):
@@ -1595,9 +1612,9 @@ class _Rewrite(cst.CSTTransformer):
         return _View(None, *found)
 
     def _shared(self, call):
-        """In an item, walks read only a table the Data space publishes: a frame the item computes itself would be
-        prepared per item for them."""
-        return not self.o.per_item or self.o.published(call) is not None
+        """In an item, walks read only a table shared by every item (``shared_frame``): a frame the item computes
+        itself would be prepared per item for them."""
+        return not self.o.per_item or self.o.shared_frame(call)
 
     def _view_parts(self, view, hold):
         """(start, stop, test) of a view through ``hold`` (a read of the given signature)."""

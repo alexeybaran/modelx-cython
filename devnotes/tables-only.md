@@ -78,6 +78,46 @@ removed). The other rows are smaller only by the enum hooks.
   - `key_facts.py` keeps `import enum` and the guard `not issubclass(type_, enum.Enum)`. It is live: without
     it, a Reference whose value is an IntEnum member, or an IntEnum class, would count as a plain int key part.
 
+## A Data frame cell named like an item cell (defect fix)
+
+The model session found the defect in WOL_UK. `Data.lapse_last_year()`, a two-row table keyed by cell code, and
+`Projection.lapse_last_year()` had the same name. The Projection reads `data.lapse_last_year().loc[c, "last_year"]`
+stayed on pandas.
+
+**Cause.**
+- The scaffold renames a frame cell, and so publishes its prepared table, only when no other class of the module
+  has a member of that name. Here the Projection cell blocked it.
+- The table pass then treated the unpublished Data frame as a frame an item computes itself, in two places:
+  - `_receiver` lowered such a read only if the sample evaluated it at least `PREPARE_MIN_EVALUATIONS` times per
+    item;
+  - `_shared` refused index walks over it.
+- A per-policy read never meets that threshold.
+- The same held for a Data frame read from an item class in another module.
+
+**Not silent.** The read audit listed both reads as left on pandas in a per-step cell, which warns and fails the
+strict switch. Its reason was "no rule recognises this form".
+
+**Fix** (`frame_reads.py`, 21 lines added, 4 changed):
+- `shared_frame(receiver)`: true for a published frame, or for a frame cell whose class has no items, resolved
+  through the reference chain. Such a frame is prepared once and found by identity (`bind_ref`/`bind_own`), never
+  per item.
+- `_receiver` and `_shared` use it instead of "published".
+- Test: `integration_tests/test_forms_shared_frame_name.py`, with a Data frame cell named like a Projection cell,
+  two keyed reads and a walk over its index. They are lowered and equal to live. The test fails on d4f15ac.
+- Generated sources of MYGA_US_SECH, VUL_US_SECH and the released MYGA_US_SEC are identical to d4f15ac's: none of
+  them has such a collision.
+- **One test expectation changes.** In `test_diag_run8_row_fields_derived`'s cases "reference" and
+  "shared_alias", Projection's `data` points to a Space `Other` whose frame cell `points` is named like
+  `Data.points`, so it was not renamed and its field read was not inlined. c675fb5 pinned that as
+  `row_fields_inlined == 0`. Now the read is inlined (1), as in "shared_published". The compiled values still equal
+  live in all 8 cases (the test's first assertion), and the 8 cases pass.
+- **Suites with the fix.**
+  - Unit: 563 passed, 7 skipped.
+  - Compiled and integration: 906 passed, 1 skipped, 3 failed, before the expectation change. The failures were
+    the known `test_fuzz_vector_keys` SIGSEGV and the two cases above. Rerun after the change: 8 passed.
+  - The new test passes in the full run.
+- The same defect is on `r5/reads-no-recorder`; it is fixed here only.
+
 ## Released SEC texts: generated sources
 
 Owner decision: prepared tables stay **on** by default. The switch-off result below is kept as evidence that the
