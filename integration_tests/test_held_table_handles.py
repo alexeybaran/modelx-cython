@@ -103,5 +103,5 @@ def test_shared_table_reads_use_a_held_handle_and_results_stay(tmp_path):
         out[package] = run.stdout.splitlines()
     one, four = out['exported_cy'][0].split()
     assert one == out['exported'][0].split()[0], (out, 'one worker equals the exported model')
-    assert float(four) == float(one), out       # four workers sum as one does
+    assert abs(float(four) - float(one)) <= max(1e-10 * abs(float(one)), 1e-7), out      # four workers add their subtotals in another order
     assert out['exported_cy'][1:] == out['exported'][1:], out           # the missing column raises at the read

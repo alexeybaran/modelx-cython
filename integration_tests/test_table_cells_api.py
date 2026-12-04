@@ -84,6 +84,11 @@ def close(a, b):
     return a == b
 
 
+def near(a, b):
+    # a four-worker collect adds its workers' subtotals in another order than one worker
+    return abs(a - b) <= max(1e-10 * abs(b), 1e-7)
+
+
 base = live()
 doubled = FRAME.assign(sa=FRAME["sa"] * 2)
 
@@ -91,7 +96,7 @@ doubled = FRAME.assign(sa=FRAME["sa"] * 2)
 m = Model()
 v = m.Data.points()
 assert type(v) is pd.DataFrame and v is m.Data.points() and v.equals(FRAME), type(v)
-assert close(direct(m), base) and close(total(Model(), 1), base) and close(total(Model(), 4), base)
+assert close(direct(m), base) and close(total(Model(), 1), base) and near(total(Model(), 4), base)
 
 # (2) References assigned on a new model before it runs: a Reference holding a table, and a scalar one
 m = Model()
@@ -99,12 +104,12 @@ m.Data.raw = doubled
 assert m.Data.raw.equals(doubled)
 collected = Model()
 collected.Data.raw = doubled
-assert close(direct(m), live(raw=doubled)) and close(total(collected, 4), live(raw=doubled))
+assert close(direct(m), live(raw=doubled)) and near(total(collected, 4), live(raw=doubled))
 m = Model()
 m.Projection.factor = 3.0
 collected = Model()
 collected.Projection.factor = 3.0
-assert close(direct(m), live(factor=3.0)) and close(total(collected, 4), live(factor=3.0))
+assert close(direct(m), live(factor=3.0)) and near(total(collected, 4), live(factor=3.0))
 
 # (3) one ItemSpace is deleted and created again on the next access, as before
 m = Model()

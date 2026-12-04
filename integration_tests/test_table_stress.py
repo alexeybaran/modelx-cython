@@ -54,7 +54,7 @@ for run in range(int(sys.argv[1])):
     fresh = Model()                 # a new model: the first readers publish the table while the others read it
     fresh._mx_collect_workers = 4
     results.append(fresh.Projection.collect().sum.pv)
-bad = [r for r in results if r != base]
+bad = [r for r in results if abs(r - base) > max(1e-10 * abs(base), 1e-7)]   # workers' subtotals
 assert results and not bad, (base, bad[:3])
 print("ok", len(results), "collects")
 """
