@@ -49,6 +49,7 @@ jobs:
         shell: bash
         run: |
           python -m pip install --upgrade pip
+          python -m pip install --only-binary scipy,libcst,numpy,pandas "modelx @ git+https://github.com/alexeybaran/modelx@f83a55a0ca3b7f15896184234f2b8fd06a1da215"
           package=.
           if [[ "${{ matrix.python-version }}" == *t ]]; then package='.[free-threaded]'; fi
           python -m pip install --only-binary scipy,libcst,numpy,pandas "$package" pytest pytest-xdist "pandas>=2.2.2" lifelib openpyxl psutil
