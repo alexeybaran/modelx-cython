@@ -348,7 +348,8 @@ def _run_in_child(task) -> int:
 
 
 def _strip_export_hooks(runtime: pathlib.Path) -> None:
-    """Remove the exported runtime's ``BaseSpace.__setattr__`` from the copy to compile.
+    """Remove the exported runtime's ``BaseSpace.__setattr__`` and ``BaseModel.__setattr__``
+    from the copy to compile.
 
     In an exported model (modelx 0.33 and later) a Reference set on a static Space deletes the
     ItemSpaces made from it and forgets the computed values, as live modelx recomputes them. A
@@ -361,7 +362,7 @@ def _strip_export_hooks(runtime: pathlib.Path) -> None:
 
     class Strip(cst.CSTTransformer):
         def leave_ClassDef(self, original, updated):
-            if updated.name.value != 'BaseSpace':
+            if updated.name.value not in ('BaseSpace', 'BaseModel'):
                 return updated
             body = [item for item in updated.body.body
                     if not (isinstance(item, cst.FunctionDef) and item.name.value == '__setattr__')]

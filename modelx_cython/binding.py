@@ -191,3 +191,55 @@ def bind(target, source):
         except (TypeError, ValueError, OverflowError) as exc:
             raise BindError(f'{where}: {exc}') from exc
     return len(pending)
+
+
+def bind_mapping(target, mapping):
+    """Set data References of the compiled model ``target`` from ``mapping``.
+
+    ``mapping`` maps a static Space's dotted path (``'Liab'``, ``'Path.Run'``) to a dict of
+    Reference names and values, or a dotted ``'Space.Reference'`` directly to a value. Each value
+    is checked against what the sample saw, as :func:`bind` does, and a model that has made
+    ItemSpaces already is refused. Returns the number of References set.
+    """
+    made = []
+    for name, space in target._mx_spaces.items():
+        _items(space, name, made)
+    if made:
+        raise BindError('bind the inputs before calculating: ItemSpaces exist in '
+                        + ', '.join(made) + ' and keep the References they were made with')
+    flat = {}
+    for key, value in mapping.items():
+        if isinstance(value, dict):
+            for name, v in value.items():
+                flat[f'{key}.{name}'] = v
+        else:
+            flat[key] = value
+    record = _record(target)
+    errors, pending = [], []
+    for where, value in flat.items():
+        path, _, name = where.rpartition('.')
+        space = target
+        for part in path.split('.'):
+            space = getattr(space, '_mx_spaces', {}).get(part)
+            if space is None:
+                break
+        if space is None or not path:
+            errors.append(f'{where}: the compiled model has no Space {path!r}')
+            continue
+        seen = record.get(path, {})
+        if name not in seen and not hasattr(space, name):
+            errors.append(f'{where}: the compiled model has no such Reference')
+            continue
+        reason = _check(where, value, seen.get(name, {}))
+        if reason:
+            errors.append(f'{where}: {reason}')
+        else:
+            pending.append((space, name, value, where))
+    if errors:
+        raise BindError('the inputs do not fit the compiled model: ' + '; '.join(errors))
+    for space, name, value, where in pending:
+        try:
+            setattr(space, name, value)
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise BindError(f'{where}: {exc}') from exc
+    return len(pending)
