@@ -57,11 +57,14 @@ def test_exported_contract_on_the_direct_route(tmp_path):
         gil = getattr(sys, '_is_gil_enabled', lambda: True)
         before = gil()
         m = import_module(sys.argv[1]).mx_model
+        exported = sys.argv[1] == 'exported'
         assert gil() == before
         for space, initial in ((m.Base, 10.0), (m.Derived, 30.0)):
             assert space.value(t=0.5) == initial + 0.5
             space.offset = 99.0
-            assert space.value(0.5) == initial + 0.5
+            # an export clears its values on a Reference set (ALM fork, PC3); the compiled
+            # runtime has that hook stripped and keeps them
+            assert space.value(0.5) == (99.5 if exported else initial + 0.5)
             assert space.value(1.5) == 100.5
         p = m.Policies['a']
         assert p is m.Policies['a']

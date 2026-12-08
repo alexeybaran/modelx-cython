@@ -232,10 +232,18 @@ def test_locked_spaces(sample_dir):
     # the per-thread Space is untouched
     assert "_mx_lock" not in proj
     assert "if self._v_pv is None:" not in proj      # arrayable, no dict
-    # the unlocked export carries no lock at all
+    # the unlocked export carries no lock at all; the runtime names the lock only where a
+    # Reference set clears the model (ALM fork, PC3), which takes a Space's lock if it has one
     for path in unlocked.rglob("*.py*"):
-        if path.name != "_mx_sys.pxd":
-            assert "_mx_lock" not in path.read_text(encoding="utf-8"), path
+        if path.name == "_mx_sys.pxd":
+            continue
+        text = path.read_text(encoding="utf-8")
+        if path.name == "_mx_sys.py":
+            clear = next(node for node in ast.parse(text).body
+                         if isinstance(node, ast.FunctionDef) and node.name == "_mx_clear_model")
+            lines = text.splitlines(keepends=True)
+            text = "".join(lines[:clear.lineno - 1] + lines[clear.end_lineno:])
+        assert "_mx_lock" not in text, path
     assert 'compiler_directives={"freethreading_compatible": True}' in (
         work_dir / "setup.py").read_text(encoding="utf-8")
 
