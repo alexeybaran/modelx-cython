@@ -20,6 +20,10 @@ exported model and a compiled model with another Reference value compute alike. 
 function returning a C number has the result of the call as written converted to that C type,
 as the C call's result is.
 
+The module object (and each function) the check compares is held in a C global of the compiled
+module (``cdef object``), so the check is a pointer comparison of two C variables: no lookup in
+the module's dict per call.
+
 The C function is the one the Python name calls (a ``cpdef`` function's Python wrapper calls its C
 body), so the result is the same, and Cython checks at import that the module loaded at run time
 has the signatures of the ``.pxd`` it was compiled against.

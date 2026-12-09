@@ -715,15 +715,21 @@ class ModuleTransformer(m.MatcherDecoratableTransformer, ParentScopeAddin):
                 f"from cython.cimports.{parent} import {child}",
                 config=updated_node.config_for_parsing,
             ))
+        kernel_globals = []
         for kernel, (cimported, imported, functions) in sorted(self._kernel_aliases.items()):
             # native_kernels.py: the module's C functions, and the module object (and functions)
-            # the calls compare
+            # the calls compare, held in C globals of this module (cdef object): the identity
+            # check of each call reads a C variable, not the module's dict
             package, _, last = kernel.rpartition('.')
             stmts.append(cst.parse_statement(
                 f"from cython.cimports{'.' + package if package else ''} import {last} as {cimported}"))
-            stmts.append(cst.parse_statement(f"import {kernel} as {imported}"))
+            loaded = self._held_names.reserve(f'{imported}_module')
+            stmts.append(cst.parse_statement(f"import {kernel} as {loaded}"))
+            kernel_globals.append(cst.parse_statement(
+                f"{imported} = {CY_MOD}.declare(object, {loaded})"))
             for function, alias in sorted(functions.items()):
-                stmts.append(cst.parse_statement(f"{alias} = {imported}.{function}"))
+                kernel_globals.append(cst.parse_statement(
+                    f"{alias} = {CY_MOD}.declare(object, {loaded}.{function})"))
 
         module = updated_node.with_changes(
             body=(
@@ -735,6 +741,7 @@ class ModuleTransformer(m.MatcherDecoratableTransformer, ParentScopeAddin):
                 cst.parse_statement(
                     f"import cython as {CY_MOD}", config=updated_node.config_for_parsing
                 ),
+                *kernel_globals,
                 *updated_node.body,
             )
         )

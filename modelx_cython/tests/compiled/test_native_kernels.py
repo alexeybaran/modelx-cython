@@ -7,6 +7,7 @@ otherwise: the results equal the exported model's, and a Reference rebound on th
 to a pure-Python stand-in is called."""
 import json
 import os
+import re
 import subprocess
 import sys
 import textwrap
@@ -120,6 +121,12 @@ def test_native_kernel_calls(tmp_path):
     assert '_mx_kc_0.step(self.arr, t) if self.f is _mx_km_0_step else' in source
     assert '_mx_kc_0.twice(t) if self.K is _mx_km_0 else _mx_cy.cast(_mx_cy.longlong,' in source
     assert 'self.K.not_declared(t)' in source and '_mx_kc_0.not_declared' not in source
+    # the objects the check compares are C globals, not names looked up in the module's dict
+    assert '_mx_km_0 = _mx_cy.declare(object, _mx_km_0_module)' in source
+    assert '_mx_km_0_step = _mx_cy.declare(object, _mx_km_0_module.step)' in source
+    c_source = (tmp_path / 'exported_cy' / '_mx_classes.c').read_text()
+    assert 'static PyObject *__pyx_v_' in c_source and '_mx_km_0 = 0;' in c_source
+    assert not re.search(r'__Pyx_GetModuleGlobalName\([^,]*, [^)]*_mx_km_0(_step)?\)', c_source)
 
     def probe(pkg, rebind):
         result = subprocess.run([sys.executable, '-B', '-c', PROBE.format(pkg=pkg, rebind=rebind)],
