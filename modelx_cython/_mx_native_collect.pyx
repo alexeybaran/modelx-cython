@@ -1,5 +1,13 @@
 # cython: freethreading_compatible=True
-"""Owned numeric storage for compiled Collect results."""
+"""Owned numeric storage for compiled Collect results.
+
+Float sums are the single-worker sums for any worker count: with one worker a row's value is
+added to the sum as the rows come (the first row's value assigned, the next added, in coordinate
+order); with more, each row's float sum values are kept by row (``row_sums``) and added in
+coordinate order by ``finish``, the same operations in the same order whichever worker computed
+a row and whenever.  Integer sums are exact (wide values in Python ints), so their per-worker
+partial sums combine to the same value in any order.
+"""
 
 import sys
 
@@ -110,6 +118,8 @@ cdef class NativeCollect:
         self.sum_fields = make_fields(sums, &self.sum_width, &self.object_width)
         self.rows = allocate(self.row_width, len(coordinates), False)
         self.sums = allocate(self.sum_width, workers, True)
+        if workers > 1 and self.sum_width and any(kind == FLOAT for _, _, kind in sums):
+            self.row_sums = allocate(self.sum_width, len(coordinates), True)
         if self.sum_width:
             self.active = <unsigned char*>calloc(workers, 1)
             if self.active == NULL:
@@ -128,6 +138,7 @@ cdef class NativeCollect:
         release_fields(self.sum_fields, self.sum_count)
         free(self.rows)
         free(self.sums)
+        free(self.row_sums)
         free(self.wide)
         free(self.active)
 
@@ -136,6 +147,8 @@ cdef class NativeCollect:
         cdef Py_ssize_t offset
         if individual:
             self.rows[row * self.row_width + self.individual_fields[field].offset + index].floating = value
+        elif self.row_sums != NULL:
+            self.row_sums[row * self.sum_width + self.sum_fields[field].offset + index].floating = value
         else:
             offset = worker * self.sum_width + self.sum_fields[field].offset + index
             if self.active[worker]:
@@ -168,7 +181,7 @@ cdef class NativeCollect:
             self.active[worker] = 1
 
     def finish(self):
-        cdef Py_ssize_t worker, field, i, partial
+        cdef Py_ssize_t worker, field, i, partial, row
         cdef Field column
         for worker in range(1, self.worker_count):
             if self.active == NULL or not self.active[worker]:
@@ -187,12 +200,25 @@ cdef class NativeCollect:
                 for i in range(column.offset, column.offset + column.width):
                     partial = worker * self.sum_width + i
                     if column.kind == FLOAT:
-                        self.sums[i].floating += self.sums[partial].floating
+                        if self.row_sums == NULL:
+                            self.sums[i].floating += self.sums[partial].floating
                     elif self.wide[partial]:
                         self.large_sums[i] = self.box(False, 0, INTEGER, i) + self.large_sums[partial]
                         self.wide[i] = 1
                     else:
                         self.add_int(i, self.sums[partial].integer)
+        if self.row_sums != NULL and len(self.coordinates):
+            # row by row in coordinate order (each element's operations as with one worker)
+            for row in range(len(self.coordinates)):
+                for field in range(self.sum_count):
+                    column = self.sum_fields[field]
+                    if column.kind != FLOAT:
+                        continue
+                    for i in range(column.offset, column.offset + column.width):
+                        if row == 0:
+                            self.sums[i].floating = self.row_sums[i].floating
+                        else:
+                            self.sums[i].floating += self.row_sums[row * self.sum_width + i].floating
         return self.native_result(self, bool(self.individual_count))
 
     @property

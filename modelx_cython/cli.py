@@ -561,6 +561,8 @@ def _translate(args: argparse.Namespace, setup_file: pathlib.Path) -> None:
                                     c_warnings=bool(getattr(args, 'c_warnings', False)),
                                     annotate=bool(getattr(args, 'annotate', False)))
     incremental.write_fingerprint(model_path, build)
+    from modelx_cython import abi_stamp
+    abi_stamp.install(model_path, kernel_modules(policy.native_kernels))
     if getattr(args, 'incremental', False):
         incremental.reuse_unchanged(pathlib.Path(str(model_path) + "_BAK1"), model_path,
                                     [m for m in modules], build)

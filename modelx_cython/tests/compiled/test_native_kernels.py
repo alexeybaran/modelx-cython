@@ -4,7 +4,8 @@ A Cython module with a .pxd is built; a model holds it in a Reference (module) a
 functions in another (function). With the spec key native_kernels, the compiled Cells call the
 cpdef functions as C functions while the References hold the sampled objects, and as written
 otherwise: the results equal the exported model's, and a Reference rebound on the compiled model
-to a pure-Python stand-in is called."""
+to a pure-Python stand-in is called.  The compiled package checks at import that the kernel's .pxd
+and the interpreter are the build's (``abi_stamp``)."""
 import json
 import os
 import re
@@ -139,6 +140,26 @@ def test_native_kernel_calls(tmp_path):
     assert exported['g'] == [1.0, 3.0, 5.0, 7.0, 9.0] and exported['n'] == [1, 3, 5, 7, 9]
     # a rebound Reference is called as written; a C result converts its value
     assert exported['rebound'] == [0.0, -3.0, 8, ['stand-in', 1.0]]
+
+    # abi_stamp: the build records the interpreter and the kernel's .pxd; another .pxd or another
+    # interpreter's stamp makes the import raise ImportError naming it
+    stamp = json.loads((tmp_path / 'exported_cy' / '_mx_abi.json').read_text())
+    assert set(stamp['kernels']) == {'mxk7.kern'} and stamp['ext_suffix']
+    pxd = tmp_path / 'kpkg' / 'mxk7' / 'kern.pxd'
+
+    def imported():
+        return subprocess.run([sys.executable, '-B', '-c', 'import exported_cy'], cwd=tmp_path,
+                              env=env, capture_output=True, text=True)
+    assert imported().returncode == 0
+    pxd.write_text(PXD + 'cdef struct Added:\n    double x\n')
+    done = imported()
+    assert done.returncode != 0 and 'ImportError' in done.stderr and 'kern.pxd' in done.stderr
+    pxd.write_text(PXD)
+    assert imported().returncode == 0
+    (tmp_path / 'exported_cy' / '_mx_abi.json').write_text(json.dumps(
+        dict(stamp, gil_disabled=not stamp['gil_disabled'])))
+    done = imported()
+    assert done.returncode != 0 and 'ImportError' in done.stderr and 'was built for' in done.stderr
 
 
 def test_kernel_declarations(tmp_path, monkeypatch):

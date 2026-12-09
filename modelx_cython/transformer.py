@@ -765,7 +765,7 @@ class ModuleTransformer(m.MatcherDecoratableTransformer, ParentScopeAddin):
         # One root construction and release per compiled ItemSpace class
         from modelx_cython import item_roots
         roots = [fn for name in sorted(self.module.visitor.itemspace_classes) if name in self.module.classes
-                 for fn in item_roots.functions(name)]
+                 for fn in item_roots.functions(name, item_roots.self_references(module, name))]
         if roots:
             module = module.with_changes(body=(*module.body, *roots))
         if self._math_calls:        # native math-module calls compare against the math module

@@ -20,6 +20,7 @@ cdef class NativeCollect:
     cdef Field* sum_fields
     cdef NumericValue* rows
     cdef NumericValue* sums
+    cdef NumericValue* row_sums
     cdef unsigned char* wide
     cdef unsigned char* active
     cdef Py_ssize_t row_width, sum_width, object_width, worker_count
