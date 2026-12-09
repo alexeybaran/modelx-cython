@@ -13,10 +13,15 @@ memoryview; the formula has parameters (it runs many times per item); the readin
 caches are). An item that holds an array keeps the slice it took for its lifetime (see holds.py), and the slice
 keeps its buffer alive.
 """
+import logging
+
 import libcst as cst
 
 from .consts import MX_SELF
 from .holds import hold_table
+from .syntax import walk
+
+_logger = logging.getLogger(__name__)
 
 
 def _owner(cls_info, receiver):
@@ -123,3 +128,23 @@ def lower(node, cls_info, cells, functions):
             or not cells.has_args()):
         return node
     return node.visit(_HoldArrays(cls_info, functions))
+
+
+def warn_indexed_array_refs(node, cls_info, warned):
+    """Log a warning, once per Reference (``warned``: a set of (class, Reference)), for each
+    Reference of ``self`` whose sampled value is a numpy array and which ``node`` (a formula)
+    subscripts: such a read stays a Python object read, one Python call per element. A
+    zero-argument cached Cell returning the array is read as a typed memoryview instead."""
+    for sub in walk(node):
+        if not (isinstance(sub, cst.Subscript) and isinstance(sub.value, cst.Attribute)
+                and isinstance(sub.value.value, cst.Name) and sub.value.value.value == MX_SELF):
+            continue
+        ref = cls_info.refs.get(sub.value.attr.value)
+        if ref is None or getattr(ref, 'array', None) is None or (cls_info.name, ref.name) in warned:
+            continue
+        warned.add((cls_info.name, ref.name))
+        dtype, ndim = ref.array
+        _logger.warning(
+            f"Reference '{cls_info.name[3:]}.{ref.name}' holds a numpy array (dtype {dtype}, {ndim}-d) "
+            f"that formulas index; its elements are read as Python objects. A zero-argument cached Cell "
+            f"returning the array is read as a typed memoryview (index that Cell instead).")

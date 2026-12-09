@@ -190,17 +190,43 @@ cdef extern from *:
         return NULL;
     }
 
+    /* Zero n bytes at p. On Linux a large range has its whole pages replaced by zero-fill-on-demand
+       pages (madvise MADV_DONTNEED on private anonymous memory, which malloc's heap and mmap
+       chunks are): no page is touched now, and a page of flags never written (a dense cache sized
+       at the declared maximum but used for a small book) is never touched at all. The partial pages
+       at the ends, and any failure, are memset. MX_NO_ZERO_PAGES keeps memset everywhere. */
+    #if defined(__linux__) && !defined(MX_NO_ZERO_PAGES)
+    #include <sys/mman.h>
+    #include <unistd.h>
+    #define __MX_ZERO_PAGES_MIN ((size_t)1 << 18)
+    static inline void __mx_zero(char *p, size_t n) {
+        static size_t page = 0;
+        if (page == 0) { long s = sysconf(_SC_PAGESIZE); page = s > 0 ? (size_t)s : 4096; }
+        if (n >= __MX_ZERO_PAGES_MIN) {
+            char *a = (char *)(((size_t)p + page - 1) & ~(page - 1)), *b = (char *)(((size_t)p + n) & ~(page - 1));
+            if (b > a && madvise(a, (size_t)(b - a), MADV_DONTNEED) == 0) {
+                memset(p, 0, (size_t)(a - p));
+                memset(b, 0, (size_t)(p + n - b));
+                return;
+            }
+        }
+        memset(p, 0, n);
+    }
+    #else
+    #define __mx_zero(p, n) memset((p), 0, (n))
+    #endif
+
     static inline PyObject *__mx_values_alloc(PyTypeObject *t, Py_ssize_t nitems) {
         /* The registered class only: a static subtype inherits tp_alloc and is zero-filled. */
         __mx_values_layout *l = nitems == 0 ? __mx_values_find(t) : NULL;
         if (l == NULL || l->type != t || t->tp_itemsize != 0 || !PyType_IS_GC(t)) return PyType_GenericAlloc(t, nitems);
         PyObject *obj = PyObject_GC_New(PyObject, t);     /* header initialised, body not zeroed */
         if (obj == NULL) return NULL;
-        memset((char *)obj + sizeof(PyObject), 0, (size_t)(l->lo - (Py_ssize_t)sizeof(PyObject)));
+        __mx_zero((char *)obj + sizeof(PyObject), (size_t)(l->lo - (Py_ssize_t)sizeof(PyObject)));
     #ifdef MX_POISON_UNWRITTEN_VALUES
         memset((char *)obj + l->lo, 0xA5, (size_t)(l->hi - l->lo));
     #endif
-        memset((char *)obj + l->hi, 0, (size_t)(t->tp_basicsize - l->hi));
+        __mx_zero((char *)obj + l->hi, (size_t)(t->tp_basicsize - l->hi));
         PyObject_GC_Track(obj);
         return obj;
     }

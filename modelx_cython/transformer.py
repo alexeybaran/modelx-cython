@@ -610,6 +610,7 @@ class ModuleTransformer(m.MatcherDecoratableTransformer, ParentScopeAddin):
         from modelx_cython import held_arrays
         # a typed-memoryview Cell read by subscript is held per item (no slice copy per evaluation)
         node = held_arrays.lower(node, cls_info, cells, self._held_arrays)
+        held_arrays.warn_indexed_array_refs(node, cls_info, self._warned_array_refs)
         cells.formula_allows_exact_receiver = allows_exact_receiver(node, cls_info.name)
         node = rewrite_powers(
             node, self._resolver, self._cells_kinds, self._ref_kinds,
@@ -654,6 +655,7 @@ class ModuleTransformer(m.MatcherDecoratableTransformer, ParentScopeAddin):
         """
         self._cold_spills = []
         self._held_arrays = {}
+        self._warned_array_refs = set()
         self._dense_layouts = {}
         from modelx_cython.scopes import Names
         self._held_names = Names(self._module_node)

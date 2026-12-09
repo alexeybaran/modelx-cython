@@ -10,10 +10,14 @@ than their C source: a change in one Space recompiles its module and the modules
 declaration it changed, not the rest of the model.
 
 Nothing is reused unless the previous build was made by the same toolchain with the same
-options: :func:`fingerprint` (Python, Cython, modelx-cython, the C compiler variables of the
-environment and the build options) is written to ``_mx_build.json`` in the package and must be
-equal.
+options: :func:`fingerprint` (Python, Cython, a hash of the modelx-cython sources, the C compiler
+variables of the environment and the build options) is written to ``_mx_build.json`` in the
+package and must be equal.  Nothing is reused either when any generated ``.pxd`` differs from the
+previous build's (a Cell added or removed, a range or a type changed): Cython's dependency check
+does not see the generated cimports, so a module reused against a changed declaration would keep
+the old layout.  A change to formulas only keeps every ``.pxd`` and is built incrementally.
 """
+import hashlib
 import json
 import logging
 import os
@@ -29,6 +33,16 @@ SOURCE_SUFFIXES = ('.py', '.pyx', '.pxd')
 _ENVIRONMENT = ('CC', 'CXX', 'CFLAGS', 'CPPFLAGS', 'LDFLAGS', 'LDSHARED', 'ARCHFLAGS', 'CYTHON_FORCE_REGEN')
 
 
+def _sources_hash():
+    """sha256 of the modelx-cython sources (its version string does not change between commits)."""
+    root = pathlib.Path(__file__).resolve().parent
+    digest = hashlib.sha256()
+    for path in sorted(root.rglob('*')):
+        if path.suffix in SOURCE_SUFFIXES and 'tests' not in path.relative_to(root).parts:
+            digest.update(path.relative_to(root).as_posix().encode() + b'\0' + path.read_bytes())
+    return digest.hexdigest()
+
+
 def fingerprint(**options):
     """What a compiled module depends on besides its sources."""
     import Cython
@@ -38,6 +52,7 @@ def fingerprint(**options):
         'ext_suffix': sysconfig.get_config_var('EXT_SUFFIX'),
         'cython': Cython.__version__,
         'modelx_cython': modelx_cython.__version__,
+        'modelx_cython_sources': _sources_hash(),
         'environment': {name: os.environ.get(name) for name in _ENVIRONMENT},
         'options': dict(sorted(options.items())),
     }
@@ -90,6 +105,13 @@ def reuse_unchanged(previous, current, modules, value):
         if previous.exists():
             _logger.info(f"incremental build: {previous.name} was built by another toolchain or "
                          "with other options; every module is compiled")
+        return [], [m.as_posix() for m in modules]
+    declarations = {p.relative_to(current) for p in current.rglob('*.pxd')}
+    declarations |= {p.relative_to(previous) for p in previous.rglob('*.pxd')}
+    changed = sorted(p.as_posix() for p in declarations if not _same(current / p, previous / p))
+    if changed:
+        _logger.info(f"incremental build: declarations changed ({', '.join(changed)}); "
+                     "every module is compiled")
         return [], [m.as_posix() for m in modules]
 
     for path in current.rglob('*'):

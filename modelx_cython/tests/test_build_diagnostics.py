@@ -69,3 +69,26 @@ def classify(value):
     assert "Cython could not compile cell 'Projection.classify'." in result.stderr
     assert 'Using match/case requires Cython 3.3 or later.' in result.stderr
     assert 'return_type' not in result.stderr
+
+
+def test_indexed_array_reference_is_named_once(tmp_path):
+    import numpy as np
+    model = mx.new_model('IndexedArrayRef')
+    try:
+        space = model.new_space('Projection')
+        space.arr = np.arange(10.0)
+        space.new_cells('f', 'lambda i: arr[i] * 2')
+        space.new_cells('g', 'lambda i: arr[i] + f(i)')
+        space.new_cells('table', 'lambda: arr')
+        space.new_cells('h', 'lambda i: table()[i]')
+        model.export(tmp_path / 'exported')
+    finally:
+        model.close()
+    (tmp_path / 'sample.py').write_text(
+        'from exported import mx_model as m\nm.Projection.g(3)\nm.Projection.h(3)\n', encoding='utf-8')
+    result = subprocess.run([sys.executable, '-m', 'modelx_cython', 'exported', '--no-spec',
+                             '--translate-only'], cwd=tmp_path, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr[-3000:]
+    lines = [ln for ln in result.stderr.splitlines() if 'holds a numpy array' in ln]
+    assert len(lines) == 1, result.stderr[-3000:]
+    assert "Reference 'Projection.arr' holds a numpy array (dtype <f8, 1-d)" in lines[0]
