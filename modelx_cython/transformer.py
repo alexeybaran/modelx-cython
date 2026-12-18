@@ -62,6 +62,8 @@ from libcst.metadata import ParentNodeProvider, ScopeProvider, GlobalScope, Clas
 
 from modelx_cython.parser import ParentScopeAddin
 from modelx_cython.builder import ModuleInfo, CombinedCellsInfo
+from modelx_cython.cache_entries import inline_cache_entries
+from modelx_cython.loops import MAX_SPLIT_PHASES, StepBody
 from modelx_cython.powers import rewrite_powers
 
 from modelx_cython.consts import (
@@ -81,7 +83,7 @@ from modelx_cython.consts import (
     is_user_defined,
 )
 
-from modelx_cython.typedefs import CY_BOOL_T
+from modelx_cython.typedefs import CY_BOOL_T, CY_INT_T, CY_INT_T_P
 
 class PXDGenerator:
     """Generate a Cython ``.pxd`` declaration file for a model module.
@@ -228,7 +230,7 @@ class PXDGenerator:
 
         For each non-special cells with a ``_f_`` formula method: a
         cells with parameters gets a C-array value cache ``_v_<name>``
-        and a ``bint`` flag array ``_has_<name>`` when typed and
+        and a flag array ``_has_<name>`` when typed and
         arrayable, or a single ``cdef dict _v_<name>`` otherwise; a
         cells without parameters gets a scalar ``_v_<name>`` of its
         return type plus a ``bint`` flag ``_has_<name>``.  Uncached
@@ -246,7 +248,8 @@ class PXDGenerator:
         """
 
         cls_info = self.module.classes[cls_name]
-        decl_stmts = []
+        decl_stmts = [f"cdef {CY_INT_T} {loop.cursor}\n"
+                      for loop in self.module.loops.get(cls_name, ())]
         for cells in cls_info.cells.values():
 
             assert cells.module == self.module.fqname
@@ -268,8 +271,7 @@ class PXDGenerator:
                     decl_stmts.append(f"cdef {var_type} {var_name}\n")
 
                     has_name = HAS_PREF + cells.name
-                    has_type = cells.get_array_decl_expr(
-                                rettype_expr=CY_BOOL_T, c_style=True)
+                    has_type = cells.get_array_flag_decl_expr(c_style=True)
                     decl_stmts.append(f"cdef {has_type} {has_name}\n")
 
                 else:
@@ -501,6 +503,10 @@ class ModuleTransformer(m.MatcherDecoratableTransformer, ParentScopeAddin):
         self._resolver = resolver
         self._cells_kinds = cells_kinds or {}
         self._ref_kinds = ref_kinds or {}
+        self._cell_loops = {
+            cls: {name: loop for loop in loops for name in loop.delays}
+            for cls, loops in module.loops.items()
+        }
 
     def _rewrite_powers(self, node, cls_info, cells):
         """Rewrite the provably real ``**`` of one formula body.
@@ -520,7 +526,7 @@ class ModuleTransformer(m.MatcherDecoratableTransformer, ParentScopeAddin):
         Each access re-runs the transformation by visiting the
         wrapped module with this transformer.
         """
-        return self.wrapper.visit(self)
+        return inline_cache_entries(self.wrapper.visit(self), self.module)
 
     def leave_Module(self, original_node: Module, updated_node: Module) -> Module:
         """Prepend cimports of ``_mx_sys`` and each child-space module,
@@ -535,7 +541,11 @@ class ModuleTransformer(m.MatcherDecoratableTransformer, ParentScopeAddin):
                 config=updated_node.config_for_parsing,
             ))
 
+        header = updated_node.header
+        if self.module.spec.infer_types:
+            header = (*header, cst.EmptyLine(comment=cst.Comment("# cython: infer_types=True")))
         return updated_node.with_changes(
+            header=header,
             body=(
                 cst.parse_statement(
                     f"from cython.cimports.{self.package} import {MX_SYS_MOD}",
@@ -546,8 +556,105 @@ class ModuleTransformer(m.MatcherDecoratableTransformer, ParentScopeAddin):
                     f"import cython as {CY_MOD}", config=updated_node.config_for_parsing
                 ),
                 *updated_node.body,
+                *self._loop_functions(updated_node),
             )
         )
+
+    def _loop_functions(self, module):
+        """Emit loops from the same formulas as the checked entry points."""
+        for cls in module.body:
+            if not isinstance(cls, cst.ClassDef) or cls.name.value not in self.module.loops:
+                continue
+            cls_name = cls.name.value
+            methods = {stmt.name.value: stmt for stmt in cls.body.body
+                       if isinstance(stmt, cst.FunctionDef)}
+            for loop in self.module.loops[cls_name]:
+                yield self._loop_fill(cls_name, loop, methods)
+
+    def _loop_fill(self, cls_name, loop, methods):
+        guarded, interior = [], []
+        locked = self.module.classes[cls_name].is_locked
+        max_delay = max(loop.delays.values())
+        split = 0 < max_delay < loop.size and len(loop.delays) <= MAX_SPLIT_PHASES
+        has_interior = split or max_delay == 0
+        # The inlined formulas share one function scope. Give each phase
+        # its own locals and rename the axis away from builtins like range.
+        prefix = GLOBAL_PREF + "loop_"
+        tick, stop, start, index = (prefix + name for name in ("tick", "stop", "start", "index"))
+        previous = {name: tuple(f"{prefix}prev_{i}_{age}" for age in range(depth))
+                    for i, (name, depth) in enumerate(loop.local_history.items()) if has_interior}
+        current = {name: f"{prefix}current_{i}" for i, name in enumerate(previous)}
+        for i, (name, delay) in enumerate(loop.delays.items()):
+            formula = methods[FORMULA_PREF + name]
+            names = {local: f"{prefix}local_{i}_{local}" for local in loop.locals[name]}
+            names[loop.axis] = index
+            if has_interior:
+                interior.append(self._loop_step(
+                    formula, loop, name, tick, locked, names, current.get(name), previous))
+            if max_delay:
+                step = self._loop_step(formula, loop, name, tick, locked, names)
+                guarded.append(f"if {delay} <= {tick} < {loop.size + delay}:\n"
+                               + textwrap.indent(step, " " * 4))
+
+        index_type = f"{CY_MOD}.{CY_INT_T_P}"
+        source = textwrap.dedent(f"""\
+            @{CY_MOD}.cfunc
+            def {loop.fill}({MX_SELF}: {cls_name}, {stop}: {index_type}) -> {CY_MOD}.{CY_BOOL_T}:
+                if type({MX_SELF}) is not {cls_name}:
+                    return False
+                {tick}: {index_type}
+                {index}: {index_type}
+                {start}: {index_type} = {MX_SELF}.{loop.cursor}
+            """)
+        for name, prior in previous.items():
+            value_type = self.module.classes[cls_name].cells[name].get_rettype_expr()
+            source += f"    {current[name]}: {value_type}\n"
+            sources = (current[name], *prior[:-1])
+            for dest, old in zip(reversed(prior), reversed(sources)):
+                source += f"    {dest}: {value_type}\n"
+                interior.append(f"{dest} = {old}\n")
+
+        # Like the reference Month/MonthG split, only the prologue and
+        # drain need the per-phase domain checks. Keep large kernels small.
+        middle_start = f"max({start}, {max_delay})" if split else start
+        if max_delay == 0:
+            ranges = [(start, stop, interior)]
+        elif split:
+            ranges = [(start, f"min({stop}, {max_delay})", guarded),
+                      (middle_start, f"min({stop}, {loop.size})", interior),
+                      (f"max({start}, {loop.size})", stop, guarded)]
+        else:
+            ranges = [(start, stop, guarded)]
+        for first, last, steps in ranges:
+            if steps is interior:
+                for name, prior in previous.items():
+                    delay = loop.delays[name]
+                    for age, slot in enumerate(prior, 1):
+                        source += (f"    {index} = {first} - {delay + age}\n"
+                                   f"    {slot} = ({MX_SELF}.{VAR_PREF}{name}[{index}]\n"
+                                   f"        if 0 <= {index} < {loop.size} else 0)\n")
+            source += f"    for {tick} in range({first}, {last}):\n"
+            source += textwrap.indent("".join(steps), " " * 8)
+        source += f"    {MX_SELF}.{loop.cursor} = {stop}\n    return True\n"
+        return cst.parse_statement("\n" + source, config=self._module_node.config_for_parsing)
+
+    def _loop_step(self, formula, loop, name, tick, locked, names, current=None, previous=()):
+        delay = loop.delays[name]
+        index = tick if delay == 0 else f"{tick} - {delay}"
+        coord = names[loop.axis]
+        cached = f"{MX_SELF}.{VAR_PREF}{name}[{coord}]"
+        target = cst.parse_expression(current or cached)
+        body = formula.body.visit(StepBody(self._module_node, loop, name, target, names, previous))
+        if isinstance(body, cst.SimpleStatementSuite):
+            body = cst.IndentedBlock((cst.SimpleStatementLine(body.body),))
+        statement = cst.While(cst.Name("True"), body)
+        step = f"{coord} = {index}\n" + self._module_node.code_for_node(statement)
+        if current:
+            step += f"{cached} = {current}\n"
+        if locked:
+            flag = f"{MX_SELF}.{HAS_PREF}{name}[{coord}]"
+            step += self._publish_flag(flag, locked=True) + "\n"
+        return step
 
     def leave_ClassDef(
         self, original_node: ClassDef, updated_node: ClassDef
@@ -562,7 +669,10 @@ class ModuleTransformer(m.MatcherDecoratableTransformer, ParentScopeAddin):
             self.get_metadata(ScopeProvider, original_node), GlobalScope
         ):
             cls_info = self.module.classes[cls_name]
-            decl_stmts = []
+            decl_stmts = [cst.parse_statement(
+                f"{loop.cursor}: {CY_MOD}.{CY_INT_T_P}",
+                config=self._module_node.config_for_parsing,
+            ) for loop in self.module.loops.get(cls_name, ())]
             for cells in cls_info.cells.values():
 
                 assert cells.module == self.module.fqname
@@ -592,9 +702,7 @@ class ModuleTransformer(m.MatcherDecoratableTransformer, ParentScopeAddin):
                                 HAS_PREF
                                 + cells.name
                                 + ": "
-                                + cells.get_array_decl_expr(
-                                    rettype_expr=f"{CY_MOD}.{CY_BOOL_T}",
-                                ),
+                                + cells.get_array_flag_decl_expr(),
                                 config=self._module_node.config_for_parsing,
                             )
                         )
@@ -973,19 +1081,26 @@ class ModuleTransformer(m.MatcherDecoratableTransformer, ParentScopeAddin):
                         idx_range = " and ".join(
                             [f"(0 <= {p} < {i})" for p, i in zip(args, size)])
 
+                        scheduled = ""
+                        scheduled_hit = ""
+                        loop = self._cell_loops.get(cls_name, {}).get(meth_name)
+                        if loop:
+                            delay = loop.delays[meth_name]
+                            tick = f"{loop.axis} + {delay}" if delay else loop.axis
+                            scheduled = textwrap.dedent(f"""\
+                                if {loop.fill}({MX_SELF}, {tick} + 1):
+                                    return {v_expr}
+                                """)
+                            if not cells.is_locked:
+                                scheduled_hit = (f"if {tick} < {MX_SELF}.{loop.cursor}:\n"
+                                                 f"    return {v_expr}\n")
                         if cells.is_locked:
                             cache_body = self._locked_body(
-                                has_expr, v_expr, f_expr, indent=4)
+                                has_expr, v_expr, f_expr, on_miss=scheduled)
                         else:
-                            cache_body = textwrap.dedent(f"""\
-                                if {has_expr}:
-                                    return {v_expr}
-                                else:
-                                    val = {f_expr}
-                                    {v_expr} = val
-                                    {has_expr} = True
-                                    return val
-                                """)
+                            cache_body = (scheduled_hit + f"if {has_expr}:\n    return {v_expr}\n"
+                                          + scheduled + self._cache_miss(
+                                              has_expr, v_expr, f_expr, locked=False))
                         if_stmt = (
                             f"if {idx_range}:\n"
                             + textwrap.indent(cache_body, " " * 4)
@@ -1042,7 +1157,7 @@ class ModuleTransformer(m.MatcherDecoratableTransformer, ParentScopeAddin):
         return updated_node
 
     @staticmethod
-    def _locked_body(has_expr: str, v_expr: str, f_expr: str, indent=0) -> str:
+    def _locked_body(has_expr: str, v_expr: str, f_expr: str, on_miss="") -> str:
         """The body of a cached cells of a locked class.
 
         The same double-checked locking as the export: the flag is read
@@ -1054,22 +1169,30 @@ class ModuleTransformer(m.MatcherDecoratableTransformer, ParentScopeAddin):
         sees the flag see the value as well. The re-check under the lock
         needs no ordering of its own.
 
-        Returns the statements as source, indented by ``indent`` spaces.
+        An optional scheduled computation uses the same miss lock.
         """
         load = f"{MX_SYS_MOD}._mx_load_flag({CY_MOD}.address({has_expr}))"
-        store = f"{MX_SYS_MOD}._mx_store_flag({CY_MOD}.address({has_expr}), True)"
         body = textwrap.dedent(f"""\
             if {load}:
                 return {v_expr}
             with {MX_SELF}.{MX_LOCK}:
                 if {has_expr}:
                     return {v_expr}
-                val = {f_expr}
-                {v_expr} = val
-                {store}
-                return val
             """)
-        return textwrap.indent(body, " " * indent)
+        return body + textwrap.indent(
+            on_miss + ModuleTransformer._cache_miss(has_expr, v_expr, f_expr, locked=True),
+            " " * 4)
+
+    @staticmethod
+    def _publish_flag(has_expr, locked):
+        if locked:
+            return f"{MX_SYS_MOD}._mx_store_flag({CY_MOD}.address({has_expr}), True)"
+        return f"{has_expr} = True"
+
+    @staticmethod
+    def _cache_miss(has_expr, v_expr, f_expr, locked):
+        store = ModuleTransformer._publish_flag(has_expr, locked)
+        return f"val = {f_expr}\n{v_expr} = val\n{store}\nreturn val\n"
 
     def _add_dict_assign(self, meth_name: str, updated_node) -> cst.IndentedBlock:
         """Add dict assignment in method

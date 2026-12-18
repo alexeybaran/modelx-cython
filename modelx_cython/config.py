@@ -35,7 +35,9 @@ class TransSpec:
 
     The spec is a nested dict (read from the spec file with
     ``ast.literal_eval``) in which each nesting level describes one
-    space.  A space-level dict may have these keys:
+    space. The top-level ``"infer_types"`` flag enables Cython's native
+    local type inference for generated formula modules. A space-level
+    dict may have these keys:
 
     * ``"spaces"``: dict mapping child space names (without prefixes)
       to their own space-level dicts.
@@ -45,6 +47,11 @@ class TransSpec:
       cells with parameters; sampled maximum arguments can enlarge
       but not shrink these sizes.
     * ``"cells"``: dict mapping cells names to per-cells dicts.
+    * ``"loop_axis"``: name of the integer parameter to schedule for
+      scalar recurrences in this space. Setting it allows scheduled
+      formulas to read typed scalar refs and space parameters, which
+      must stay constant for the lifetime of the space's caches. Without
+      this setting, only recurrences independent of refs are scheduled.
     * ``"cells_params"`` (deprecated): older form of
       ``"cells_param_size"``; maps a parameter name (or tuple) to a
       dict with a ``"size"`` key.  Consulted only when
@@ -92,6 +99,7 @@ class TransSpec:
     SPACES = "spaces"
     SPACE_PARAMS = "space_params"
     CELLS = "cells"
+    LOOP_AXIS = "loop_axis"
     CELLS_PARAM_SIZE = "cells_param_size"
     CELLS_PARAMS = "cells_params"   # deprecated
     SIZE = "size"   # deprecated
@@ -110,6 +118,12 @@ class TransSpec:
         """
         
         self._data = data
+        self.infer_types = data.get("infer_types", False)
+        if type(self.infer_types) is not bool:
+            raise ValueError("infer_types must be True or False")
+        self.prepared_loop = data.get("prepared_loop")
+        if self.prepared_loop is not None and not isinstance(self.prepared_loop, dict):
+            raise ValueError("prepared_loop must be a mapping")
 
     def get_spec(self, object_path: str):
         """Return the space-level spec dict for a dotted object path.

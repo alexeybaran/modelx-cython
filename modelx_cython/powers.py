@@ -33,10 +33,9 @@ removes the failure without touching integer arithmetic at all.
 
 The proof is the conservative classifier below.  Every operand is
 :data:`KIND_FLOAT`, :data:`KIND_INT` or :data:`KIND_UNKNOWN`, and only
-numeric literals, the declaring cells' own parameters, calls to cells
+numeric literals, numeric locals and parameters, calls to cells
 the resolver reaches, scalar references and arithmetic over those are
-ever known.  Everything else -- local variables, subscripts, module
-attributes, and anything inside a construct that binds names of its own,
+ever known. Subscripts, module attributes and anything inside a construct that binds names of its own,
 where a name can shadow a parameter of the cells -- is unknown, and an
 unknown operand leaves the power exactly as modelx exported it.  A power
 that is left alone therefore behaves as it does without this pass:
@@ -52,6 +51,7 @@ KIND_INT : str
 KIND_UNKNOWN : str
     Nothing is known about the expression; never rewrite through it.
 """
+import ast
 import logging
 from typing import Dict, List, Mapping, Optional
 
@@ -162,6 +162,7 @@ class OperandKind:
         self._ref_kinds = ref_kinds
         self._cls_fqname = cls_fqname
         self._param_kinds = param_kinds
+        self._use_builtin_kinds = False
 
     def kind(self, expr: cst.BaseExpression) -> str:
         """Return the kind of ``expr``, or :data:`KIND_UNKNOWN`.
@@ -185,6 +186,9 @@ class OperandKind:
             return self._call_kind(expr)
         elif isinstance(expr, cst.Attribute):
             return self._ref_kind(expr)
+        elif isinstance(expr, cst.IfExp):
+            a, b = self.kind(expr.body), self.kind(expr.orelse)
+            return a if a == b else KIND_UNKNOWN
         else:
             return KIND_UNKNOWN
 
@@ -200,6 +204,11 @@ class OperandKind:
         return KIND_UNKNOWN
 
     def _call_kind(self, expr: cst.Call) -> str:
+        if (self._use_builtin_kinds and isinstance(expr.func, cst.Name) and expr.func.value in ('min', 'max')
+                and expr.func.value not in self._param_kinds and len(expr.args) >= 2
+                and all(not arg.star and arg.keyword is None for arg in expr.args)):
+            kinds = {self.kind(arg.value) for arg in expr.args}
+            return kinds.pop() if len(kinds) == 1 else KIND_UNKNOWN
         chain = _extract_self_chain(expr.func)
         if not isinstance(chain, list):
             return KIND_UNKNOWN
@@ -217,6 +226,66 @@ class OperandKind:
         return self._ref_kinds.get(self._cls_fqname, {}).get(
             chain[0], KIND_UNKNOWN
         )
+
+
+def _local_kinds(node, classifier, kinds):
+    """Classify a local only when all its writes prove the same numeric kind."""
+    formula = ast.parse(cst.Module([]).code_for_node(node)).body[0]
+    writes, targets, opaque = {}, set(), set()
+    pending = list(formula.body)
+    scope = []
+    while pending:
+        stmt = pending.pop()
+        scope.append(stmt)
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda,
+                             ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+            if hasattr(stmt, 'name'):
+                opaque.add(stmt.name)
+            opaque.update(name for child in ast.walk(stmt) if isinstance(child, ast.Nonlocal)
+                          for name in child.names)
+        else:
+            pending.extend(ast.iter_child_nodes(stmt))
+    for stmt in scope:
+        if isinstance(stmt, ast.Assign):
+            for target in stmt.targets:
+                if isinstance(target, ast.Name):
+                    writes.setdefault(target.id, []).append(cst.parse_expression(ast.unparse(stmt.value)))
+                    targets.add(id(target))
+        elif isinstance(stmt, ast.AugAssign) and isinstance(stmt.target, ast.Name):
+            expr = ast.BinOp(ast.Name(stmt.target.id, ast.Load()), stmt.op, stmt.value)
+            writes.setdefault(stmt.target.id, []).append(cst.parse_expression(ast.unparse(expr)))
+            targets.add(id(stmt.target))
+        elif (isinstance(stmt, ast.For) and isinstance(stmt.target, ast.Name)
+              and isinstance(stmt.iter, ast.Call) and isinstance(stmt.iter.func, ast.Name)
+              and stmt.iter.func.id == 'range'):
+            writes.setdefault(stmt.target.id, []).append(cst.Integer('0'))
+            targets.add(id(stmt.target))
+        elif isinstance(stmt, (ast.Global, ast.Nonlocal)):
+            opaque.update(stmt.names)
+        elif isinstance(stmt, ast.ExceptHandler) and stmt.name:
+            opaque.add(stmt.name)
+    opaque.update(name.id for name in scope
+                  if isinstance(name, ast.Name) and isinstance(name.ctx, (ast.Store, ast.Del))
+                  and id(name) not in targets)
+    if 'range' in writes or 'range' in kinds or 'range' in opaque:
+        opaque.update(stmt.target.id for stmt in scope
+                      if isinstance(stmt, ast.For) and isinstance(stmt.target, ast.Name))
+    for name in opaque:
+        kinds[name] = KIND_UNKNOWN
+    for name in writes.keys() - opaque:
+        kinds.setdefault(name, KIND_INT)
+    classifier._use_builtin_kinds = True
+    while True:
+        inferred = {}
+        for name in writes.keys() - opaque:
+            choices = {classifier.kind(expr) for expr in writes[name]}
+            kind = choices.pop() if len(choices) == 1 else KIND_UNKNOWN
+            if kinds[name] == KIND_UNKNOWN or (kinds[name] == KIND_FLOAT and kind == KIND_INT):
+                kind = KIND_UNKNOWN
+            inferred[name] = kind
+        if all(kinds[name] == kind for name, kind in inferred.items()):
+            return
+        kinds.update(inferred)
 
 
 class _PowerRewriter(cst.CSTTransformer):
@@ -334,10 +403,13 @@ def rewrite_powers(
             param_kinds[param] = kind_of_type_expr(
                 cells.get_argtype_expr(param, c_style=True)
             )
-    rewriter = _PowerRewriter(
-        OperandKind(resolver, cells_kinds, ref_kinds, cls_fqname, param_kinds)
-    )
+    classifier = OperandKind(resolver, cells_kinds, ref_kinds, cls_fqname, param_kinds)
+    rewriter = _PowerRewriter(classifier)
     updated = node.body.visit(rewriter)
+    if rewriter.declined and hasattr(ast, 'unparse'):
+        _local_kinds(node, classifier, param_kinds)
+        rewriter = _PowerRewriter(classifier)
+        updated = node.body.visit(rewriter)
     if rewriter.declined:
         _logger.info(
             f"'**' left as exported in {cells.fqname}, so a fractional "

@@ -7,6 +7,8 @@ import pathlib
 import shutil
 import pytest
 
+from modelx_cython.tests._generated import formula_calls
+
 
 @pytest.fixture
 def sample_dir(tmp_path_factory, request):
@@ -218,6 +220,10 @@ def test_locked_spaces(sample_dir):
         body = src.split(f"def {name}(self")[1].split("\n    def ")[0]
         assert f"_mx_load_flag(_mx_cy.address(self._has_{name}[" in body
         assert "with self._mx_lock:" in body
+    balance = table.split("def balance(")[1].split("\n    def ")[0]
+    assert balance.index("with self._mx_lock:") < balance.index("_mx_loop_fill_")
+    loop = top.split("def _mx_loop_fill_")[1]
+    assert "_mx_store_flag(_mx_cy.address(self._has_balance[" in loop
     # a dict-cached cells keeps the exported body and its dict in __init__
     assert "self._v_lookup = {}" in data.split("def _mx_assign_refs")[0]
     assert "if self._v_lookup is None" not in data
@@ -399,8 +405,8 @@ def test_fractional_power(sample_dir, model):
     assert "cdef double _f_int_pow(_c_Space1 self, long long t)\n" in pxd
 
     # only the two floating-exponent powers are rewritten
-    src = (work_dir / (model + "_nomx_cy") / "_mx_classes.py").read_text(
-        encoding="utf-8")
+    src = formula_calls((work_dir / (model + "_nomx_cy") / "_mx_classes.py").read_text(
+        encoding="utf-8"))
     assert "_mx_sys._mx_pow((1 + self.ann_rate(t)), (1 / 12))" in src
     assert "_mx_sys._mx_pow((1 - self.ann_q(t)), (1 / 12))" in src
     assert "return 2 ** -t" in src

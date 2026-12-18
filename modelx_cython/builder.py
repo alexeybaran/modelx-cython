@@ -31,6 +31,7 @@ import numbers
 # License along with this library.  If not, see <http://www.gnu.org/licenses/>.
 
 from typing import Union, Sequence, Mapping, Dict, Optional, Tuple, TYPE_CHECKING
+import ast
 import logging
 
 if TYPE_CHECKING:
@@ -54,7 +55,7 @@ from modelx_cython.consts import (
     MODULE_PREF,
     CY_MOD
 )
-from modelx_cython.typedefs import str_to_type, normalize_type
+from modelx_cython.typedefs import CY_BOOL_T, str_to_type, normalize_type
 
 _logger = logging.getLogger(__name__)
 
@@ -432,6 +433,14 @@ class CombinedCellsInfo(LexicalCellsInfo):
         sizes = self.parent.cells_arg_sizes[tuple(self.params)]
         return rettype_expr + "".join([f"[{str(i)}]" for i in sizes])
 
+    def get_array_flag_decl_expr(self, c_style=False):
+        """Use byte flags for private arrays and the atomic flag type for locked spaces."""
+        if self.is_locked:
+            flag = CY_BOOL_T if c_style else f"{CY_MOD}.{CY_BOOL_T}"
+        else:
+            flag = "unsigned char" if c_style else f"{CY_MOD}.uchar"
+        return self.get_array_decl_expr(rettype_expr=flag, c_style=c_style)
+
 
 class CombinedRefInfo:
     """Merged lexical and runtime information for one ref.
@@ -775,6 +784,33 @@ class ModuleInfo:
         """Create a ClassInfo for every class found by the visitor."""
         for c in self.visitor.classes:
             self.classes[c] = ClassInfo(c, self)
+
+    @cached_property
+    def cell_formulas(self):
+        """Parse exported formula methods once for the loop planners."""
+        formulas = {}
+        for node in ast.parse(self.visitor.source).body:
+            if not isinstance(node, ast.ClassDef) or node.name not in self.classes:
+                continue
+            cells = self.classes[node.name].cells
+            methods = {}
+            for method in node.body:
+                if not isinstance(method, ast.FunctionDef):
+                    continue
+                cached = method.name.startswith(FORMULA_PREF)
+                name = method.name[len(FORMULA_PREF):] if cached else method.name
+                cell = cells.get(name)
+                if cell is not None and not cell.is_special() and cell.has_formula_def == cached:
+                    methods[name] = method
+            formulas[node.name] = methods
+        return formulas
+
+    @cached_property
+    def loops(self):
+        """Share the proven schedules between source and declaration generation."""
+        from modelx_cython.loops import plan_loops
+
+        return plan_loops(self)
 
     @cached_property
     def cimports(self):

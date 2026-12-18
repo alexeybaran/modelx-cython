@@ -65,6 +65,11 @@ def rec(x):
     return 1.0 if x == 0 else rec(x - 1) + key_weight()
 
 
+@mx.defcells(space=table)
+def balance(x):
+    return 0.0 if x == 0 else balance(x - 1) + credit
+
+
 @mx.defcells(space=child)
 def child_val():
     log.append(('child_val', key))
@@ -74,7 +79,8 @@ def child_val():
 @mx.defcells(space=proj)
 def pv(t):
     return (data.rate(t) + data.table_arr()[t % 5] + data.lookup('a')
-            + table['A'].rec(t) + table['B'].Child.child_val() + i)
+            + table['A'].rec(t) + table['A'].balance(t)
+            + table['B'].Child.child_val() + i)
 
 
 data.log = []
@@ -82,6 +88,7 @@ data.time = time
 data.np = np
 table.log = data.log
 table.time = time
+table.credit = 0.125
 child.log = data.log
 child.tbl = table
 proj.data = data

@@ -5,6 +5,8 @@ import pathlib
 import shutil
 import pytest
 
+from modelx_cython.tests._generated import formula_calls
+
 
 @pytest.fixture
 def sample_dir(tmp_path_factory, request):
@@ -70,7 +72,7 @@ def test_mx2cy_with_uslib(sample_dir, model):
     assert subprocess.run(argv, env=env).returncode == 0
 
     translated = work_dir / (model + "_nomx_cy")
-    src = (translated / "_mx_classes.py").read_text(encoding="utf-8")
+    src = formula_calls((translated / "_mx_classes.py").read_text(encoding="utf-8"))
 
     # every fractional power is rewritten, over all three operand shapes
     assert ("_mx_sys._mx_pow((1 + self.crediting_rate_ann(t)), (1 / 12))"

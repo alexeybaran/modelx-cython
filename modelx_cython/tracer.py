@@ -729,6 +729,7 @@ class MxCallTraceLogger(CallTraceLogger):
         base_cls = getattr(sys.modules[self.module + "." + MX_SYS_MOD], BASE_MODEL)
         model_cls = next(v for v in module.__dict__.values() if isinstance(v, type) and issubclass(v, base_cls))
         model = next(v for v in module.__dict__.values() if isinstance(v, model_cls))
+        self.model = model
 
         for space in model._mx_spaces.values():
             self._walk_space(space, {})

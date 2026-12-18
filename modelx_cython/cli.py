@@ -50,6 +50,7 @@ from modelx_cython.transformer import ModuleTransformer, PXDGenerator
 from modelx_cython.usage import (
     analyze_usage, apply_verdicts, build_resolver)
 from modelx_cython.powers import build_kind_maps
+from modelx_cython.prepared_loops import stage_prepared_loop
 
 _logger = logging.getLogger(__name__)
 
@@ -348,6 +349,12 @@ def main_handler(args: argparse.Namespace, stdout: IO[str], stderr: IO[str]) -> 
         module_infos = {u.module_info.fqname: u.module_info for u in units}
         resolver = build_resolver(module_infos)
         cells_kinds, ref_kinds = build_kind_maps(module_infos)
+
+        if _logger.isEnabledFor(logging.INFO):
+            scalar_loops = sum(len(loops) for unit in units for loops in unit.module_info.loops.values())
+            _logger.info("Scheduled %d scalar recurrence groups", scalar_loops)
+        if spec.prepared_loop is not None:
+            modules.append(stage_prepared_loop(args.spec, model_path, units, spec.prepared_loop, logger.model))
 
         # Phase 3: transform and write out
         for u in units:
