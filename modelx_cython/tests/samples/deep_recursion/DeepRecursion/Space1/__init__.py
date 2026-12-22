@@ -37,10 +37,22 @@ def seed(i):
 
 
 def future(i):
-    # A finite recursive query whose positive self-offset cannot be
-    # retimed. The checked recursive path can still evaluate it.
+    # Values above 10 have no upper boundary within the cache.
+    # Keep the checked recursive path for supported queries.
     return 0 if i == 10 else future(i + 1) + 1
 
 
 def derived(i):
     return future(i) + 1
+
+
+def capital(i):
+    if i == 0:
+        return 2
+    return capital(i - 1) + 1
+
+
+def reserve(i):
+    if i == 100_000:
+        return capital(i)
+    return capital(i) + reserve(i + 1)

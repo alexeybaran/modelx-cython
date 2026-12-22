@@ -61,7 +61,7 @@ class _Normalize(ast.NodeTransformer):
 
 
 def export_report(work, math_refs, *, fixed=False):
-    from looptool.absint import Aff, Ref, add, const, sub
+    from looptool.absint import add, between, const, integer, sub
     from looptool.emit_cs import CsData, Unsupported
     from looptool.export_schedule import Exporter, JTrans, TY, cast, lit, node, truth
     from looptool.model import B, F, I, KEYED, TIME, Model, TypeInfer, specialise
@@ -121,12 +121,7 @@ def export_report(work, math_refs, *, fixed=False):
 
         def cell_ref(self, expr, name, args):
             if fixed:
-                result, ty = super().cell_ref(expr, name, args)
-                if name in cfg['dense_phases']:
-                    if result['op'] not in ('cur', 'hist'):
-                        raise Unsupported(f'{name} has no scheduled dense phase at this read')
-                    result['index'] = cast(*args[1], I)
-                return result, ty
+                return super().cell_ref(expr, name, args)
             callee = instances[expr._inst]
             if callee.kind == KEYED:
                 types = callee.param_types
@@ -175,44 +170,8 @@ def export_report(work, math_refs, *, fixed=False):
 
     results = read('results.json')
     if fixed:
+        cfg["structured_control"] = True
         class Analyzer(schedule.Analyzer):
-            def __init__(self, m, instances):
-                super().__init__(m, instances)
-                self.keyed_calls = {}
-                self.inline_values = {}
-
-            def inline_value(self, callee, env, facts, depth):
-                key = (callee.key, tuple(sorted(env.items())), facts, depth)
-                if key not in self.inline_values:
-                    self.inline_values[key] = super().inline_value(callee, env, facts, depth)
-                return self.inline_values[key]
-
-            def ev(self, expr, env, facts, refs, depth, via):
-                if (isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name)
-                        and expr.func.id in ('min', 'max') and len(expr.args) == 2):
-                    a, b = [super(Analyzer, self).ev(arg, env, facts, refs, depth, via) for arg in expr.args]
-                    if a is not None and b is not None and a.c != b.c:
-                        for value in (a, b):
-                            if value.c == {self.tp: 1}:
-                                if expr.func.id == 'max':
-                                    return Aff(value.c, value.lo, None)
-                                return Aff(value.c, None, value.hi)
-                return super().ev(expr, env, facts, refs, depth, via)
-
-            def call(self, n, callee, args, env, facts, refs, depth, via):
-                if callee.kind != KEYED:
-                    return super().call(n, callee, args, env, facts, refs, depth, via)
-                key = (callee.key, tuple(args), facts, depth, via or callee.key, refs is not None)
-                if key not in self.keyed_calls:
-                    found = [] if refs is not None else None
-                    value = super().call(n, callee, args, env, facts, found, depth, via)
-                    records = dict.fromkeys((r.callee, r.when, r.node, r.via) for r in found or ())
-                    self.keyed_calls[key] = value, records
-                value, records = self.keyed_calls[key]
-                if refs is not None:
-                    refs.extend(Ref(*record) for record in records)
-                return value
-
             def block(self, statements, env, facts, refs, rets, depth, via):
                 for stmt in statements:
                     if not isinstance(stmt, (ast.For, ast.While)):
@@ -230,11 +189,10 @@ def export_report(work, math_refs, *, fixed=False):
                             args = [self.ev(arg, env, facts, None, depth, via) for arg in r.args]
                             start, stop = [const(0), args[0]] if len(args) == 1 else args[:2]
                             step = args[2] if len(args) == 3 else const(1)
-                            if step is not None and step.is_const():
-                                lower, upper = ((start, sub(stop, const(1))) if step.lo > 0
+                            if integer(step):
+                                lower, upper = ((start, sub(stop, const(1))) if integer(step) > 0
                                                 else (add(stop, const(1)), start))
-                                if lower is not None and upper is not None and lower.c == upper.c:
-                                    loop[stmt.target.id] = Aff(lower.c, lower.lo, upper.hi)
+                                loop[stmt.target.id] = between(lower, upper)
                     elif isinstance(stmt, ast.While):
                         self.ev(stmt.test, loop, facts, refs, depth, via)
                     self.block(stmt.body, loop, facts, refs, rets, depth, via)
@@ -248,10 +206,6 @@ def export_report(work, math_refs, *, fixed=False):
             raise Unsupported('; '.join(f'{problem["cell"]}: {problem["what"]}'
                                        for problem in scheduled.problems))
         plan = Exporter(scheduled).export(results, translator=Translate)
-        for cell in plan['month']['cells']:
-            inst = next(i for i in scheduled.insts.values() if i.name == cell['name'])
-            if inst.cell.name in cfg['dense_phases']:
-                cell['dense'] = cfg['dense_phases'][inst.cell.name]
         plan['structured_control'] = True
         return plan
 

@@ -33,3 +33,8 @@ class Override(type(space)):
 
 assert Override(mx_model).closing(0) == 42.5
 assert Override(mx_model).derived(8) == 201
+
+# A cold mixed-direction query would require 100,001 recursive frames.
+assert space.reserve(0) == 100_001 * 50_002
+assert space.reserve(99_999) == 200_003
+assert space.capital(55_555) == 55_557

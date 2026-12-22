@@ -13,7 +13,12 @@ import re
 import shutil
 
 from modelx_cython.consts import MX_SPACE_MOD, SPACE_PREF
-from modelx_cython.loops import MAX_SPLIT_PHASES
+import islpy as isl
+import networkx as nx
+from modelx_cython._isl import (
+    LOOP_PREFIX, Program, Series, minimum_shifts, iterators, render, _walk as _schedule_nodes,
+)
+from modelx_cython._isl_prefix import lower_prefixes
 from modelx_cython.typedefs import CY_BOOL_T, CY_FLOAT_T
 
 
@@ -25,16 +30,6 @@ def _terminates(block):
     return any(s['s'] in ('return', 'raise') or
                (s['s'] == 'if' and _terminates(s['then']) and _terminates(s['else']))
                for s in block)
-
-
-def _schedule_nodes(value):
-    if isinstance(value, dict):
-        yield value
-        for item in value.values():
-            yield from _schedule_nodes(item)
-    elif isinstance(value, list):
-        for item in value:
-            yield from _schedule_nodes(item)
 
 
 def _lazy_constants(constants):
@@ -100,15 +95,58 @@ def _terminal_reads(plan):
                 source = node['name']
                 offset = node['shift'] if op == 'hist' else delays[reader] - delays[source]
                 relations.append((reader, source, offset))
-    while True:
-        dirty = False
-        for reader, source, offset in relations:
-            latest = min(plan['month']['max_delay']-delays[source], halo[reader]+offset)
-            if latest > halo[source]:
-                halo[source] = latest
-                dirty = True
-        if not dirty:
-            return halo
+    # For every read, the last producer tick must be at least the last
+    # consumer tick. Solve these bounds in one ISL integer set.
+    limits = {k: plan['month']['max_delay'] - delay for k, delay in delays.items()}
+    return minimum_shifts(delays, set(relations), limits)
+
+
+def _stream_ast(phases, dmax, tails, conditional, first):
+    """Schedule every row on the shared clock, keeping lazy calls in their readers."""
+    end = f'N + {dmax}'
+    series = {c['name']: Series(i, c.get('dense', {}).get('width', 0),
+                                tuple(v for v in c.get('coordinates', ()) if type(v) is int))
+              for i, c in enumerate(phases)}
+    if len(series) != len(phases):
+        raise ValueError('Duplicate phase name')
+    rows = [f'Finish[t] -> [t, {len(phases)}, 0] : 0 <= t < {end}']
+    lazy, edges = [], []
+    if conditional:
+        rows.append(f'Begin[t] -> [t, -1, 0] : 0 <= t < {end}')
+    for i, phase in enumerate(phases):
+        name, delay = phase['name'], phase['delay']
+        row, tail = series[name], tails[name]
+        for source, lo, hi in phase.get('reads', ()):
+            if source not in series or type(lo) is not int or type(hi) is not int or lo > hi:
+                raise ValueError(f'Invalid read of {source} in {name}')
+            producer = phases[series[source].number]
+            _, age = series[source].distances(row, (lo, hi), producer['delay'], delay)
+            if age > producer.get('ring_depth', 0):
+                raise ValueError(f'Insufficient history for {source} read by {name}')
+            edges.append(series[source].edge(row, (lo, hi)))
+        when, key = f't + {delay}', 'j' if row.width else '0'
+        point = row.instance('t', 'j')
+        rows.append(f'{point} -> [{when}, {i}, {key}] : 0 <= t < N + {tail}{row.bounds("j")}')
+        if name in conditional:
+            lazy.append(point)
+        elif delay or tail < dmax:
+            # At either boundary a suppressed producer supplies a zero.
+            rows.append(f'Z{i}[t] -> [{when}, {i}, 0] : 0 <= {when} < {end} '
+                        f'and (t < 0 or t >= N + {tail})')
+    ctx = isl.Context()
+    order = isl.UnionMap('[N] -> { ' + '; '.join(rows) + ' }', ctx)
+    if not order.is_injective():
+        raise ValueError('Two monthly operations share a timestamp')
+    if first:
+        order = order.intersect_range(isl.UnionSet('[L] -> { [tick,phase,key] : tick >= L }', ctx))
+    context = isl.Set('[L,N] -> { : 0 <= L <= N }' if first else '[N] -> { : N >= 0 }', ctx)
+    # Intersect open-ended read windows with the symbolic policy domain.
+    # Check all dependencies before excluding phases evaluated on first use.
+    domain = order.domain()
+    deps = isl.UnionMap('{ ' + '; '.join(edges) + ' }', ctx)
+    plan = Program(domain, deps.intersect_domain(domain).intersect_range(domain))
+    omit = domain.intersect(isl.UnionSet('{ ' + '; '.join(lazy) + ' }', ctx)) if lazy else None
+    return plan.lower(order=order, context=context, omit=omit)
 
 
 def _helper_cells(pure, keyed):
@@ -156,33 +194,6 @@ def _stateless_phase_inputs(phases, helpers):
     return independent
 
 
-def _dense_zero_suffix(cell):
-    """Find a scheduled scalar that bounds a zero-valued suffix of the row."""
-    if not cell['stmts']:
-        return None
-    first = cell['stmts'][0]
-    if first['s'] != 'if' or len(first['then']) != 1:
-        return None
-    result = first['then'][0]
-    if (result['s'] != 'return' or result['x'].get('op') != 'const'
-            or repr(result['x']['value']) not in ('0', '0.0', 'False')):
-        return None
-    condition = first['c']
-    terms = condition['args'] if condition['op'] == 'or' else (condition,)
-    for term in terms:
-        if (term['op'] == 'gt' and term['a']['op'] == 'param'
-                and term['a']['name'] == cell['dense']['name']
-                and term['b']['op'] == 'cur' and term['b']['type'] == 'i64'
-                and 'index' not in term['b']):
-            return term['b']['name']
-        # A preceding test may have observable errors or return a
-        # different value. Only a simple parameter/constant test is safe.
-        if term['op'] not in ('lt', 'le', 'gt', 'ge', 'eq', 'ne') or {
-                term['a']['op'], term['b']['op']} != {'param', 'const'}:
-            break
-    return None
-
-
 class _Emitter:
     def __init__(self, plan, spec, space_module, space_class):
         self.plan = plan
@@ -192,8 +203,6 @@ class _Emitter:
         self.fields = {field['name']: field for field in plan['inputs']['fields']}
         self.phases = plan['month']['cells']
         self.dense = {cell['name']: cell['dense'] for cell in self.phases if 'dense' in cell}
-        self.dense_zero_suffix = {cell['name']: upper for cell in self.phases
-                                  if 'dense' in cell and (upper := _dense_zero_suffix(cell)) is not None}
         self.history = {cell['name']: (cell['ring_depth'], cell['ring_size'])
                         for cell in self.phases if cell.get('ring_size')}
         helper_reads = {node['name'] for cell in plan['pure_functions'] + plan['keyed_functions']
@@ -311,6 +320,14 @@ class _Emitter:
         if op == 'hist':
             index = f', {field("index")}' if name in self.dense else ''
             return f'h_{name}(s, {field("t")}, t + ({int(node["shift"])}){index})'
+        if op in ('prefix_hit', 'prefix_value'):
+            sizes = self.memoized_keys.get(('call_keyed', name))
+            if not sizes:
+                return '0'
+            i = field('index')
+            if op == 'prefix_hit':
+                return f'(0 <= {i} < {sizes[0]} and s.memo_valid_{name}[{i}])'
+            return f's.memo_value_{name}[{i}]'
         if op in ('call_pure', 'call_keyed'):
             args = ''.join(', ' + self.expr(a) for a in node['args'])
             axis = field('t') if op == 'call_pure' else 't'
@@ -329,41 +346,32 @@ class _Emitter:
         return f's.k_{name}'
 
     def statements(self, block, indent):
-        if not block:
-            return [indent + 'pass']
-        lines = []
-        for statement in block:
-            tag = statement['s']
-            if tag == 'if':
-                lines.append(indent + f'if {self.expr(statement["c"])}:')
-                lines.extend(self.statements(statement['then'], indent + '    '))
-                if statement['else']:
-                    lines.append(indent + 'else:')
-                    lines.extend(self.statements(statement['else'], indent + '    '))
-            elif tag in ('let', 'set_param'):
-                prefix = 'l' if tag == 'let' else 'p'
-                lines.append(indent + f'{prefix}_{statement["name"]} = {self.expr(statement["x"])}')
-            elif tag == 'raise':
-                lines.extend([indent + 's.err |= 8', indent + 'if not s.cell_error:',
-                              indent + f'    s.cell_error = {int(statement["cell_id"])}',
-                              indent + 'return 0'])
-            elif tag == 'return':
-                lines.append(indent + 'return ' + self.expr(statement['x']))
-            elif tag == 'range':
-                start = self.expr(statement['start'])
-                stop = self.expr(statement['stop'])
-                lines.append(indent + f'for l_{statement["name"]} in range({start}, {stop}, {statement["step"]}):')
-                lines.extend(self.statements(statement['body'], indent + '    '))
-            elif tag == 'while':
-                lines.append(indent + f'while {self.expr(statement["c"])}:')
-                lines.extend(self.statements(statement['body'], indent + '    '))
-            elif tag == 'eval':
-                lines.append(indent + self.expr(statement['x']))
-            elif tag in ('break', 'continue'):
-                lines.append(indent + tag)
-            else:
-                raise ValueError(f'Unsupported statement {tag}')
-        return lines
+        return render(block, self._statement, indent, self.expr, 'l_')
+
+    def _statement(self, stmt):
+        tag = stmt['s']
+        if tag in ('let', 'set_param'):
+            prefix = 'l' if tag == 'let' else 'p'
+            yield f'{prefix}_{stmt["name"]} = {self.expr(stmt["x"])}'
+        elif tag == 'raise':
+            yield 's.err |= 8'
+            yield 'if not s.cell_error:'
+            yield f'    s.cell_error = {int(stmt["cell_id"])}'
+            yield 'return 0'
+        elif tag in ('return', 'eval'):
+            yield ('return ' if tag == 'return' else '') + self.expr(stmt['x'])
+        elif tag == 'prefix_store':
+            name = stmt['name']
+            sizes = self.memoized_keys.get(('call_keyed', name))
+            if sizes:
+                i = self.expr(stmt['index'])
+                yield f'if 0 <= {i} < {sizes[0]}:'
+                yield f'    s.memo_value_{name}[{i}] = {self.expr(stmt["x"])}'
+                yield f'    s.memo_valid_{name}[{i}] = True'
+        elif tag in ('break', 'continue'):
+            yield tag
+        else:
+            raise ValueError(f'Unsupported statement {tag}')
 
     def function(self, role, cell):
         name = cell['name']
@@ -444,78 +452,61 @@ class _Emitter:
             return f's.r_{name}[t & {self.history[name][1] - 1}]'
         return f's.v_{name}'
 
-    def monthly(self, guarded):
-        name = 'boundary' if guarded else 'interior'
-        lines = [f'cdef inline void {name}(Book *b, i64 nd, State *s, i64 tick) noexcept nogil:', '    cdef i64 t']
-        if self.dense:
-            lines.append('    cdef i64 key')
-        if self.dense_zero_suffix:
-            lines.append('    cdef i64 key_stop')
-        lines.extend(f'    s.done_{c["name"]} = False' for c in self.phases if c['name'] in self.conditional_phases)
-        for phase in self.phases:
-            name, delay = phase['name'], phase['delay']
-            if name in self.conditional_phases:
-                continue
-            lines.append(f'    t = tick - {delay}')
-            indent = '    '
-            if guarded:
-                lines.append(f'    if 0 <= t < {self.phase_end(name)}:')
-                indent += '    '
-            width = self.dense.get(name, {}).get('width')
-            if width:
-                dest = self.dense_row(name)
-                upper = self.dense_zero_suffix.get(name)
-                if upper is None:
-                    stop = width
-                else:
-                    lines.append(f'{indent}key_stop = 1 + max_i(-1, min_i({width - 1}, s.v_{upper}))')
-                    stop = 'key_stop'
-                lines.append(f'{indent}for key in range({stop}):')
-                step, slot, arg = indent + '    ', '[key]', ', key'
-            else:
-                dest = f's.v_{name}'
-                step, slot, arg = indent, '', ''
-            fn = f'bound_input_{name}' if ('phase', name) in self.bound_inputs else f'phase_{name}'
-            lines.append(f'{step}{dest}{slot} = {fn}(b, nd, s, t{arg})')
-            store_history = name in self.history and name not in self.dense_current_ring
-            if store_history:
-                lines.append(f'{step}s.r_{name}[t & {self.history[name][1] - 1}]{slot} = {dest}{slot}')
-            if name in self.dense_zero_suffix:
-                lines.append(f'{indent}if key_stop < {width}:')
-                lines.append(f'{indent}    memset(&{dest}[key_stop], 0, ({width} - key_stop) * sizeof({dest}[0]))')
-                if store_history:
-                    row = f's.r_{name}[t & {self.history[name][1] - 1}]'
-                    lines.append(f'{indent}    memset(&{row}[key_stop], 0, ({width} - key_stop) * sizeof({row}[0]))')
-            if guarded:
-                lines.append('    else:')
-                if width:
-                    lines.append(f'        memset(&{dest}[0], 0, sizeof({dest}))')
-                else:
-                    lines.append(f'        s.v_{name} = 0')
+    def project(self):
+        first = self.plan['month'].get('start')
+        program = _stream_ast(self.phases, self.plan['month']['max_delay'],
+                              self.terminal_reads, self.conditional_phases, first)
+        variables = iterators(program)
+        if first:
+            variables.append(LOOP_PREFIX + 'L')
+        decl = ', '.join(['t', LOOP_PREFIX + 'N', *sorted(variables)])
+        lines = ['', 'cdef void project(Book *b, State *s, i64 nd, i64 horizon, double *out,',
+                 '                  i64 *decisions) noexcept nogil:',
+                 f'    cdef i64 {decl}', '    initialize(b, nd, s, horizon)',
+                 '    if s.err:', '        return', f'    {LOOP_PREFIX}N = s.length']
+        if first:
+            lines.append(f'    {LOOP_PREFIX}L = s.first')
+        lines.extend(render(program, self._operation))
         return lines
 
-    def output_lines(self, kind, fields, guarded):
+    def _operation(self, call):
+        op = call['name']
+        month, *args = call['args']
+        if op == 'Begin':
+            for name in sorted(self.conditional_phases):
+                yield f's.done_{name} = False'
+            return
+        if op == 'Finish':
+            yield f'report_boundary(s, {month}, horizon, out)'
+            yield 'if decisions != NULL:'
+            yield f'    decisions_boundary(s, {month}, horizon, decisions)'
+            return
+        name = self.phases[int(op[1:])]['name']
+        dense = name in self.dense
+        dest = self.dense_row(name) if dense else f's.v_{name}'
+        if op.startswith('Z'):
+            yield f'memset(&{dest}[0], 0, sizeof({dest}))' if dense else f'{dest} = 0'
+            return
+        slot = f'[{args[0]}]' if dense else ''
+        arg = f', {args[0]}' if dense else ''
+        fn = f'bound_input_{name}' if ('phase', name) in self.bound_inputs else f'phase_{name}'
+        yield f't = {month}'
+        yield f'{dest}{slot} = {fn}(b, nd, s, t{arg})'
+        if name in self.history and name not in self.dense_current_ring:
+            mask = self.history[name][1] - 1
+            yield f's.r_{name}[t & {mask}]{slot} = {dest}{slot}'
+
+    def output_lines(self, kind, fields):
         ty = 'double' if kind == 'report' else 'i64'
-        name = f'{kind}_{"boundary" if guarded else "interior"}'
+        name = f'{kind}_boundary'
         lines = ['', f'cdef inline void {name}(State *s, i64 tick, i64 horizon, {ty} *out) noexcept nogil:']
         if not fields:
             return lines + ['    pass']
         for idx, (cell, delay) in enumerate(fields):
-            indent = '    '
-            if guarded:
-                lines.append(f'    if 0 <= tick - {delay} < s.length:')
-                indent += '    '
+            lines.append(f'    if 0 <= tick - {delay} < s.length:')
             op = '+=' if kind == 'report' else '='
-            lines.append(f'{indent}out[{idx} * horizon + tick - {delay}] {op} s.v_{cell}')
+            lines.append(f'        out[{idx} * horizon + tick - {delay}] {op} s.v_{cell}')
         return lines
-
-    @staticmethod
-    def run_tick(guarded):
-        body = 'boundary' if guarded else 'interior'
-        return [f'        {body}(b, nd, s, tick)',
-                f'        report_{body}(s, tick, horizon, out)',
-                '        if decisions != NULL:',
-                f'            decisions_{body}(s, tick, horizon, decisions)']
 
     def preamble(self):
         lines = ['# cython: language_level=3, cdivision=True, boundscheck=False, wraparound=False',
@@ -551,6 +542,9 @@ class _Emitter:
         if len(self.bound_inputs) > 1:
             lines.append('from libc.string cimport memcpy')
         lines.extend(['', 'cdef struct State:', '    i64 length, err, cell_error'])
+        first = plan['month'].get('start')
+        if first:
+            lines.append('    i64 first')
         for cell in plan['constants']:
             name = cell['name']
             lines.append(f'    {TYPES[cell["type"]]} k_{name}')
@@ -589,7 +583,7 @@ class _Emitter:
                 argument = ', i64 key' if width else ''
                 subscript = f'[dense_key(s, key, {width})]' if width else ''
                 lines.extend(['', f'cdef inline {ty} h_{name}(State *s, i64 month, i64 latest{argument}) noexcept nogil:',
-                              f'    if month < 0 or month > latest or latest - month > {depth}:',
+                              f'    if month < {"s.first" if first else "0"} or month > latest or latest - month > {depth}:',
                               '        s.err |= 16', '        return 0',
                               f'    return s.r_{name}[month & {cap - 1}]{subscript}'])
         for role, cells in [('constant', plan['constants']), ('phase', self.phases),
@@ -615,6 +609,10 @@ class _Emitter:
             horizon_value = f'f2i({horizon_value})'
         lines.extend([f'    s.length = {horizon_value}', '    if not 0 <= s.length <= horizon:',
                       '        s.err |= 32', ''])
+        if first:
+            lower = self.constant_reference(first['constant'])
+            lines.extend([f'    s.first = {lower}', '    if not 0 <= s.first <= s.length:',
+                          '        s.err |= 32', ''])
         for (role, name), width in self.bound_inputs.items():
             months = plan['inputs']['T']
             keyed = role == 'call_keyed'
@@ -656,44 +654,11 @@ class _Emitter:
                 lines.extend([f'        bind_input_{name}(&available, row, &state, b.assumption_{name} + row * {width})',
                               f'        available.assumption_{name} = b.assumption_{name}'])
             lines.append('')
-        dmax = plan['month']['max_delay']
-        # Match the reference CPU emitter's cutoff for duplicating the
-        # phase body. Guarding every tick is faster for the larger VA plan.
-        has_interior = len(self.phases) <= MAX_SPLIT_PHASES
-        has_boundary = dmax or not has_interior
-        if has_boundary:
-            lines.extend(self.monthly(True))
-            lines.append('')
-        if has_interior:
-            lines.extend(self.monthly(False))
         report = [(field['cell'], field['delay']) for field in plan['quantities']]
         decisions = [(cell['name'], cell['delay']) for cell in self.decisions]
-        if has_interior:
-            lines.extend(self.output_lines('report', report, False))
-            lines.extend(self.output_lines('decisions', decisions, False))
-        if has_boundary:
-            lines.extend(self.output_lines('report', report, True))
-            lines.extend(self.output_lines('decisions', decisions, True))
-        indices = 'tick, first, last' if has_interior and dmax else 'tick'
-        lines.extend(['', 'cdef void project(Book *b, State *s, i64 nd, i64 horizon, double *out,',
-                      '                  i64 *decisions) noexcept nogil:',
-                      f'    cdef i64 {indices}',
-                      '    initialize(b, nd, s, horizon)', '    if s.err:', '        return'])
-        if not has_interior:
-            lines.append(f'    for tick in range(s.length + {dmax}):')
-            lines.extend(self.run_tick(True))
-        elif dmax:
-            lines.extend([f'    first = {dmax}',
-                          '    last = max(first, s.length)',
-                          '    for tick in range(first):'])
-            lines.extend(self.run_tick(True))
-            lines.append('    for tick in range(first, last):')
-            lines.extend(self.run_tick(False))
-            lines.append(f'    for tick in range(last, s.length + {dmax}):')
-            lines.extend(self.run_tick(True))
-        else:
-            lines.append('    for tick in range(s.length):')
-            lines.extend(self.run_tick(False))
+        lines.extend(self.output_lines('report', report))
+        lines.extend(self.output_lines('decisions', decisions))
+        lines.extend(self.project())
         # Keep the native kernel separate from the Python wrappers. Inlining
         # it into both entry points hurt register allocation on large books.
         lines.extend(['', 'ctypedef void (*ProjectionFn)(Book *, State *, i64, i64, double *, i64 *) noexcept nogil',
@@ -844,6 +809,12 @@ def stage_prepared_loop(spec_file, model_path, units, model_spec, sampled_model)
         plan_path = spec_dir / model_spec['plan']
         plan = json.loads(plan_path.read_text(encoding='utf-8'))
         arithmetic = spec_dir / model_spec['arithmetic_header']
+    if planned and plan.get("mode") != "demand":
+        if plan.get("scheduler") != "isl":
+            raise ValueError("Missing ISL monthly schedule")
+        if any("reads" not in c for c in plan["month"]["cells"]):
+            raise ValueError("Missing ISL phase dependencies")
+        plan["isl_prefixes"] = list(lower_prefixes(plan))
     _validate(plan, model_spec)
     emitter = _emitter(plan, model_spec, space_module, space_class)
     filename = '_mx_prepared_loop.pyx'
@@ -864,25 +835,41 @@ def stage_prepared_loop(spec_file, model_path, units, model_spec, sampled_model)
 
 
 def _uses_floating_power(node):
-    if isinstance(node, dict):
-        return (node.get("op") == "pow" and node.get("type") == "f64"
-                or any(map(_uses_floating_power, node.values())))
-    if isinstance(node, list):
-        return any(map(_uses_floating_power, node))
-    return False
+    return any(n.get("op") == "pow" and n.get("type") == "f64" for n in _schedule_nodes(node))
 
 
 def _is_identifier(value):
     return isinstance(value, str) and re.fullmatch(r'[A-Za-z_][A-Za-z_0-9]*', value) is not None
 
 
+def _check_helper_calls(plan):
+    """A fixed report must not delegate a recursive cycle to a helper."""
+    graph = nx.DiGraph()
+    for role, cells in (("call_pure", plan["pure_functions"]), ("call_keyed", plan["keyed_functions"]),
+                        ("const_ref", plan["constants"]), ("cur", plan["month"]["cells"])):
+        for cell in cells:
+            for n in _schedule_nodes(cell["stmts"]):
+                if n.get("op") in ("call_pure", "call_keyed", "const_ref", "cur"):
+                    graph.add_edge((role, cell["name"]), (n["op"], n["name"]))
+    if not nx.is_directed_acyclic_graph(graph):
+        names = [entry[0][1] for entry in nx.find_cycle(graph)]
+        raise ValueError("Recursive fixed-report calls: " + " -> ".join(names + names[:1]))
+
+
 def _validate(plan, spec):
     if (plan.get('format') != 'lifelib-loop-schedule' or plan.get('version') != 1
-            or plan.get('levels') or plan['month'].get('start')):
-        raise ValueError('Expected a lifelib version 1 monthly schedule starting at month zero')
+            or plan.get('levels')):
+        raise ValueError('Expected a lifelib version 1 monthly schedule')
+    first = plan['month'].get('start')
+    if first and (plan.get('scheduler') != 'isl' or plan['month']['max_delay']
+                  or not any(c['name'] == first['constant'] and c['type'] == 'i64'
+                             for c in plan['constants'])):
+        raise ValueError('A nonzero start needs an integer Cell and a zero-delay ISL schedule')
     def integer(value):
         return type(value) is int and 0 <= value < 2**31
 
+    if plan.get("scheduler") == "isl":
+        _check_helper_calls(plan)
     fields = plan['inputs']['fields']
     if not integer(plan['inputs']['T']) or not plan['inputs']['T'] or not plan['quantities']:
         raise ValueError('Prepared schedule requires a positive horizon and at least one quantity')
@@ -907,8 +894,8 @@ def _validate(plan, spec):
         delay = cell['delay']
         if not integer(delay) or delay > dmax:
             raise ValueError(f'Invalid delay for {cell["name"]}')
-        if 'ring_size' in cell:
-            size, depth = cell['ring_size'], cell['ring_depth']
+        if 'ring_size' in cell or 'ring_depth' in cell:
+            size, depth = cell.get('ring_size'), cell.get('ring_depth')
             if (not integer(size) or not integer(depth) or size <= depth or size & (size - 1)):
                 raise ValueError(f'Invalid history ring for {cell["name"]}')
         if 'dense' in cell and (not integer(cell['dense']['width']) or not cell['dense']['width']):
@@ -919,21 +906,14 @@ def _validate(plan, spec):
         if quantity['delay'] != phases[quantity['cell']]['delay']:
             raise ValueError(f'Unexpected output delay for {quantity["name"]}')
 
-    def check_names(node):
-        if isinstance(node, dict):
-            for key, value in node.items():
-                if key in ('name', 'cell', 'constant') and not _is_identifier(value):
-                    raise ValueError(f'Invalid prepared schedule identifier {value!r}')
-                if key == 'params' and not all(map(_is_identifier, value)):
-                    raise ValueError('Invalid prepared schedule parameter names')
-                check_names(value)
-        elif isinstance(node, list):
-            for value in node:
-                check_names(value)
-
     for block in (fields, plan['constants'], list(phases.values()), plan['pure_functions'],
                   plan['keyed_functions'], plan['horizon']):
-        check_names(block)
+        for node in _schedule_nodes(block):
+            for key in ('name', 'cell', 'constant'):
+                if key in node and not _is_identifier(node[key]):
+                    raise ValueError(f'Invalid prepared schedule identifier {node[key]!r}')
+            if not all(map(_is_identifier, node.get('params', ()))):
+                raise ValueError('Invalid prepared schedule parameter names')
     for name in (*spec.get('refs', {}), *spec.get('math_refs', ()), *spec.get('input_counts', {}),
                  spec.get('data_ref', 'data'),
                  spec.get('row_count_cell', 'model_point_table')):

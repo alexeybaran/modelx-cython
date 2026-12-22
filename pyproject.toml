@@ -23,6 +23,8 @@ dependencies = [
     "setuptools",
     "MonkeyType",
     "numpy",
+    "islpy>=2024.2",
+    "networkx>=2.8",
 ]
 license = { text = "LGPLv3" }
 

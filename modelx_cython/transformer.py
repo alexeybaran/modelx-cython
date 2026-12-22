@@ -63,7 +63,8 @@ from libcst.metadata import ParentNodeProvider, ScopeProvider, GlobalScope, Clas
 from modelx_cython.parser import ParentScopeAddin
 from modelx_cython.builder import ModuleInfo, CombinedCellsInfo
 from modelx_cython.cache_entries import inline_cache_entries
-from modelx_cython.loops import MAX_SPLIT_PHASES, StepBody
+from modelx_cython._isl import LOOP_PREFIX, iterators, render
+from modelx_cython.loops import StepBody
 from modelx_cython.powers import rewrite_powers
 
 from modelx_cython.consts import (
@@ -504,7 +505,7 @@ class ModuleTransformer(m.MatcherDecoratableTransformer, ParentScopeAddin):
         self._cells_kinds = cells_kinds or {}
         self._ref_kinds = ref_kinds or {}
         self._cell_loops = {
-            cls: {name: loop for loop in loops for name in loop.delays}
+            cls: {name: loop for loop in loops for name in loop.locals}
             for cls, loops in module.loops.items()
         }
 
@@ -572,89 +573,42 @@ class ModuleTransformer(m.MatcherDecoratableTransformer, ParentScopeAddin):
                 yield self._loop_fill(cls_name, loop, methods)
 
     def _loop_fill(self, cls_name, loop, methods):
-        guarded, interior = [], []
         locked = self.module.classes[cls_name].is_locked
-        max_delay = max(loop.delays.values())
-        split = 0 < max_delay < loop.size and len(loop.delays) <= MAX_SPLIT_PHASES
-        has_interior = split or max_delay == 0
-        # The inlined formulas share one function scope. Give each phase
-        # its own locals and rename the axis away from builtins like range.
-        prefix = GLOBAL_PREF + "loop_"
-        tick, stop, start, index = (prefix + name for name in ("tick", "stop", "start", "index"))
-        previous = {name: tuple(f"{prefix}prev_{i}_{age}" for age in range(depth))
-                    for i, (name, depth) in enumerate(loop.local_history.items()) if has_interior}
-        current = {name: f"{prefix}current_{i}" for i, name in enumerate(previous)}
-        for i, (name, delay) in enumerate(loop.delays.items()):
-            formula = methods[FORMULA_PREF + name]
-            names = {local: f"{prefix}local_{i}_{local}" for local in loop.locals[name]}
-            names[loop.axis] = index
-            if has_interior:
-                interior.append(self._loop_step(
-                    formula, loop, name, tick, locked, names, current.get(name), previous))
-            if max_delay:
-                step = self._loop_step(formula, loop, name, tick, locked, names)
-                guarded.append(f"if {delay} <= {tick} < {loop.size + delay}:\n"
-                               + textwrap.indent(step, " " * 4))
-
+        start, stop, index = (LOOP_PREFIX + key for key in ("start", "stop", "index"))
         index_type = f"{CY_MOD}.{CY_INT_T_P}"
         source = textwrap.dedent(f"""\
             @{CY_MOD}.cfunc
             def {loop.fill}({MX_SELF}: {cls_name}, {stop}: {index_type}) -> {CY_MOD}.{CY_BOOL_T}:
                 if type({MX_SELF}) is not {cls_name}:
                     return False
-                {tick}: {index_type}
                 {index}: {index_type}
                 {start}: {index_type} = {MX_SELF}.{loop.cursor}
+                if {stop} <= {start}:
+                    return True
             """)
-        for name, prior in previous.items():
-            value_type = self.module.classes[cls_name].cells[name].get_rettype_expr()
-            source += f"    {current[name]}: {value_type}\n"
-            sources = (current[name], *prior[:-1])
-            for dest, old in zip(reversed(prior), reversed(sources)):
-                source += f"    {dest}: {value_type}\n"
-                interior.append(f"{dest} = {old}\n")
+        for variable in iterators(loop.program):
+            source += f"    {variable}: {index_type}\n"
+        bodies = {}
+        for i, (name, local_names) in enumerate(loop.locals.items()):
+            # A user node is one inlined Cell. Keep each formula's locals separate.
+            names = {key: f"{LOOP_PREFIX}local_{i}_{key}" for key in local_names}
+            names[loop.axis] = index
+            target = cst.parse_expression(f"{MX_SELF}.{VAR_PREF}{name}[{index}]")
+            formula = methods[FORMULA_PREF + name]
+            body = formula.body.visit(StepBody(loop, target, names))
+            if isinstance(body, cst.SimpleStatementSuite):
+                body = cst.IndentedBlock((cst.SimpleStatementLine(body.body),))
+            bodies[name] = self._module_node.code_for_node(cst.While(cst.Name("True"), body))
+            if locked:
+                flag = f"{MX_SELF}.{HAS_PREF}{name}[{index}]"
+                bodies[name] += self._publish_flag(flag, locked=True) + "\n"
+        def invoke(call):
+            yield f"{index} = {call['args'][0]}"
+            yield from bodies[call['name']].splitlines()
 
-        # Like the reference Month/MonthG split, only the prologue and
-        # drain need the per-phase domain checks. Keep large kernels small.
-        middle_start = f"max({start}, {max_delay})" if split else start
-        if max_delay == 0:
-            ranges = [(start, stop, interior)]
-        elif split:
-            ranges = [(start, f"min({stop}, {max_delay})", guarded),
-                      (middle_start, f"min({stop}, {loop.size})", interior),
-                      (f"max({start}, {loop.size})", stop, guarded)]
-        else:
-            ranges = [(start, stop, guarded)]
-        for first, last, steps in ranges:
-            if steps is interior:
-                for name, prior in previous.items():
-                    delay = loop.delays[name]
-                    for age, slot in enumerate(prior, 1):
-                        source += (f"    {index} = {first} - {delay + age}\n"
-                                   f"    {slot} = ({MX_SELF}.{VAR_PREF}{name}[{index}]\n"
-                                   f"        if 0 <= {index} < {loop.size} else 0)\n")
-            source += f"    for {tick} in range({first}, {last}):\n"
-            source += textwrap.indent("".join(steps), " " * 8)
+        source += "\n".join(render(loop.program, invoke)) + "\n"
         source += f"    {MX_SELF}.{loop.cursor} = {stop}\n    return True\n"
         return cst.parse_statement("\n" + source, config=self._module_node.config_for_parsing)
-
-    def _loop_step(self, formula, loop, name, tick, locked, names, current=None, previous=()):
-        delay = loop.delays[name]
-        index = tick if delay == 0 else f"{tick} - {delay}"
-        coord = names[loop.axis]
-        cached = f"{MX_SELF}.{VAR_PREF}{name}[{coord}]"
-        target = cst.parse_expression(current or cached)
-        body = formula.body.visit(StepBody(self._module_node, loop, name, target, names, previous))
-        if isinstance(body, cst.SimpleStatementSuite):
-            body = cst.IndentedBlock((cst.SimpleStatementLine(body.body),))
-        statement = cst.While(cst.Name("True"), body)
-        step = f"{coord} = {index}\n" + self._module_node.code_for_node(statement)
-        if current:
-            step += f"{cached} = {current}\n"
-        if locked:
-            flag = f"{MX_SELF}.{HAS_PREF}{name}[{coord}]"
-            step += self._publish_flag(flag, locked=True) + "\n"
-        return step
 
     def leave_ClassDef(
         self, original_node: ClassDef, updated_node: ClassDef
@@ -1085,8 +1039,7 @@ class ModuleTransformer(m.MatcherDecoratableTransformer, ParentScopeAddin):
                         scheduled_hit = ""
                         loop = self._cell_loops.get(cls_name, {}).get(meth_name)
                         if loop:
-                            delay = loop.delays[meth_name]
-                            tick = f"{loop.axis} + {delay}" if delay else loop.axis
+                            tick = loop.axis
                             scheduled = textwrap.dedent(f"""\
                                 if {loop.fill}({MX_SELF}, {tick} + 1):
                                     return {v_expr}

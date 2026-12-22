@@ -90,7 +90,7 @@ def inline_cache_entries(module, info):
             body.append(node)
             continue
         cls = info.classes[node.name.value]
-        scheduled = {name for loop in info.loops.get(cls.name, ()) for name in loop.delays}
+        scheduled = {name for loop in info.loops.get(cls.name, ()) for name in loop.locals}
         eligible = {name for name, cell in cls.cells.items() if name not in scheduled and _eligible(cell)}
         methods = {}
         entries = {}

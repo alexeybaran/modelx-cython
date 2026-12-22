@@ -2,6 +2,7 @@
 
 import ast
 from copy import deepcopy
+import hashlib
 import json
 import logging
 import math
@@ -15,26 +16,61 @@ import numpy as np
 from modelx_cython.consts import MX_SELF, SPACE_PARAMS
 
 
-_REFERENCE = "04ed423a047a0e8154727513223024a58da04fbe"
 _logger = logging.getLogger(__name__)
 
 
-def _read(path):
-    return json.loads(path.read_text(encoding="utf-8"))
+# Identify the planner by the sources it loads, including uncommitted patches.
+_ISL_SOURCES = (
+    "authoring-trial/lower.py",
+    "authoring-trial/py/model.py",
+    "end-to-end-trial/py/compiler.py",
+    "end-to-end-trial/py/models.py",
+    "gpu-pilot/backends/cpp/gen.py",
+    "gpu-pilot/backends/cpp/pyrt.h",
+    "gpu-pilot/backends/reference/precision.py",
+    "gpu-pilot/looptool/__init__.py",
+    "gpu-pilot/looptool/absint.py",
+    "gpu-pilot/looptool/emit_cs.py",
+    "gpu-pilot/looptool/emit_cuda.py",
+    "gpu-pilot/looptool/emit_ilgpu.py",
+    "gpu-pilot/looptool/export_schedule.py",
+    "gpu-pilot/looptool/model.py",
+    "gpu-pilot/looptool/schedule.py",
+    "gpu-pilot/looptool/stable_forms.py",
+    "next/acceptance.py",
+    "next/regression.py",
+    "verified/derive.py",
+    "verified/experiment.py",
+    "verified/oracle.py",
+    "verified/strict/check.py",
+)
+_ISL_DIGEST = "05707f69cd4c0b018acd40381b586ac2d245568a6c7c8700a0769b186ac686ae"
 
 
 def _checkout(spec_dir, options):
-    root = (spec_dir / options["reference_checkout"]).resolve()
-    try:
-        head = subprocess.run(
-            ["git", "-C", str(root), "rev-parse", "HEAD"],
-            capture_output=True, text=True, check=True,
-        ).stdout.strip()
-    except (OSError, subprocess.CalledProcessError) as exc:
-        raise ValueError(f"Cannot read the monthly planner checkout at {root}") from exc
-    if head != _REFERENCE:
-        raise ValueError(f"The monthly planner expects lifelib {_REFERENCE}, found {head}")
-    return root / "devnotes/platform-study"
+    study = (spec_dir / options["reference_checkout"]).resolve() / "devnotes/platform-study"
+    digest = hashlib.sha256()
+    for name in _ISL_SOURCES:
+        path = study / name
+        if not path.is_file():
+            raise ValueError(f"Missing monthly planner input {path}")
+        digest.update(path.read_text(encoding="utf-8").encode())
+    if digest.hexdigest() != _ISL_DIGEST:
+        raise ValueError(f"Expected the pinned ISL planner sources in {study}")
+    return study
+
+
+def _names(options, key, description):
+    names = options.get(key, ())
+    if not isinstance(names, (list, tuple)) or any(not isinstance(n, str) for n in names):
+        raise ValueError(f"planner.{key} must list {description}")
+    return names
+
+
+def _instances(cells):
+    """Specialized instances retain the original formula and parameter names."""
+    for cell in cells:
+        yield cell["formula"].partition("(")[0].removeprefix("def "), cell
 
 
 class _Unbind(ast.NodeTransformer):
@@ -225,9 +261,7 @@ def create_plan(spec_dir, spec, unit, space_class, model):
     bind_horizon = options.get('bind_horizon', False)
     if type(bind_horizon) is not bool:
         raise ValueError('planner.bind_horizon must be a Boolean')
-    bound_cells = options.get('bind_policy_cells', ())
-    if not isinstance(bound_cells, (list, tuple)) or any(not isinstance(n, str) for n in bound_cells):
-        raise ValueError('planner.bind_policy_cells must list parameterless Cells')
+    bound_cells = _names(options, "bind_policy_cells", "parameterless Cells")
     bound_fields = {}
     for cell in (*bound_cells, *((horizon,) if bind_horizon else ())):
         if cell not in nodes or len(nodes[cell].args.args) != 1:
@@ -240,10 +274,7 @@ def create_plan(spec_dir, spec, unit, space_class, model):
         ).body
         nodes[cell] = formula
     dense_phases = {}
-    dense_cells = options.get("dense_phases", ())
-    if not isinstance(dense_cells, (list, tuple)) or any(not isinstance(n, str) for n in dense_cells):
-        raise ValueError("planner.dense_phases must list Cells with a dense integer key")
-    for name in dense_cells:
+    for name in _names(options, "dense_phases", "Cells with a dense integer key"):
         names = tuple(p.arg for p in nodes[name].args.args[1:]) if name in nodes else ()
         sizes = cls.cells_arg_sizes.get(names)
         if len(names) != 2 or names[0] != axis or not sizes or sizes[1] < 1:
@@ -251,6 +282,11 @@ def create_plan(spec_dir, spec, unit, space_class, model):
         dense_phases[name] = dict(name=names[1], width=sizes[1])
     script = Path(__file__).with_name("_reference_planner.py")
     roots = [horizon, *(call[0] for call in results["calls"].values())]
+    first = options.get("start_cell")
+    if first is not None:
+        if not isinstance(first, str) or first not in nodes or len(nodes[first].args.args) != 1:
+            raise ValueError("start_cell must name a parameterless Cell")
+        roots.append(first)
     formulas, data_names = _extract(nodes, roots, data_ref)
     data = getattr(space, data_ref)
     results["points"] = len(getattr(data, spec.get("row_count_cell", "model_point_table"))())
@@ -258,6 +294,17 @@ def create_plan(spec_dir, spec, unit, space_class, model):
     for field in bound_fields.keys() & data_names:
         data_values[field] = dict(kind='array', dtype='int64', shape=[results['points']])
     formulas, input_counts = _fold_input_counts(formulas, data_values, attributes, options.get('input_counts', ()))
+    # A two- or higher-dimensional Cell may have a dense first key plus
+    # finite timing labels. Require a verified width from a bound Data input.
+    axes = options.get("dense_input_axes", {})
+    if not isinstance(axes, dict) or not all(isinstance(v, str) for v in axes.values()):
+        raise ValueError("dense_input_axes must map Cell names to bound count names")
+    for name, count in axes.items():
+        args = nodes[name].args.args[1:] if name in nodes else []
+        if (len(args) < 2 or args[0].arg != axis or count not in input_counts
+                or input_counts[count] <= 0):
+            raise ValueError(f"Invalid dense input axis for {name!r}")
+        dense_phases[name] = dict(name=args[1].arg, width=input_counts[count])
     refs, ref_specs, math_refs = {}, {}, []
     for name in cls.refs:
         if name in (data_ref, params[0]):
@@ -269,66 +316,54 @@ def create_plan(spec_dir, spec, unit, space_class, model):
         if encoded is not None:
             refs[name], ref_specs[name] = value, encoded
     request = dict(study=str(study), space=spec["space"], item_param=params[0],
-                   time_param=axis, horizon_cell=horizon, formulas=formulas, refs=ref_specs,
+                   time_param=axis, horizon_cell=horizon, start_cell=first, formulas=formulas, refs=ref_specs,
                    data=data_values, results=results, math_refs=math_refs, dense_phases=dense_phases)
     with TemporaryDirectory(prefix="mx2cy-monthly-") as work:
         result = subprocess.run([sys.executable, "-I", str(script), work],
                                 input=json.dumps(request), capture_output=True, text=True)
         if result.returncode:
             raise ValueError(f"Monthly planner failed for {spec['space']}:\n{result.stderr.strip()}")
-        plan = _read(Path(work) / "schedule/model.json")
+        plan = json.loads((Path(work) / "schedule/model.json").read_text(encoding="utf-8"))
     if plan.get("mode") == "demand":
+        if options.get("require_isl") or first is not None:
+            raise ValueError(f"Fixed ISL report unavailable: {plan.get('fallback_reason')}")
         _logger.info("Planned %d runtime-keyed Cells for %s", len(plan["demand_cells"]), spec["space"])
     else:
         _logger.info("Planned %d monthly phases for %s", len(plan["month"]["cells"]), spec["space"])
     arithmetic = study / "gpu-pilot/backends/cpp/pyrt.h"
-    memoized = options.get('memoized_keys', ())
-    if not isinstance(memoized, (list, tuple)) or any(not isinstance(n, str) for n in memoized):
-        raise ValueError('planner.memoized_keys must list Cells with dense integer keys')
-    for cell in plan['keyed_functions']:
-        # A specialized instance keeps the original parameter names and
-        # shares their normal Cell cache bounds.
-        source = cell['formula'].partition('(')[0].removeprefix('def ')
-        if source in memoized and cell['abi'] and all(kind == 'i64' for kind in cell['abi']):
-            sizes = cls.cells_arg_sizes.get(tuple(cell['params']))
-            if sizes:
-                cell['memo_shape'] = list(sizes)
-    for cell in plan['pure_functions']:
-        source = cell['formula'].partition('(')[0].removeprefix('def ')
+    memoized = _names(options, "memoized_keys", "Cells with dense integer keys")
+    monthly = set(_names(options, "bind_monthly_inputs", "independent monthly Cells"))
+    bound = set()
+    for source, cell in _instances(plan["pure_functions"]):
         if source in memoized:
-            original_params = tuple(arg.arg for arg in nodes[source].args.args[1:])
-            sizes = cls.cells_arg_sizes.get(original_params)
-            if not cell['params'][1:] or sizes:
-                cell['memo_shape'] = [sizes[original_params.index(param)] for param in cell['params'][1:]]
-    assumptions = options.get('bind_monthly_inputs', ())
-    if not isinstance(assumptions, (list, tuple)) or any(not isinstance(n, str) for n in assumptions):
-        raise ValueError('planner.bind_monthly_inputs must list independent monthly Cells')
-    found = set()
-    for cell in plan['pure_functions']:
-        source = cell['formula'].partition('(')[0].removeprefix('def ')
-        if source in assumptions and len(cell['params']) == 1:
-            cell['bind_monthly'] = True
-            found.add(source)
-    phase_inputs = set(assumptions) - found
-    for cell in plan['month']['cells']:
-        source = cell['formula'].partition('(')[0].removeprefix('def ')
+            original = tuple(arg.arg for arg in nodes[source].args.args[1:])
+            sizes = cls.cells_arg_sizes.get(original)
+            keys = cell["params"][1:]
+            if not keys or sizes:
+                cell["memo_shape"] = [sizes[original.index(key)] for key in keys]
+        if source in monthly and len(cell["params"]) == 1:
+            cell["bind_monthly"] = True
+            bound.add(source)
+    # Prefer pure instances. Bind *all* matching phases for remaining names.
+    phase_inputs = monthly - bound
+    for source, cell in _instances(plan["month"]["cells"]):
         if source in phase_inputs:
-            cell['bind_monthly'] = True
-            found.add(source)
-    if missing := set(assumptions) - found:
+            cell["bind_monthly"] = True
+            bound.add(source)
+    if missing := monthly - bound:
         raise ValueError(f'Monthly inputs require independent scalar Cells: {", ".join(sorted(missing))}')
-    keyed_inputs = options.get('bind_keyed_inputs', ())
-    if not isinstance(keyed_inputs, (list, tuple)) or any(not isinstance(n, str) for n in keyed_inputs):
-        raise ValueError('planner.bind_keyed_inputs must list independent integer-keyed Cells')
-    found = set()
-    for cell in plan['keyed_functions']:
-        source = cell['formula'].partition('(')[0].removeprefix('def ')
-        if source in keyed_inputs and cell['abi'] == ['i64']:
-            sizes = cls.cells_arg_sizes.get(tuple(cell['params']))
-            if sizes:
-                cell['bind_keys'] = sizes[0]
-                found.add(source)
-    if missing := set(keyed_inputs) - found:
+    keyed = set(_names(options, "bind_keyed_inputs", "independent integer-keyed Cells"))
+    bound = set()
+    for source, cell in _instances(plan["keyed_functions"]):
+        if source not in memoized and source not in keyed:
+            continue
+        sizes = cls.cells_arg_sizes.get(tuple(cell["params"]))
+        if sizes and source in memoized and cell["abi"] and all(kind == "i64" for kind in cell["abi"]):
+            cell["memo_shape"] = list(sizes)
+        if sizes and source in keyed and cell["abi"] == ["i64"]:
+            cell["bind_keys"] = sizes[0]
+            bound.add(source)
+    if missing := keyed - bound:
         raise ValueError(f'Keyed inputs require a sized integer key: {", ".join(sorted(missing))}')
     bind_math = plan.get("mode") == "demand" or plan.get("structured_control")
     return plan, dict(spec, refs=refs, attribute_inputs=attributes,

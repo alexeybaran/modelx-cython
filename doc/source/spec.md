@@ -83,10 +83,11 @@ declared range raises {py:exc}`IndexError`.
 
 The translator automatically schedules eligible recurrences among cached
 scalar cells with one integer parameter. It uses the inferred C types and
-the bounds from `cells_param_size`. Formula branches still determine the
-value at each index, and reads of future indices can delay the calling
-cell's computation. Dependencies the translator cannot schedule use the
-usual checked cell calls.
+the bounds from `cells_param_size`. ISL builds a schedule from guarded
+integer index dependencies and emits the additional work for each cache
+fill. A future read can require computing part of a later index first.
+The translator checks strict precedence of the dependencies. Unsupported
+dependencies and guards keep the usual checked Cell calls.
 
 Set `loop_axis` to the parameter name to allow the schedule to use typed
 scalar references and space parameters. Scheduled cells can fill earlier
@@ -104,14 +105,15 @@ into the model package. Use the schedule produced from the same formulas
 and specialized refs as the exported model. The schedule specifies the
 typed phases, delays, history windows, keyed functions, and report columns.
 This option supports binary64 reports for a single unlocked top-level
-space with a zero-based horizon.
+space. Reports use a zero-based output array even when the first active
+index is positive.
 
 | Key | Value |
 | --- | --- |
 | `space` | Name of the exported top-level space, such as `Projection`. |
 | `plan` | Path to the prepared schedule JSON, relative to the spec file or absolute. Supply this or `planner`. |
 | `planner` | Options for generating the schedule during translation. |
-| `arithmetic_header` | Path to the schedule producer's native arithmetic header, such as `pyrt.h` from lifelib 04ed423a. |
+| `arithmetic_header` | Path to the schedule producer's native arithmetic header, such as `pyrt.h` from the patched lifelib checkout. |
 | `source_sha256` | SHA-256 of the UTF-8 text of the original exported `_mx_classes.py`, with newlines normalized to LF. |
 | `refs` | Map of specialized space refs to the scalar or tuple values used when preparing the plan. |
 | `data_ref` | Space ref that holds the compiled Data space. Defaults to `data`. |
@@ -138,8 +140,10 @@ leading axis for policy rows. `QUANTITIES` and `DECISIONS` give the column
 names in schedule order.
 
 To generate the plan during `mx2cy` translation, provide a local lifelib
-checkout at commit `04ed423a047a0e8154727513223024a58da04fbe`. The
-planner requires Python 3.9 or later.
+checkout based on `04ed423a047a0e8154727513223024a58da04fbe` with the
+companion ISL planner patch. The translator verifies the planner source
+digest. Install `islpy` and `networkx` in the same Python environment as
+`mx2cy` because the planner runs in an isolated Python process.
 
 ```python
 {
@@ -147,6 +151,7 @@ planner requires Python 3.9 or later.
         "space": "Projection",
         "planner": {
             "reference_checkout": "../lifelib",
+            "require_isl": True,
             "months": 120,
             "quantities": {"balance": "balance", "death_claims": ["claims", "DEATH"]},
         },
@@ -165,6 +170,12 @@ Specify `months` and `quantities` in the planner mapping. Quantity values may
 name a Cell, such as `"balance"`, or give a Cell and its extra arguments,
 such as `["claims", "DEATH"]`. String arguments name space refs.
 `axis` defaults to `"t"` and `horizon_cell` defaults to `"proj_len"`.
+The optional `start_cell` names a parameterless Cell for the inclusive
+first index. The horizon is exclusive. This option requires a fixed
+schedule without delayed phases. For example, a quarterly report can
+use `axis="k"` and bounds from two quarter-index Cells. Entries outside
+the active interval remain zero. Set `require_isl=True` to fail translation
+if a fixed schedule is unavailable.
 The exported space must have one item parameter. Apply model-specific
 formula changes in the source model before exporting it for translation.
 
@@ -174,6 +185,54 @@ Data space. `dense_phases` optionally lists monthly Cells with one extra
 integer key. Each uses the existing `cells_param_size` extent for that key.
 The Cell must be defined throughout that extent because the schedule
 evaluates the whole row each month.
+
+Use `dense_input_axes` to take the width of the first extra key from
+a verified positive count. Additional finite labels are specialized.
+For example, the VA report uses the following planner settings.
+
+```python
+{
+    "input_counts": ["fund_sub_count_max"],
+    "dense_input_axes": {
+        "sa_pos": "fund_sub_count_max",
+        "sa_pos_at": "fund_sub_count_max",
+    },
+    "require_isl": True,
+}
+```
+
+All three front ends submit an iteration domain and producer-to-consumer
+dependencies to `modelx_cython._isl.Program.lower`. The compiler verifies the
+complete execution order before subtracting cached or deferred work. It decodes
+the resulting ISL tree into ranges, branches and statement calls. One renderer
+emits those controls for all three front ends.
+
+- Scalar Cells request a larger prefix of their bounded cache. The compiler
+  computes the exact dependencies of both the requested and completed
+  prefixes. If ISL cannot prove the closure, the checked Cell path remains.
+- Guarded single-key recurrences with a unit predecessor can resume at
+  a cached value or a restart. A helper can delegate a step to another
+  function at the same key. The compiler verifies that the step has
+  no same-key cycle. It emits the final step separately to avoid computing
+  the maximum key plus one.
+- A prepared report uses one streaming clock so its history buffers stay
+  bounded. ISL solves delays and same-tick precedence. The report supplies
+  that order to the same lowering pass, with zero writes at the boundaries
+  and any guarded phases deferred until their first read.
+
+Each new monthly phase records its `reads` as triples of producer name,
+minimum offset and maximum offset relative to the consumer month. The
+emitter checks the full schedule against these intervals and verifies
+history capacity before generating the loop. Older external plans without
+read metadata cannot receive the same dependency checks.
+
+Direct use of lifelib's `looptool` requires the matching modelx-cython
+package. The isolated planner stages the same scheduling module in its
+temporary directory. The compiled projection has no ISL calls.
+
+A fixed report must have an acyclic native helper graph after keyed
+prefix lowering. Decision column order can vary between schedules.
+Match columns using `DECISIONS`.
 
 `memoized_keys` optionally lists Cells to cache per policy in a fixed
 schedule. Eligible Cells use integer keys covered by `cells_param_size`.
