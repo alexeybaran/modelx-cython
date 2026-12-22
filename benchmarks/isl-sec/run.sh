@@ -32,6 +32,15 @@ patch --batch -d "$ISLMC" -p1 --fuzz=0 < compiler/modelx-cython.patch
 patch --batch -d "$ISLPLAN" -p1 --fuzz=0 < compiler/lifelib.patch
 cp -r "$ISLMC" "$PREVMC"
 patch --batch --reverse -d "$PREVMC" -p1 --fuzz=0 < compiler/from-7cd57ee-kit.patch
+# An optional working compiler can be checked against the pinned generated
+# source and numerical evidence while the original and prior builds stay pinned.
+if [[ -n "${ISLMC_CANDIDATE:-}" ]]; then
+    [[ "$ISLMC_CANDIDATE" == /* && -f "$ISLMC_CANDIDATE/modelx_cython/_isl.py" ]] || {
+        echo 'ISLMC_CANDIDATE must be an absolute compiler checkout path.'
+        exit 1
+    }
+    cp -r "$ISLMC_CANDIDATE/modelx_cython/." "$ISLMC/modelx_cython/"
+fi
 echo "Running compiler checks in $WORK"
 (
     export PYTHONPATH="$ISLMC:$ISLPLAN/devnotes/platform-study/gpu-pilot:$PYTHONPATH"

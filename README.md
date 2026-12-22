@@ -4,6 +4,10 @@
 
 This branch contains the shared ISL compiler and the [reproducible 19-model SEC comparison](benchmarks/isl-sec/README.md). See the [per-product results](benchmarks/isl-sec/modelx-isl-pipeline.md) and [companion lifelib planner](https://github.com/alexeybaran/lifelib/tree/codex/unified-isl-sec). Verify the saved results with `python3.12 benchmarks/isl-sec/verify_results.py` or rebuild both loops with `bash benchmarks/isl-sec/reproduce.sh`.
 
+## Generic ISL prepared reports
+
+Select modelx Cell outputs and compile their dependencies into an opt-in native report. See the [generic planner specification and benchmark](benchmarks/isl-generic/README.md).
+
 **Important:**
 modelx-cython is currently highly experimental and is released only for early adopters with advanced software engineering skills to explore its capability.
 

@@ -780,6 +780,11 @@ def _emitter(plan, spec, space_module, space_class):
 
 def stage_prepared_loop(spec_file, model_path, units, model_spec, sampled_model):
     """Stage a supplied or generated schedule alongside the normal extensions."""
+    planner = model_spec.get("planner", {})
+    if planner.get("kind") == "generic":
+        from modelx_cython.loop_compiler import stage_generic_report
+
+        return stage_generic_report(model_path, units, planner)
     spec_dir = Path(spec_file).resolve().parent
     space = model_spec['space']
     if not _is_identifier(space):

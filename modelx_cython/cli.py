@@ -371,7 +371,8 @@ def main_handler(args: argparse.Namespace, stdout: IO[str], stderr: IO[str]) -> 
             u.abs_init_path.write_text("from . cimport _mx_classes", encoding="utf-8")
             modules.append(u.rel_src_path)
 
-        create_setup(model_name, modules=modules, setup_file=setup_file)
+        generic = (spec.prepared_loop or {}).get("planner", {}).get("kind") == "generic"
+        create_setup(model_name, modules=modules, setup_file=setup_file, strict_report_fp=generic)
 
     if args.translate_only:
         return 0
@@ -556,7 +557,7 @@ def main(argv: Sequence[str], stdout: IO[str], stderr: IO[str]) -> int:
     return main_handler(args, stdout, stderr)
 
 
-def create_setup(model_name: str, modules: Sequence[str], setup_file: pathlib.Path):
+def create_setup(model_name: str, modules: Sequence[str], setup_file: pathlib.Path, *, strict_report_fp=False):
     """Write a ``setup.py`` that cythonizes the translated modules.
 
     The generated script calls :func:`setuptools.setup` with
@@ -579,11 +580,21 @@ def create_setup(model_name: str, modules: Sequence[str], setup_file: pathlib.Pa
         into the script via its ``as_posix`` method.
     setup_file : pathlib.Path
         Path of the ``setup.py`` file to write.
+    strict_report_fp : bool
+        Use strict floating-point compilation for the generic report.
     """
 
     modules_str = textwrap.indent(",\n".join(
         ['"' + s.as_posix() + '"' for s in modules]
     ), " " * 8)
+
+    if strict_report_fp:
+        report = (pathlib.Path(model_name) / "_mx_prepared_loop.pyx").as_posix()
+        modules_str = modules_str.replace(
+            repr(report).replace("'", '"'),
+            f"Extension({model_name + '._mx_prepared_loop'!r}, [{report!r}], "
+            "extra_compile_args=strict_flags)",
+        )
 
     setup_script = textwrap.dedent("""\
     import sys
@@ -601,6 +612,13 @@ def create_setup(model_name: str, modules: Sequence[str], setup_file: pathlib.Pa
     )
     """)
 
+    if strict_report_fp:
+        setup_script = setup_script.replace(
+            "from setuptools import setup",
+            "from setuptools import Extension, setup\n"
+            'strict_flags = ["/fp:strict"] if sys.platform == "win32" '
+            'else ["-fno-fast-math", "-ffp-contract=off"]',
+        )
     setup_file.write_text(
         setup_script.format(
             model_name=model_name,

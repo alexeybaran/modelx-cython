@@ -28,6 +28,8 @@ The script fetches the three original revisions, creates a clean virtual environ
 
 The primary outputs are `work/results/order-comparison.csv`, `work/results/order-summary.json`, `work/results/both-orders.csv`, `work/results/size.csv`, `work/results/verification.json` and `work/results/audit.json`. To check a rerun later, pass its results directory to `verify_results.py`.
 
+To qualify a working compiler against the recorded source and native output checks, set `ISLMC_CANDIDATE` to its absolute checkout path before running the build. The original and reconstructed compilers retain their pinned sources.
+
 ### Source revisions
 
 | Purpose | Repository and revision |
