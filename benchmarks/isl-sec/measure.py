@@ -86,6 +86,13 @@ def main():
         if "PREVWORK" in os.environ:
             trees["previous"]["generated"] = generated(os.environ["PREVWORK"], "isl")
     trees["unified"] = production(os.environ["ISLMC"], planner)
+    candidate = os.environ.get("ISLMC_CANDIDATE")
+    if candidate:
+        package = Path(os.environ["ISLMC"]) / "modelx_cython"
+        for file in sorted(package.rglob("*.py")):
+            relative = file.relative_to(package)
+            if len(relative.parts) > 1 and relative.parts[0] != "tests":
+                trees["unified"]["modelx_cython"][relative.as_posix()] = count(file)
     trees["commit"]["generated"] = generated(work, "loop")
     trees["unified"]["generated"] = generated(work, "isl")
     summary, rows = summarize(trees)
@@ -97,6 +104,8 @@ def main():
                 "Only .py files have Python docstrings stripped.",
         "missing": "Blank CSV fields indicate a file absent from that version or unavailable prior output.",
     }
+    if candidate:
+        summary["method"]["production"] += " Includes candidate compiler subpackages."
     with (work / "size.csv").open("w", encoding="utf-8", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=rows[0])
         writer.writeheader()

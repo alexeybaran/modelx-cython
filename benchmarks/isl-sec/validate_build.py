@@ -36,6 +36,21 @@ def product(name):
     return same
 
 
+def size_contract(rows, candidate):
+    if not candidate:
+        return rows
+    # Candidate accounting may add or change compiler source. Keep every
+    # generated-source and pinned original/prior measurement under comparison.
+    contract = []
+    for row in rows:
+        if row["group"] == "modelx_cython":
+            row = {key: value for key, value in row.items() if not key.startswith("unified_")}
+            if not any(value for key, value in row.items() if key not in ("group", "file")):
+                continue
+        contract.append(row)
+    return contract
+
+
 if __name__ == "__main__":
     if len(sys.argv) > 1:
         product(sys.argv[1])
@@ -47,7 +62,9 @@ if __name__ == "__main__":
         def size_rows(root):
             with (root / "size.csv").open(newline="") as f:
                 return list(csv.DictReader(f))
-        if size_rows(work) != size_rows(reference):
+        candidate = os.environ.get("ISLMC_CANDIDATE")
+        if size_contract(size_rows(work), candidate) != size_contract(size_rows(reference), candidate):
             raise ValueError("Production or generated code changed. Compare the two size.csv files.")
+        count_scope = "pinned source counts" if candidate else "all source counts"
         print(f"Verified {sum(map(len, exports.values()))} export and binding files, "
-              f"{len(generated)} generated sources and plans, previous ISL and all source counts.")
+              f"{len(generated)} generated sources and plans, previous ISL and {count_scope}.")
