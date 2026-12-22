@@ -1,0 +1,26 @@
+{
+  "models": 19,
+  "shipped_policies": 317,
+  "live_values": 1549052,
+  "tensor_values": 2059813,
+  "adjusted_sources_checked": 8,
+  "portfolio_size": 164365,
+  "runs": 114,
+  "loop_total_s": 20.474384560002363,
+  "isl_total_s": 20.474893564995,
+  "paired_geomean": 1.011460209557309,
+  "paired_median": 1.0252376336794575,
+  "projection_geomean": 1.0381735971890633,
+  "isl_faster_medians": 10,
+  "isl_faster_all_pairs": [
+    "SPIA_US_SEC",
+    "UL_US_SEC",
+    "VUL_US_SEC"
+  ],
+  "loop_faster_all_pairs": [
+    "Term_US_SEC",
+    "ULSG_US_SEC",
+    "VA_US_SEC"
+  ],
+  "suite_speedup": 0.9999751400420706
+}

@@ -1,0 +1,4 @@
+...                                                                      [100%]
+3 passed, 26 deselected in 93.93s (0:01:33)
+DeepRecursion cache writes in generated loops [['foo'], ['closing', 'seed', 'stock'], ['capital', 'reserve']]
+Native scalar values passed for incremental fills, both directions and cache revisits

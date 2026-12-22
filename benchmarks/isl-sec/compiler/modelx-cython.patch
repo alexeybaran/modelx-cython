@@ -1,0 +1,2815 @@
+diff --git a/doc/source/spec.md b/doc/source/spec.md
+index 0edbb15..ec3fece 100644
+--- a/doc/source/spec.md
++++ b/doc/source/spec.md
+@@ -83,10 +83,11 @@ declared range raises {py:exc}`IndexError`.
+ 
+ The translator automatically schedules eligible recurrences among cached
+ scalar cells with one integer parameter. It uses the inferred C types and
+-the bounds from `cells_param_size`. Formula branches still determine the
+-value at each index, and reads of future indices can delay the calling
+-cell's computation. Dependencies the translator cannot schedule use the
+-usual checked cell calls.
++the bounds from `cells_param_size`. ISL builds a schedule from guarded
++integer index dependencies and emits the additional work for each cache
++fill. A future read can require computing part of a later index first.
++The translator checks strict precedence of the dependencies. Unsupported
++dependencies and guards keep the usual checked Cell calls.
+ 
+ Set `loop_axis` to the parameter name to allow the schedule to use typed
+ scalar references and space parameters. Scheduled cells can fill earlier
+@@ -104,14 +105,15 @@ into the model package. Use the schedule produced from the same formulas
+ and specialized refs as the exported model. The schedule specifies the
+ typed phases, delays, history windows, keyed functions, and report columns.
+ This option supports binary64 reports for a single unlocked top-level
+-space with a zero-based horizon.
++space. Reports use a zero-based output array even when the first active
++index is positive.
+ 
+ | Key | Value |
+ | --- | --- |
+ | `space` | Name of the exported top-level space, such as `Projection`. |
+ | `plan` | Path to the prepared schedule JSON, relative to the spec file or absolute. Supply this or `planner`. |
+ | `planner` | Options for generating the schedule during translation. |
+-| `arithmetic_header` | Path to the schedule producer's native arithmetic header, such as `pyrt.h` from lifelib 04ed423a. |
++| `arithmetic_header` | Path to the schedule producer's native arithmetic header, such as `pyrt.h` from the patched lifelib checkout. |
+ | `source_sha256` | SHA-256 of the UTF-8 text of the original exported `_mx_classes.py`, with newlines normalized to LF. |
+ | `refs` | Map of specialized space refs to the scalar or tuple values used when preparing the plan. |
+ | `data_ref` | Space ref that holds the compiled Data space. Defaults to `data`. |
+@@ -138,8 +140,10 @@ leading axis for policy rows. `QUANTITIES` and `DECISIONS` give the column
+ names in schedule order.
+ 
+ To generate the plan during `mx2cy` translation, provide a local lifelib
+-checkout at commit `04ed423a047a0e8154727513223024a58da04fbe`. The
+-planner requires Python 3.9 or later.
++checkout based on `04ed423a047a0e8154727513223024a58da04fbe` with the
++companion ISL planner patch. The translator verifies the planner source
++digest. Install `islpy` and `networkx` in the same Python environment as
++`mx2cy` because the planner runs in an isolated Python process.
+ 
+ ```python
+ {
+@@ -147,6 +151,7 @@ planner requires Python 3.9 or later.
+         "space": "Projection",
+         "planner": {
+             "reference_checkout": "../lifelib",
++            "require_isl": True,
+             "months": 120,
+             "quantities": {"balance": "balance", "death_claims": ["claims", "DEATH"]},
+         },
+@@ -165,6 +170,12 @@ Specify `months` and `quantities` in the planner mapping. Quantity values may
+ name a Cell, such as `"balance"`, or give a Cell and its extra arguments,
+ such as `["claims", "DEATH"]`. String arguments name space refs.
+ `axis` defaults to `"t"` and `horizon_cell` defaults to `"proj_len"`.
++The optional `start_cell` names a parameterless Cell for the inclusive
++first index. The horizon is exclusive. This option requires a fixed
++schedule without delayed phases. For example, a quarterly report can
++use `axis="k"` and bounds from two quarter-index Cells. Entries outside
++the active interval remain zero. Set `require_isl=True` to fail translation
++if a fixed schedule is unavailable.
+ The exported space must have one item parameter. Apply model-specific
+ formula changes in the source model before exporting it for translation.
+ 
+@@ -175,6 +186,54 @@ integer key. Each uses the existing `cells_param_size` extent for that key.
+ The Cell must be defined throughout that extent because the schedule
+ evaluates the whole row each month.
+ 
++Use `dense_input_axes` to take the width of the first extra key from
++a verified positive count. Additional finite labels are specialized.
++For example, the VA report uses the following planner settings.
++
++```python
++{
++    "input_counts": ["fund_sub_count_max"],
++    "dense_input_axes": {
++        "sa_pos": "fund_sub_count_max",
++        "sa_pos_at": "fund_sub_count_max",
++    },
++    "require_isl": True,
++}
++```
++
++All three front ends submit an iteration domain and producer-to-consumer
++dependencies to `modelx_cython._isl.Program.lower`. The compiler verifies the
++complete execution order before subtracting cached or deferred work. It decodes
++the resulting ISL tree into ranges, branches and statement calls. One renderer
++emits those controls for all three front ends.
++
++- Scalar Cells request a larger prefix of their bounded cache. The compiler
++  computes the exact dependencies of both the requested and completed
++  prefixes. If ISL cannot prove the closure, the checked Cell path remains.
++- Guarded single-key recurrences with a unit predecessor can resume at
++  a cached value or a restart. A helper can delegate a step to another
++  function at the same key. The compiler verifies that the step has
++  no same-key cycle. It emits the final step separately to avoid computing
++  the maximum key plus one.
++- A prepared report uses one streaming clock so its history buffers stay
++  bounded. ISL solves delays and same-tick precedence. The report supplies
++  that order to the same lowering pass, with zero writes at the boundaries
++  and any guarded phases deferred until their first read.
++
++Each new monthly phase records its `reads` as triples of producer name,
++minimum offset and maximum offset relative to the consumer month. The
++emitter checks the full schedule against these intervals and verifies
++history capacity before generating the loop. Older external plans without
++read metadata cannot receive the same dependency checks.
++
++Direct use of lifelib's `looptool` requires the matching modelx-cython
++package. The isolated planner stages the same scheduling module in its
++temporary directory. The compiled projection has no ISL calls.
++
++A fixed report must have an acyclic native helper graph after keyed
++prefix lowering. Decision column order can vary between schedules.
++Match columns using `DECISIONS`.
++
+ `memoized_keys` optionally lists Cells to cache per policy in a fixed
+ schedule. Eligible Cells use integer keys covered by `cells_param_size`.
+ Independent monthly helpers can also cache their extra keys for the most
+diff --git a/modelx_cython/_demand_planner.py b/modelx_cython/_demand_planner.py
+index a18c755..2e717bb 100644
+--- a/modelx_cython/_demand_planner.py
++++ b/modelx_cython/_demand_planner.py
+@@ -61,7 +61,7 @@ class _Normalize(ast.NodeTransformer):
+ 
+ 
+ def export_report(work, math_refs, *, fixed=False):
+-    from looptool.absint import Aff, Ref, add, const, sub
++    from looptool.absint import add, between, const, integer, sub
+     from looptool.emit_cs import CsData, Unsupported
+     from looptool.export_schedule import Exporter, JTrans, TY, cast, lit, node, truth
+     from looptool.model import B, F, I, KEYED, TIME, Model, TypeInfer, specialise
+@@ -121,12 +121,7 @@ def export_report(work, math_refs, *, fixed=False):
+ 
+         def cell_ref(self, expr, name, args):
+             if fixed:
+-                result, ty = super().cell_ref(expr, name, args)
+-                if name in cfg['dense_phases']:
+-                    if result['op'] not in ('cur', 'hist'):
+-                        raise Unsupported(f'{name} has no scheduled dense phase at this read')
+-                    result['index'] = cast(*args[1], I)
+-                return result, ty
++                return super().cell_ref(expr, name, args)
+             callee = instances[expr._inst]
+             if callee.kind == KEYED:
+                 types = callee.param_types
+@@ -175,44 +170,8 @@ def export_report(work, math_refs, *, fixed=False):
+ 
+     results = read('results.json')
+     if fixed:
++        cfg["structured_control"] = True
+         class Analyzer(schedule.Analyzer):
+-            def __init__(self, m, instances):
+-                super().__init__(m, instances)
+-                self.keyed_calls = {}
+-                self.inline_values = {}
+-
+-            def inline_value(self, callee, env, facts, depth):
+-                key = (callee.key, tuple(sorted(env.items())), facts, depth)
+-                if key not in self.inline_values:
+-                    self.inline_values[key] = super().inline_value(callee, env, facts, depth)
+-                return self.inline_values[key]
+-
+-            def ev(self, expr, env, facts, refs, depth, via):
+-                if (isinstance(expr, ast.Call) and isinstance(expr.func, ast.Name)
+-                        and expr.func.id in ('min', 'max') and len(expr.args) == 2):
+-                    a, b = [super(Analyzer, self).ev(arg, env, facts, refs, depth, via) for arg in expr.args]
+-                    if a is not None and b is not None and a.c != b.c:
+-                        for value in (a, b):
+-                            if value.c == {self.tp: 1}:
+-                                if expr.func.id == 'max':
+-                                    return Aff(value.c, value.lo, None)
+-                                return Aff(value.c, None, value.hi)
+-                return super().ev(expr, env, facts, refs, depth, via)
+-
+-            def call(self, n, callee, args, env, facts, refs, depth, via):
+-                if callee.kind != KEYED:
+-                    return super().call(n, callee, args, env, facts, refs, depth, via)
+-                key = (callee.key, tuple(args), facts, depth, via or callee.key, refs is not None)
+-                if key not in self.keyed_calls:
+-                    found = [] if refs is not None else None
+-                    value = super().call(n, callee, args, env, facts, found, depth, via)
+-                    records = dict.fromkeys((r.callee, r.when, r.node, r.via) for r in found or ())
+-                    self.keyed_calls[key] = value, records
+-                value, records = self.keyed_calls[key]
+-                if refs is not None:
+-                    refs.extend(Ref(*record) for record in records)
+-                return value
+-
+             def block(self, statements, env, facts, refs, rets, depth, via):
+                 for stmt in statements:
+                     if not isinstance(stmt, (ast.For, ast.While)):
+@@ -230,11 +189,10 @@ def export_report(work, math_refs, *, fixed=False):
+                             args = [self.ev(arg, env, facts, None, depth, via) for arg in r.args]
+                             start, stop = [const(0), args[0]] if len(args) == 1 else args[:2]
+                             step = args[2] if len(args) == 3 else const(1)
+-                            if step is not None and step.is_const():
+-                                lower, upper = ((start, sub(stop, const(1))) if step.lo > 0
++                            if integer(step):
++                                lower, upper = ((start, sub(stop, const(1))) if integer(step) > 0
+                                                 else (add(stop, const(1)), start))
+-                                if lower is not None and upper is not None and lower.c == upper.c:
+-                                    loop[stmt.target.id] = Aff(lower.c, lower.lo, upper.hi)
++                                loop[stmt.target.id] = between(lower, upper)
+                     elif isinstance(stmt, ast.While):
+                         self.ev(stmt.test, loop, facts, refs, depth, via)
+                     self.block(stmt.body, loop, facts, refs, rets, depth, via)
+@@ -248,10 +206,6 @@ def export_report(work, math_refs, *, fixed=False):
+             raise Unsupported('; '.join(f'{problem["cell"]}: {problem["what"]}'
+                                        for problem in scheduled.problems))
+         plan = Exporter(scheduled).export(results, translator=Translate)
+-        for cell in plan['month']['cells']:
+-            inst = next(i for i in scheduled.insts.values() if i.name == cell['name'])
+-            if inst.cell.name in cfg['dense_phases']:
+-                cell['dense'] = cfg['dense_phases'][inst.cell.name]
+         plan['structured_control'] = True
+         return plan
+ 
+diff --git a/modelx_cython/_isl.py b/modelx_cython/_isl.py
+new file mode 100644
+index 0000000..9b9b245
+--- /dev/null
++++ b/modelx_cython/_isl.py
+@@ -0,0 +1,236 @@
++# SPDX-License-Identifier: LGPL-3.0-only
++"""Shared integer iteration domains, producer -> consumer edges and schedules.
++
++The isolated planner and the compiler use this same implementation.
++"""
++
++from dataclasses import dataclass
++
++import islpy as isl
++
++from modelx_cython.consts import GLOBAL_PREF
++
++
++def _walk(node):
++    if isinstance(node, dict):
++        yield node
++        for item in node.values():
++            yield from _walk(item)
++    elif isinstance(node, list):
++        for item in node:
++            yield from _walk(item)
++
++
++class ScheduleError(ValueError):
++    """The proposed schedule does not implement the supplied dependences."""
++
++
++@dataclass(frozen=True)
++class Program:
++    domain: isl.UnionSet
++    dependencies: isl.UnionMap
++
++    def __post_init__(self):
++        edges = self.dependencies
++        if not (edges.domain().is_subset(self.domain) and edges.range().is_subset(self.domain)):
++            raise ScheduleError("Dependency outside the iteration domain")
++
++    def check(self, order):
++        """Check every edge, including reflexive ones ISL may discard."""
++        if not order.domain().is_equal(self.domain) or not order.is_single_valued():
++            raise ScheduleError("Expected one timestamp for every instance")
++        times = order.range().universe()
++        edges = self.dependencies.apply_domain(order).apply_range(order)
++        if not edges.is_subset(times.lex_lt_union_set(times)):
++            raise ScheduleError("Dependency is not strictly forward in schedule time")
++        return order
++
++    def schedule(self, *, proximity=True):
++        constraints = isl.ScheduleConstraints.on_domain(self.domain).set_validity(self.dependencies)
++        if proximity:
++            constraints = constraints.set_proximity(self.dependencies)
++        order = constraints.compute_schedule().get_map().intersect_domain(self.domain)
++        return self.check(order)
++
++    def demand(self, requested):
++        """Exact producer closure, including all requested instances."""
++        if not requested.is_subset(self.domain):
++            raise ScheduleError("Request outside the iteration domain")
++        if self.dependencies.intersect_range(requested).domain().is_subset(requested):
++            return requested
++        closure, exact = self.dependencies.transitive_closure()
++        if not exact:
++            raise ScheduleError("Inexact dependency closure")
++        return requested.union(closure.intersect_range(requested).domain()).coalesce()
++
++    def lower(self, *, order=None, context=None, requested=None, completed=None,
++              omit=None, names=None, proximity=True):
++        """Compile the missing producer closure to a structured control block.
++
++        Verify the entire order before slicing. Omitted instances are supplied
++        by the caller (a lazy read or a final return outside the loop).
++        """
++        order = self.schedule(proximity=proximity) if order is None else self.check(order)
++        active = self.domain if requested is None else self.demand(requested)
++        if completed is not None:
++            active = active.subtract(self.demand(completed))
++        if omit is not None:
++            if not omit.is_subset(self.domain):
++                raise ScheduleError("Omitted instance outside the iteration domain")
++            active = active.subtract(omit)
++        build = (isl.AstBuild.alloc(self.domain.get_ctx()) if context is None else
++                 isl.AstBuild.from_context(context))
++        tree = build.node_from_schedule_map(order.intersect_domain(active.coalesce()))
++        return _block(tree, names or {})
++
++
++LOOP_PREFIX = GLOBAL_PREF + "loop_"
++_OPS = {"add": "+", "sub": "-", "mul": "*", "div": "//", "fdiv_q": "//",
++        "pdiv_q": "//", "pdiv_r": "%", "zdiv_r": "%", "eq": "==", "le": "<=",
++        "lt": "<", "ge": ">=", "gt": ">", "and_": "and", "and_then": "and",
++        "or_": "or", "or_else": "or"}
++
++
++def _expr(expr):
++    """Render the integer subset of the ISL control AST in Python syntax."""
++    if expr.get_type() == isl.ast_expr_type.int:
++        return str(expr.get_val().to_python())
++    if expr.get_type() == isl.ast_expr_type.id:
++        return LOOP_PREFIX + expr.get_id().get_name()
++    op = expr.get_op_type().name
++    args = [_expr(expr.get_op_arg(i)) for i in range(expr.get_op_n_arg())]
++    if op == "minus":
++        return f"(-{args[0]})"
++    if op in ("min", "max"):
++        return f"{op}({', '.join(args)})"
++    if op in ("select", "cond"):
++        return f"({args[1]} if {args[0]} else {args[2]})"
++    if op in _OPS:
++        return f"({args[0]} {_OPS[op]} {args[1]})"
++    raise ScheduleError
++
++
++def _block(node, names):
++    """Decode ISL once, with the same range and branch nodes as the typed plan."""
++    kind = node.get_type()
++    if kind == isl.ast_node_type.block:
++        children = node.block_get_children()
++        return [s for i in range(children.n_ast_node()) for s in _block(children.get_at(i), names)]
++    if kind == isl.ast_node_type.for_:
++        var, cond = _expr(node.for_get_iterator()), node.for_get_cond()
++        op = cond.get_op_type().name
++        if op not in ("lt", "le") or _expr(cond.get_op_arg(0)) != var:
++            raise ScheduleError("Expected a bounded increasing loop")
++        stop = _expr(cond.get_op_arg(1)) + (" + 1" if op == "le" else "")
++        return [dict(s="range", name=var, start=_expr(node.for_get_init()), stop=stop,
++                     step=_expr(node.for_get_inc()), body=_block(node.for_get_body(), names))]
++    if kind == isl.ast_node_type.if_:
++        return [{"s": "if", "c": _expr(node.if_get_cond()), "then": _block(node.if_get_then(), names),
++                 "else": _block(node.if_get_else(), names) if node.if_has_else() else []}]
++    if kind == isl.ast_node_type.user:
++        call = node.user_get_expr()
++        name = call.get_op_arg(0).get_id().get_name()
++        args = tuple(_expr(call.get_op_arg(i)) for i in range(1, call.get_op_n_arg()))
++        return [dict(s="call", name=names.get(name, name), args=args)]
++    raise ScheduleError(f"Unsupported ISL node: {kind}")
++
++
++def iterators(block):
++    return sorted({s["name"] for s in _walk(block) if s.get("s") == "range"})
++
++
++def render(block, emit, indent="    ", expr=str, local=""):
++    """Emit all control flow here. The caller supplies only leaf operations."""
++    def nested(body):
++        return render(body, emit, indent + "    ", expr, local)
++
++    if not block:
++        yield indent + "pass"
++    for s in block:
++        tag = s["s"]
++        if tag == "range":
++            start, stop = expr(s["start"]), expr(s["stop"])
++            yield indent + f'for {local}{s["name"]} in range({start}, {stop}, {s["step"]}):'
++            yield from nested(s["body"])
++        elif tag == "while":
++            yield indent + f'while {expr(s["c"])}:'
++            yield from nested(s["body"])
++        elif tag == "if":
++            yield indent + f'if {expr(s["c"])}:'
++            yield from nested(s["then"])
++            if s["else"]:
++                yield indent + "else:"
++                yield from nested(s["else"])
++        else:
++            for line in emit(s):
++                yield indent + line
++
++
++def point_order(keys, pairs):
++    """Schedule an indivisible set of statements, e.g. one tick of a stream."""
++    if not keys:
++        return []
++    ids = {key: f"v{i}[]" for i, key in enumerate(keys)}
++    domain = isl.UnionSet("{ " + "; ".join(ids.values()) + " }")
++    edges = isl.UnionMap("{ " + "; ".join(sorted(f"{ids[a]} -> {ids[b]}" for a, b in pairs)) + " }")
++    block = Program(domain, edges).lower(proximity=False)
++    result = [keys[int(s["name"][1:])] for s in block if s["s"] == "call"]
++    if len(result) != len(keys) or set(result) != set(keys):
++        raise ScheduleError("Missing or repeated statement")
++    return result
++
++
++def minimum_shifts(keys, constraints, limits=None):
++    """Least nonnegative shifts satisfying x[b] >= x[a] + delta.
++
++    Such difference constraints are closed under componentwise minima, so
++    minimizing their sum gives the simultaneous least solution.
++    """
++    if not keys:
++        return {}
++    space = isl.Space.set_alloc(isl.DEFAULT_CONTEXT, 0, len(keys))
++    system = isl.BasicSet.universe(space)
++    local = isl.LocalSpace.from_space(space)
++    v = {k: isl.Aff.var_on_domain(local, isl.dim_type.set, i) for i, k in enumerate(keys)}
++    terms = list(v.values())
++    if limits is not None:
++        terms.extend(limits[k] - v[k] for k in keys)
++    terms.extend(v[b] - v[a] - delta for a, b, delta in constraints)
++    for term in terms:
++        system = system.add_constraint(isl.Constraint.inequality_from_aff(term))
++    objective = sum(v.values())
++    cost = system.to_set().min_val(objective)
++    if not cost.is_int():
++        raise ScheduleError("No feasible streaming schedule")
++    point = system.add_constraint(isl.Constraint.equality_from_aff(objective - cost)).sample_point()
++    return {k: point.get_coordinate_val(isl.dim_type.set, i).to_python()
++            for i, k in enumerate(keys)}
++
++
++@dataclass(frozen=True)
++class Series:
++    """A stream of scalar or dense rows with optional fixed integer labels."""
++    number: int
++    width: int = 0
++    coordinates: tuple = ()
++
++    def instance(self, t, j):
++        dims = [t] + ([j] if self.width else []) + list(map(str, self.coordinates))
++        return f'P{self.number}[{", ".join(dims)}]'
++
++    def bounds(self, j):
++        return f" and 0 <= {j} < {self.width}" if self.width else ""
++
++    def edge(self, reader, offsets):
++        """Conservatively order every position of the producing row before a gather."""
++        lo, hi = offsets
++        return (f"{self.instance('s', 'j')} -> {reader.instance('t', 'i')} : "
++                f"{lo} <= s - t <= {hi}{self.bounds('j')}{reader.bounds('i')}")
++
++    def clock(self, delay):
++        return isl.Map(f"{{ {self.instance('t', 'j')} -> [t + {delay}] }}")
++
++    def distances(self, reader, offsets, source_delay, reader_delay):
++        reads = isl.Map("{ " + self.edge(reader, offsets) + " }")
++        ages = reads.apply_domain(self.clock(source_delay)).apply_range(reader.clock(reader_delay)).deltas()
++        return ages.dim_min_val(0).to_python(), ages.dim_max_val(0).to_python()
+diff --git a/modelx_cython/_isl_prefix.py b/modelx_cython/_isl_prefix.py
+new file mode 100644
+index 0000000..b00728b
+--- /dev/null
++++ b/modelx_cython/_isl_prefix.py
+@@ -0,0 +1,193 @@
++"""Lower unary keyed prefix recurrences in a typed monthly report plan."""
++
++from copy import deepcopy
++
++import islpy as isl
++import networkx as nx
++
++from modelx_cython._isl import LOOP_PREFIX, Program, ScheduleError, _walk
++
++
++def _scan(index, lower, key, update):
++    # Keep the requested step in the original return expression. Only its
++    # prerequisites run in the loop, avoiding a possible overflow at K + 1.
++    ctx = isl.Context()
++    domain = isl.UnionSet("[L,K] -> { Step[i] : L <= i <= K }", ctx)
++    deps = isl.UnionMap("[L,K] -> { Step[i] -> Step[i+1] : L <= i < K }", ctx)
++    target = isl.UnionSet("[L,K] -> { Step[K] : L <= K }", ctx)
++    try:
++        block = Program(domain, deps).lower(requested=target, omit=target)
++    except (ScheduleError, isl.Error):
++        return None
++    # Bind the typed bounds and accumulator only for a proven unit-lag scan.
++    if len(block) == 1 and block[0]['s'] == 'range':
++        loop = block[0]
++        if (loop['start'] == LOOP_PREFIX + 'L' and loop['stop'] == LOOP_PREFIX + 'K'
++                and loop['step'] == '1' and loop['body'] == [dict(s='call', name='Step', args=(loop['name'],))]):
++            return dict(loop, name=index, start=lower, stop=key, step=1, body=[update])
++
++
++def _recurrence(cells, group, root):
++    """Lower a guarded k-1 recurrence, optionally cached or reached via a helper.
++
++    A probe follows the original guards to the first predecessor read or
++    seed. Descend only as far as that seed or a cached value. ISL schedules
++    the missing suffix, threading its previous scalar through the helpers.
++    """
++    cell = cells[root]
++    kind = cell['type']
++    one = dict(op='const', type='i64', value=1)
++    prior = dict(op='param', name='isl_prior', type=kind)
++
++    def key_of(c):
++        return dict(op='param', name=c['params'][0], type='i64')
++
++    def sub(x):
++        return dict(op='sub', type='i64', a=x, b=one)
++
++    def calls(x):
++        return [v for v in _walk(x) if v.get('op') == 'call_keyed' and v['name'] in group]
++
++    if ('memo_shape' in cell and len(cell['memo_shape']) != 1) or any(
++            c['abi'] != ['i64'] or 'isl_prior' in c['params'] or {'bind_keys', 'memo_width'} & c.keys()
++            for c in (cells[n] for n in group)):
++        return False
++
++    # Prove a base case for the decreasing edge, including k == INT64_MIN.
++    # The bound comes from key-independent setup or a constant. A conditional
++    # read must guard the sole predecessor to prevent accidental extra steps.
++    key, body = key_of(cell), cell['stmts']
++    head = next((s for s in body if s['s'] != 'let' or calls(s)), None)
++    if not head or any(v.get('op') == 'param' for v in _walk(body[:body.index(head)])):
++        return False
++    reads = calls(body)
++    selects = [v for v in _walk(body) if v.get('op') == 'select' and v['a'] in reads]
++    if selects:
++        sel = selects[0]
++        if (len(group) != 1 or len(reads) != 1 or sel['c']['op'] != 'gt' or sel['c']['a'] != key
++                or sel['c']['b']['type'] != 'i64' or sel['b']['type'] != kind
++                or any(v.get('op') == 'param' for v in _walk([sel['c']['b'], sel['b']]))):
++            return False
++    else:
++        if (head['s'] != 'if' or head['c']['op'] not in ('le', 'lt') or head['c']['a'] != key
++                or head['else'] or calls(head) or len(head['then']) != 1 or head['then'][0]['s'] != 'return'):
++            return False
++        bound = head['c']['b']
++        if (bound['type'] != 'i64' or any(v.get('op') == 'param' for v in _walk([bound, head['then']]))
++                or head['c']['op'] == 'lt' and not (bound['op'] == 'const' and bound['value'] > -(2**63))):
++            return False
++    same = nx.DiGraph()
++    for n in group:
++        c = cells[n]
++        if any(v.get('s') == 'set_param' for v in _walk(c['stmts'])):
++            return False
++        for v in calls(c['stmts']):
++            if v.get('cached') or v['args'] != [sub(key_of(c)) if v['name'] == root else key_of(c)]:
++                return False
++            if v['name'] != root:
++                same.add_edge(n, v['name'])
++    if not nx.is_directed_acyclic_graph(same):
++        return False
++
++    def ret(value):
++        return dict(s='return', x=dict(op='const', type='bool', value=value))
++
++    def probe(block):
++        # The step will evaluate this terminal block once. Never
++        # execute a potentially expensive restart to look for a read.
++        if block and block[-1]['s'] in ('return', 'raise') and not calls(block):
++            return [ret(False)]
++        out = []
++        for s in block:
++            tag = s['s']
++            if tag == 'if' and not calls(s['c']):
++                out.append(dict(s, then=probe(s['then']), **{'else': probe(s['else'])}))
++            elif tag in ('return', 'let') and calls(s):
++                x = s['x']
++                if tag == 'return' and x['op'] == 'call_keyed' and x['name'] in group - {root}:
++                    return out + [dict(s, x=dict(x, name='isl_need_' + x['name'], type='bool'))]
++                if (x['op'] == 'select' and x['a'] in calls(s)
++                        and len(calls(s)) == 1 and x['a']['name'] == root):
++                    out.append({'s': 'if', 'c': x['c'], 'then': [ret(True)], 'else': []})
++                    out.append(dict(s, x=x['b']) if tag == 'let' else ret(False))
++                elif (all(v['name'] == root for v in calls(s))
++                      and not any(v.get('op') in ('and', 'or', 'select') for v in _walk(x))):
++                    return out + [ret(True)]
++                else:
++                    raise ValueError
++            elif calls(s) or tag == 'set_param':
++                raise ValueError
++            elif tag in ('return', 'raise'):
++                return out + [ret(False)]
++            elif tag in ('let', 'range') and not any(x.get('s') in ('return', 'raise', 'set_param') for x in _walk(s)):
++                out.append(s)
++            else:
++                raise ValueError
++        return out
++
++    extra = {}
++    for n in sorted(group):
++        c = cells[n]
++        step = deepcopy(c['stmts'])
++        for call in calls(step):
++            if call['name'] == root:
++                call.clear()
++                call.update(prior)
++            else:
++                call['name'] = 'isl_step_' + call['name']
++                call['args'].append(prior)
++        try:
++            need = probe(c['stmts'])
++        except ValueError:
++            return False
++        extra['isl_step_' + n] = dict(type=c['type'], params=c['params'] + [prior['name']],
++                                       abi=c['abi'] + [kind], stmts=step)
++        extra['isl_need_' + n] = dict(type='bool', params=c['params'], abi=c['abi'], stmts=need)
++        for name in ('isl_step_' + n, 'isl_need_' + n):
++            extra[name].update(name=name, locals=c['locals'], formula=c.get('formula', ''))
++    if cells.keys() & extra.keys():
++        return False
++    base = dict(op='local', type='i64', name='isl_base')
++    i = dict(op='local', type='i64', name='isl_i')
++    prev = dict(prior, op='local')
++
++    def step(k):
++        return dict(op='call_keyed', name='isl_step_' + root, args=[k, prev], type=kind)
++    loop = _scan(i['name'], base, key, dict(s='let', name=prev['name'], x=step(i)))
++    if loop is None:
++        return False
++    descend = [dict(s='let', name=base['name'], x=sub(base))]
++    if 'memo_shape' in cell:
++        loop['body'].append(dict(s='prefix_store', name=root, index=i, x=prev))
++        hit = dict(op='prefix_hit', name=root, type='bool', index=sub(base))
++        load = dict(op='prefix_value', name=root, type=kind, index=sub(base))
++        found = [dict(s='let', name=prev['name'], x=load), dict(s='break')]
++        descend.insert(0, {'s': 'if', 'c': hit, 'then': found, 'else': []})
++    cell['locals'] = [dict(name=x['name'], type=x['type']) for x in (i, base, prev)]
++    cell['stmts'] = [
++        dict(s='let', name=base['name'], x=key),
++        dict(s='let', name=prev['name'], x=dict(op='const', type=kind, value=0)),
++        dict(s='while', c=dict(op='call_keyed', type='bool', name='isl_need_' + root, args=[base]),
++             body=descend),
++        loop, dict(s='return', x=step(key))]
++    cells.update(extra)
++    return True
++
++
++def lower_prefixes(plan):
++    """Update a typed plan in place and return the names of lowered helpers."""
++    cells = {c['name']: c for c in plan.get('keyed_functions', ())}
++    lowered = []
++    edges = nx.DiGraph()
++    for n, c in cells.items():
++        for node in _walk(c['stmts']):
++            if node.get('op') == 'call_keyed' and node['name'] in cells:
++                edges.add_edge(n, node['name'])
++    for group in nx.strongly_connected_components(edges):
++        for n in sorted(group):
++            if (len(group) > 1 or edges.has_edge(n, n)) and _recurrence(cells, group, n):
++                lowered.append(n)
++                break
++    if cells:
++        plan['keyed_functions'] = list(cells.values())
++    return tuple(lowered)
+diff --git a/modelx_cython/_reference_planner.py b/modelx_cython/_reference_planner.py
+index 2f5f51a..b43d06d 100644
+--- a/modelx_cython/_reference_planner.py
++++ b/modelx_cython/_reference_planner.py
+@@ -7,6 +7,12 @@ import sys
+ 
+ 
+ def _stage(work, study):
++    # Both isolated interpreters must use the invoking compiler's engine.
++    shared = work / "modelx_cython"
++    shared.mkdir()
++    (shared / "__init__.py").touch()
++    for filename in ("_isl.py", "consts.py"):
++        shutil.copyfile(Path(__file__).with_name(filename), shared / filename)
+     pilot = study / "gpu-pilot"
+     shutil.copyfile(study / "verified/derive.py", work / "derive.py")
+     shutil.copyfile(pilot / "backends/reference/precision.py", work / "precision.py")
+@@ -25,7 +31,8 @@ def make_plan(request, work):
+     _stage(work, study)
+     cfg = dict(name="model", model_dir=".", fold_references=True, space=request["space"],
+                item_param=request["item_param"], time_param=request["time_param"],
+-               horizon_cell=request["horizon_cell"], dense_phases=request["dense_phases"])
++               horizon_cell=request["horizon_cell"], dense_phases=request["dense_phases"],
++               start_cell=request.get("start_cell"))
+     save(work / "model_config.json", cfg)
+     save(work / "refs.json", {"refs": request["refs"]})
+     save(work / "data.json", request["data"])
+@@ -44,16 +51,8 @@ def make_plan(request, work):
+         except RuntimeError:
+             pass
+     patch(work / "looptool/model.py", 'if c.kind == TIME and len(c.params) > 1:',
+-          '''if callee in model.cfg.get("dense_phases", {}):
+-            return callee, (GENERIC,), ("dense",)
+-        if len(c.params) > 1 and (c.kind == TIME or c.kind == KEYED and
++          '''if len(c.params) > 1 and (c.kind == TIME or c.kind == KEYED and
+                 any(cells[n.func.id].kind == TIME for n in cell_calls(c.fdef, cells))):''')
+-    patch(work / "looptool/schedule.py", 'if callee.generic:',
+-          'if callee.generic and callee.cell.name not in cfg.get("dense_phases", {}):')
+-    patch(work / "looptool/schedule.py", 'raises_own = {k: month_raise(i) for k, i in insts.items()}',
+-          'raises_own = {k: any(isinstance(n, ast.Raise) for n in ast.walk(i.fdef)) for k, i in insts.items()}')
+-    patch(work / "looptool/schedule.py", 'for c in edges.get(k, ()) if pure.get(c))',
+-          'for c in edges.get(k, set()) | {d for _, d in insts[k].calls} if pure.get(c))')
+     sys.path[:0] = [str(work), str(Path(__file__).parent)]
+     from _demand_planner import export_report
+ 
+diff --git a/modelx_cython/cache_entries.py b/modelx_cython/cache_entries.py
+index ceaa1cb..9da1486 100644
+--- a/modelx_cython/cache_entries.py
++++ b/modelx_cython/cache_entries.py
+@@ -90,7 +90,7 @@ def inline_cache_entries(module, info):
+             body.append(node)
+             continue
+         cls = info.classes[node.name.value]
+-        scheduled = {name for loop in info.loops.get(cls.name, ()) for name in loop.delays}
++        scheduled = {name for loop in info.loops.get(cls.name, ()) for name in loop.locals}
+         eligible = {name for name, cell in cls.cells.items() if name not in scheduled and _eligible(cell)}
+         methods = {}
+         entries = {}
+diff --git a/modelx_cython/loops.py b/modelx_cython/loops.py
+index cb0252e..17e7a4a 100644
+--- a/modelx_cython/loops.py
++++ b/modelx_cython/loops.py
+@@ -2,42 +2,40 @@
+ # it under the terms of the GNU Lesser General Public License as
+ # published by the Free Software Foundation, version 3.
+ 
+-"""Schedule scalar Cells at fixed offsets on an integer axis.
++"""Schedule bounded scalar Cells from their ISL instance dependencies.
+ 
+-The delay and same-tick order follow lifelib's PoC 7 monthly scheduler
+-(04ed423a, looptool/schedule.py). This pass works on exported methods and
+-uses their existing typed caches as history. It proves each indexed read
+-against the cache bounds in the branches where the read can execute.
++Branch domains bound each read. ISL orders all instances, then emits only
++the new part of the dependency-closed prefix for a particular cache miss.
++The original typed caches store the values between fills.
+ """
+ 
+ import ast
+-import operator
+ from collections import defaultdict
+ from dataclasses import dataclass
+ 
++import islpy as isl
+ import libcst as cst
++import networkx as nx
+ 
++from modelx_cython._isl import Program, ScheduleError as _Unsupported
+ from modelx_cython.config import TransSpec
+ from modelx_cython.consts import MX_SELF, VAR_PREF
+ from modelx_cython.typedefs import CY_BOOL_T, CY_FLOAT_T, CY_INT_T
+ 
+ 
+ _SCALARS = {CY_BOOL_T, CY_FLOAT_T, CY_INT_T}
+-MAX_SPLIT_PHASES = 120
+ _COMPARISONS = {
+-    ast.Lt: operator.lt, ast.LtE: operator.le, ast.Gt: operator.gt,
+-    ast.GtE: operator.ge, ast.Eq: operator.eq, ast.NotEq: operator.ne,
++    ast.Lt: isl.Aff.lt_set, ast.LtE: isl.Aff.le_set, ast.Gt: isl.Aff.gt_set,
++    ast.GtE: isl.Aff.ge_set, ast.Eq: isl.Aff.eq_set, ast.NotEq: isl.Aff.ne_set,
+ }
+ 
+ 
+ @dataclass(frozen=True)
+ class Loop:
+     axis: str
+-    size: int
+     number: int
+-    delays: dict
+-    local_history: dict
+     locals: dict
++    program: list
+ 
+     @property
+     def cursor(self):
+@@ -49,99 +47,6 @@ class Loop:
+         return name + "_" if name == self.axis else name
+ 
+ 
+-class _Unsupported(Exception):
+-    pass
+-
+-
+-def _integer(expr):
+-    if isinstance(expr, ast.Constant) and type(expr.value) is int:
+-        return expr.value
+-    if isinstance(expr, ast.UnaryOp) and isinstance(expr.op, (ast.UAdd, ast.USub)):
+-        value = _integer(expr.operand)
+-        if value is not None:
+-            return -value if isinstance(expr.op, ast.USub) else value
+-    return None
+-
+-
+-def _offset(expr, axis, locals_):
+-    if isinstance(expr, ast.Name):
+-        return 0 if expr.id == axis else locals_.get(expr.id)
+-    if isinstance(expr, ast.BinOp) and isinstance(expr.op, (ast.Add, ast.Sub)):
+-        base = _offset(expr.left, axis, locals_)
+-        shift = _integer(expr.right)
+-        if base is not None and shift is not None:
+-            return base + shift if isinstance(expr.op, ast.Add) else base - shift
+-    return None
+-
+-
+-def _clip(domain, low, high):
+-    low, high = max(domain[0], low), min(domain[1], high)
+-    return (low, high) if low <= high else None
+-
+-
+-def _union(left, right):
+-    if left is None or right is None:
+-        return left if right is None else right
+-    return min(left[0], right[0]), max(left[1], right[1])
+-
+-
+-def _split(test, domain, axis, locals_):
+-    """Return conservative axis ranges for a true and a false test."""
+-    if domain is None:
+-        return None, None
+-    if isinstance(test, ast.Constant):
+-        return (domain, None) if test.value else (None, domain)
+-    if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
+-        yes, no = _split(test.operand, domain, axis, locals_)
+-        return no, yes
+-    if isinstance(test, ast.BoolOp):
+-        is_and = isinstance(test.op, ast.And)
+-        continuing, finished = domain, None
+-        for value in test.values:
+-            yes, no = _split(value, continuing, axis, locals_)
+-            continuing, stopped = (yes, no) if is_and else (no, yes)
+-            finished = _union(finished, stopped)
+-        return (continuing, finished) if is_and else (finished, continuing)
+-    if isinstance(test, ast.Compare):
+-        left, yes, no = test.left, domain, None
+-        for op, right in zip(test.ops, test.comparators):
+-            if yes is None:
+-                break
+-            yes, failed = _compare(left, op, right, yes, axis, locals_)
+-            no = _union(no, failed)
+-            left = right
+-        return yes, no
+-    return domain, domain
+-
+-
+-def _compare(left, op, right, domain, axis, locals_):
+-    compare = _COMPARISONS[type(op)]
+-    bound = _integer(right)
+-    literal = _integer(left)
+-    if literal is not None and bound is not None:
+-        return (domain, None) if compare(literal, bound) else (None, domain)
+-    offset = _offset(left, axis, locals_)
+-    reversed_operands = False
+-    if literal is not None:
+-        offset, bound = _offset(right, axis, locals_), literal
+-        reversed_operands = True
+-    if bound is None or offset is None:
+-        return domain, domain
+-    bound -= offset
+-    # The predicate is constant between the two boundaries around bound.
+-    lo, hi = domain
+-    yes = no = None
+-    for start, end in ((lo, bound - 1), (bound, bound), (bound + 1, hi)):
+-        piece = _clip(domain, start, end)
+-        if piece is not None:
+-            succeeds = compare(bound, piece[0]) if reversed_operands else compare(piece[0], bound)
+-            if succeeds:
+-                yes = _union(yes, piece)
+-            else:
+-                no = _union(no, piece)
+-    return yes, no
+-
+-
+ def _self_attr(expr):
+     if (isinstance(expr, ast.Attribute) and isinstance(expr.value, ast.Name)
+             and expr.value.id == MX_SELF):
+@@ -152,29 +57,89 @@ def _self_attr(expr):
+ class _Reads:
+     """Find relative reads in side-effect-free, scalar exported formulas."""
+ 
+-    def __init__(self, axis, size, candidates, refs):
++    def __init__(self, axis, bounds, candidates, refs):
+         self.axis = axis
+-        self.size = size
++        self.bounds = bounds
++        self.space = isl.LocalSpace.from_space(bounds.get_space())
+         self.candidates = candidates
+         self.refs = refs
+-        self.offsets = defaultdict(set)
++        self.maps = {}
+         self.locals = set()
+ 
++    def affine(self, expr, locals_):
++        """Keep provable integer expressions. Unknown tests take both paths."""
++        if isinstance(expr, ast.Constant) and type(expr.value) is int:
++            return isl.Aff.val_on_domain(self.space, expr.value)
++        if isinstance(expr, ast.Name):
++            if expr.id == self.axis:
++                return isl.Aff.var_on_domain(self.space, isl.dim_type.set, 0)
++            return locals_.get(expr.id)
++        if isinstance(expr, ast.UnaryOp) and isinstance(expr.op, (ast.UAdd, ast.USub)):
++            value = self.affine(expr.operand, locals_)
++            if value is not None:
++                return -value if isinstance(expr.op, ast.USub) else value
++        if isinstance(expr, ast.BinOp) and isinstance(expr.op, (ast.Add, ast.Sub)):
++            left, right = (self.affine(arg, locals_) for arg in (expr.left, expr.right))
++            if left is not None and right is not None:
++                value = left + right if isinstance(expr.op, ast.Add) else left - right
++                # Preserve exact arithmetic in signed 64-bit indices and comparisons.
++                if (abs(value.get_coefficient_val(isl.dim_type.in_, 0).to_python()) < 2**31
++                        and abs(value.get_constant_val().to_python()) < 2**31):
++                    return value
++        return None
++
++    def split(self, test, domain, locals_):
++        """Return possible domains of the two branches, including disjoint pieces."""
++        empty = isl.Set.empty(domain.get_space())
++        if isinstance(test, ast.Constant):
++            return (domain, empty) if test.value else (empty, domain)
++        if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
++            yes, no = self.split(test.operand, domain, locals_)
++            return no, yes
++        if isinstance(test, ast.BoolOp):
++            is_and = isinstance(test.op, ast.And)
++            continuing, finished = domain, empty
++            for value in test.values:
++                yes, no = self.split(value, continuing, locals_)
++                continuing, stopped = (yes, no) if is_and else (no, yes)
++                finished = finished.union(stopped)
++            return (continuing, finished) if is_and else (finished, continuing)
++        if isinstance(test, ast.Compare):
++            left = self.affine(test.left, locals_)
++            yes, no = domain, empty
++            for op, arg in zip(test.ops, test.comparators):
++                right = self.affine(arg, locals_)
++                if left is None or right is None:
++                    no = no.union(yes)
++                else:
++                    guard = _COMPARISONS[type(op)](left, right)
++                    no = no.union(yes.subtract(guard))
++                    yes = yes.intersect(guard)
++                left = right
++            return yes, no
++        value = self.affine(test, locals_)
++        if value is not None:
++            zero = value.eq_set(isl.Aff.zero_on_domain(self.space))
++            return domain.subtract(zero), domain.intersect(zero)
++        return domain, domain
++
+     def index(self, name, expr, domain, locals_):
+         if isinstance(expr, ast.IfExp):
+             self.expression(expr.test, domain, locals_)
+-            yes, no = _split(expr.test, domain, self.axis, locals_)
++            yes, no = self.split(expr.test, domain, locals_)
+             self.index(name, expr.body, yes, locals_)
+             self.index(name, expr.orelse, no, locals_)
+             return
+         self.expression(expr, domain, locals_)
+-        offset = _offset(expr, self.axis, locals_)
+-        if offset is None or abs(offset) >= 2**31:
++        if domain.is_empty():
++            return
++        index = self.affine(expr, locals_)
++        if index is None:
+             raise _Unsupported
+-        if domain is not None:
+-            if not (0 <= domain[0] + offset <= domain[1] + offset < self.size):
+-                raise _Unsupported
+-            self.offsets[name].add(offset)
++        access = index.to_pw_aff().as_map().intersect_domain(domain)
++        if not access.range().is_subset(self.bounds):
++            raise _Unsupported
++        self.maps[name] = self.maps[name].union(access) if name in self.maps else access
+ 
+     def expression(self, expr, domain, locals_):
+         if isinstance(expr, ast.Constant):
+@@ -208,12 +173,12 @@ class _Reads:
+             is_and = isinstance(expr.op, ast.And)
+             for value in expr.values:
+                 self.expression(value, domain, locals_)
+-                yes, no = _split(value, domain, self.axis, locals_)
++                yes, no = self.split(value, domain, locals_)
+                 domain = yes if is_and else no
+             return
+         elif isinstance(expr, ast.IfExp):
+             self.expression(expr.test, domain, locals_)
+-            yes, no = _split(expr.test, domain, self.axis, locals_)
++            yes, no = self.split(expr.test, domain, locals_)
+             self.expression(expr.body, yes, locals_)
+             self.expression(expr.orelse, no, locals_)
+             return
+@@ -224,91 +189,62 @@ class _Reads:
+         for statement in statements:
+             if isinstance(statement, ast.Return):
+                 self.expression(statement.value, domain, locals_)
+-                domain = None
++                domain = isl.Set.empty(domain.get_space())
+             elif (isinstance(statement, ast.Assign) and len(statement.targets) == 1
+                   and isinstance(statement.targets[0], ast.Name)):
+                 name = statement.targets[0].id
+                 if name in (self.axis, MX_SELF):
+                     raise _Unsupported
+                 self.expression(statement.value, domain, locals_)
+-                locals_[name] = _offset(statement.value, self.axis, locals_)
++                locals_[name] = self.affine(statement.value, locals_)
+                 self.locals.add(name)
+             elif isinstance(statement, ast.If):
+                 self.expression(statement.test, domain, locals_)
+-                yes, no = _split(statement.test, domain, self.axis, locals_)
++                yes, no = self.split(statement.test, domain, locals_)
+                 yes, after_yes = self.block(statement.body, yes, locals_)
+                 no, after_no = self.block(statement.orelse, no, locals_)
+-                if yes is None or no is None:
+-                    locals_ = after_no if yes is None else after_yes
++                if yes.is_empty() or no.is_empty():
++                    locals_ = after_no if yes.is_empty() else after_yes
+                 else:
+-                    locals_ = {name: after_yes[name] if after_yes[name] == after_no[name] else None
+-                               for name in after_yes.keys() & after_no.keys()}
+-                domain = _union(yes, no)
++                    locals_ = {}
++                    for key in after_yes.keys() & after_no.keys():
++                        left, right = after_yes[key], after_no[key]
++                        equal = left is not None and right is not None and left.plain_is_equal(right)
++                        locals_[key] = left if equal else None
++                domain = yes.union(no)
+             elif not isinstance(statement, ast.Pass):
+                 raise _Unsupported
+         return domain, locals_
+ 
+ 
+-def _order(dependencies):
+-    """Order producers before consumers and reject a cycle."""
+-    remaining = {name: set(deps) for name, deps in dependencies.items()}
+-    order = []
+-    while remaining:
+-        ready = [name for name, deps in remaining.items() if not deps]
+-        if not ready:
+-            return None
+-        order.extend(ready)
+-        for name in ready:
+-            del remaining[name]
+-        for deps in remaining.values():
+-            deps.difference_update(ready)
+-    return order
+-
+-
+-def _retime(reads):
+-    delays = dict.fromkeys(reads, 0)
+-    for _ in delays:
+-        changed = False
+-        for reader, producers in reads.items():
+-            for producer, offsets in producers.items():
+-                needed = delays[producer] + max(offsets)
+-                if delays[reader] < needed:
+-                    delays[reader] = needed
+-                    changed = True
+-        if not changed:
+-            break
+-    else:
+-        return None  # a cycle of positive total offset
+-    same_tick = {
+-        reader: {producer for producer, offsets in producers.items()
+-                 if delays[reader] == delays[producer] + max(offsets)}
+-        for reader, producers in reads.items()
+-    }
+-    order = _order(same_tick)
+-    if order is not None:
+-        return {name: delays[name] for name in order}
+-    return None
+-
+-
+ def _components(reads):
+-    neighbors = {name: set(producers) for name, producers in reads.items()}
+-    for reader, producers in reads.items():
+-        for producer in producers:
+-            neighbors[producer].add(reader)
+-    remaining = set(reads)
+-    for first in reads:
+-        if first not in remaining:
+-            continue
+-        component = {first}
+-        pending = [first]
+-        while pending:
+-            added = neighbors[pending.pop()] - component
+-            component.update(added)
+-            pending.extend(added)
+-        remaining.difference_update(component)
+-        group = {name: producers for name, producers in reads.items() if name in component}
+-        if _order(group) is None:
+-            yield group
++    # Only groups with a recursive call need an alternative entry point.
++    graph = nx.DiGraph()
++    graph.add_nodes_from(reads)
++    graph.add_edges_from((key, dep) for key, deps in reads.items() for dep in deps)
++    for keys in nx.weakly_connected_components(graph):
++        if not nx.is_directed_acyclic_graph(graph.subgraph(keys)):
++            yield {key: reads[key] for key in reads if key in keys}
++
++
++def _schedule(reads, bounds, size):
++    """Generate an incremental loop nest for the complete guarded dependence map."""
++    ctx = bounds.get_ctx()
++    ids = {key: f"S{i}" for i, key in enumerate(reads)}
++    domain = isl.UnionSet("{}", ctx)
++    deps = isl.UnionMap("{}", ctx)
++    for reader, accesses in reads.items():
++        domain = domain.add_set(bounds.set_tuple_name(ids[reader]))
++        for source, access in accesses.items():
++            edge = access.reverse().set_tuple_name(isl.dim_type.in_, ids[source])
++            deps = deps.add_map(edge.set_tuple_name(isl.dim_type.out, ids[reader]))
++    def request(limit):
++        return isl.UnionSet("[start,stop] -> {" + "; ".join(
++            f"{name}[i] : i < {limit}" for name in ids.values()) + "}", ctx).intersect(domain)
++
++    context = isl.Set("[start,stop] -> { : 0 <= start < stop <= " + str(size) + " }", ctx)
++    return Program(domain, deps).lower(context=context, requested=request("stop"),
++                                       completed=request("start"), names={v: k for k, v in ids.items()})
+ 
+ 
+ def _class_loops(cls, formulas, first_number):
+@@ -326,22 +262,25 @@ def _class_loops(cls, formulas, first_number):
+                 axes[axis].add(name)
+     for axis, candidates in axes.items():
+         size = cls.cells_arg_sizes[(axis,)][0]
++        if not 0 < size < 2**31:
++            continue
++        bounds = isl.Set("{ [i] : 0 <= i < " + str(size) + " }", isl.Context())
+         reads = {}
+         locals_ = {}
+         for name, formula in formulas.items():
+             if name not in candidates:
+                 continue
+-            analysis = _Reads(axis, size, candidates, refs)
++            analysis = _Reads(axis, bounds, candidates, refs)
+             body = formula.body
+             if (isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant)
+                     and isinstance(body[0].value.value, str)):
+                 body = body[1:]
+             try:
+-                remaining, _ = analysis.block(body, (0, size - 1), {})
+-                if remaining is None:
+-                    reads[name] = dict(analysis.offsets)
++                remaining, _ = analysis.block(body, bounds, {})
++                if remaining.is_empty():
++                    reads[name] = analysis.maps
+                     locals_[name] = tuple(sorted(analysis.locals))
+-            except _Unsupported:
++            except (_Unsupported, isl.Error):
+                 continue
+         while True:
+             supported = {name: deps for name, deps in reads.items() if deps.keys() <= reads.keys()}
+@@ -349,20 +288,13 @@ def _class_loops(cls, formulas, first_number):
+                 break
+             reads = supported
+         for component in _components(reads):
+-            delays = _retime(component)
+-            if delays is not None:
+-                # The smallest history rings in the reference fit in a
+-                # handful of typed locals. Longer reads use the C caches.
+-                history = defaultdict(int)
+-                for reader, producers in component.items():
+-                    for producer, offsets in producers.items():
+-                        for offset in offsets:
+-                            age = delays[reader] - delays[producer] - offset
+-                            if 0 < age < 4:
+-                                history[producer] = max(history[producer], age)
+-                yield Loop(axis, size, first_number, delays, dict(history),
+-                           {name: locals_[name] for name in delays})
+-                first_number += 1
++            try:
++                program = _schedule(component, bounds, size)
++            except (_Unsupported, isl.Error):
++                # Unschedulable reads keep their checked cache entry points.
++                continue
++            yield Loop(axis, first_number, {k: locals_[k] for k in component}, program)
++            first_number += 1
+ 
+ 
+ def plan_loops(module):
+@@ -380,13 +312,10 @@ def plan_loops(module):
+ class StepBody(cst.CSTTransformer):
+     """Inline a formula into one phase of the generated loop."""
+ 
+-    def __init__(self, module, loop, cell, destination, names, previous=()):
+-        self.module = module
++    def __init__(self, loop, destination, names):
+         self.loop = loop
+-        self.cell = cell
+         self.destination = destination
+         self.names = names
+-        self.previous = previous
+ 
+     def leave_Name(self, original_node, updated_node):
+         if original_node.value in self.names:
+@@ -399,18 +328,9 @@ class StepBody(cst.CSTTransformer):
+     def leave_Call(self, original_node, updated_node):
+         target = updated_node.func
+         if (isinstance(target, cst.Attribute) and isinstance(target.value, cst.Name)
+-                and target.value.value == MX_SELF and target.attr.value in self.loop.delays):
++                and target.value.value == MX_SELF and target.attr.value in self.loop.locals):
+             name = target.attr.value
+             index = updated_node.args[0].value
+-            if name in self.previous:
+-                source = self.module.code_for_node(original_node.args[0].value)
+-                expr = ast.parse(f"(\n{source}\n)", mode="eval").body
+-                offset = _offset(expr, self.loop.axis, {})
+-                if offset is not None:
+-                    age = self.loop.delays[self.cell] - self.loop.delays[name] - offset
+-                    if 0 < age <= len(self.previous[name]):
+-                        return cst.Name(self.previous[name][age - 1],
+-                                        lpar=updated_node.lpar, rpar=updated_node.rpar)
+             return cst.Subscript(
+                 value=target.with_changes(attr=cst.Name(VAR_PREF + name)),
+                 slice=(cst.SubscriptElement(cst.Index(index)),),
+diff --git a/modelx_cython/monthly_planner.py b/modelx_cython/monthly_planner.py
+index 7ee6628..0fab70e 100644
+--- a/modelx_cython/monthly_planner.py
++++ b/modelx_cython/monthly_planner.py
+@@ -2,6 +2,7 @@
+ 
+ import ast
+ from copy import deepcopy
++import hashlib
+ import json
+ import logging
+ import math
+@@ -15,26 +16,61 @@ import numpy as np
+ from modelx_cython.consts import MX_SELF, SPACE_PARAMS
+ 
+ 
+-_REFERENCE = "04ed423a047a0e8154727513223024a58da04fbe"
+ _logger = logging.getLogger(__name__)
+ 
+ 
+-def _read(path):
+-    return json.loads(path.read_text(encoding="utf-8"))
++# Identify the planner by the sources it loads, including uncommitted patches.
++_ISL_SOURCES = (
++    "authoring-trial/lower.py",
++    "authoring-trial/py/model.py",
++    "end-to-end-trial/py/compiler.py",
++    "end-to-end-trial/py/models.py",
++    "gpu-pilot/backends/cpp/gen.py",
++    "gpu-pilot/backends/cpp/pyrt.h",
++    "gpu-pilot/backends/reference/precision.py",
++    "gpu-pilot/looptool/__init__.py",
++    "gpu-pilot/looptool/absint.py",
++    "gpu-pilot/looptool/emit_cs.py",
++    "gpu-pilot/looptool/emit_cuda.py",
++    "gpu-pilot/looptool/emit_ilgpu.py",
++    "gpu-pilot/looptool/export_schedule.py",
++    "gpu-pilot/looptool/model.py",
++    "gpu-pilot/looptool/schedule.py",
++    "gpu-pilot/looptool/stable_forms.py",
++    "next/acceptance.py",
++    "next/regression.py",
++    "verified/derive.py",
++    "verified/experiment.py",
++    "verified/oracle.py",
++    "verified/strict/check.py",
++)
++_ISL_DIGEST = "05707f69cd4c0b018acd40381b586ac2d245568a6c7c8700a0769b186ac686ae"
+ 
+ 
+ def _checkout(spec_dir, options):
+-    root = (spec_dir / options["reference_checkout"]).resolve()
+-    try:
+-        head = subprocess.run(
+-            ["git", "-C", str(root), "rev-parse", "HEAD"],
+-            capture_output=True, text=True, check=True,
+-        ).stdout.strip()
+-    except (OSError, subprocess.CalledProcessError) as exc:
+-        raise ValueError(f"Cannot read the monthly planner checkout at {root}") from exc
+-    if head != _REFERENCE:
+-        raise ValueError(f"The monthly planner expects lifelib {_REFERENCE}, found {head}")
+-    return root / "devnotes/platform-study"
++    study = (spec_dir / options["reference_checkout"]).resolve() / "devnotes/platform-study"
++    digest = hashlib.sha256()
++    for name in _ISL_SOURCES:
++        path = study / name
++        if not path.is_file():
++            raise ValueError(f"Missing monthly planner input {path}")
++        digest.update(path.read_text(encoding="utf-8").encode())
++    if digest.hexdigest() != _ISL_DIGEST:
++        raise ValueError(f"Expected the pinned ISL planner sources in {study}")
++    return study
++
++
++def _names(options, key, description):
++    names = options.get(key, ())
++    if not isinstance(names, (list, tuple)) or any(not isinstance(n, str) for n in names):
++        raise ValueError(f"planner.{key} must list {description}")
++    return names
++
++
++def _instances(cells):
++    """Specialized instances retain the original formula and parameter names."""
++    for cell in cells:
++        yield cell["formula"].partition("(")[0].removeprefix("def "), cell
+ 
+ 
+ class _Unbind(ast.NodeTransformer):
+@@ -225,9 +261,7 @@ def create_plan(spec_dir, spec, unit, space_class, model):
+     bind_horizon = options.get('bind_horizon', False)
+     if type(bind_horizon) is not bool:
+         raise ValueError('planner.bind_horizon must be a Boolean')
+-    bound_cells = options.get('bind_policy_cells', ())
+-    if not isinstance(bound_cells, (list, tuple)) or any(not isinstance(n, str) for n in bound_cells):
+-        raise ValueError('planner.bind_policy_cells must list parameterless Cells')
++    bound_cells = _names(options, "bind_policy_cells", "parameterless Cells")
+     bound_fields = {}
+     for cell in (*bound_cells, *((horizon,) if bind_horizon else ())):
+         if cell not in nodes or len(nodes[cell].args.args) != 1:
+@@ -240,10 +274,7 @@ def create_plan(spec_dir, spec, unit, space_class, model):
+         ).body
+         nodes[cell] = formula
+     dense_phases = {}
+-    dense_cells = options.get("dense_phases", ())
+-    if not isinstance(dense_cells, (list, tuple)) or any(not isinstance(n, str) for n in dense_cells):
+-        raise ValueError("planner.dense_phases must list Cells with a dense integer key")
+-    for name in dense_cells:
++    for name in _names(options, "dense_phases", "Cells with a dense integer key"):
+         names = tuple(p.arg for p in nodes[name].args.args[1:]) if name in nodes else ()
+         sizes = cls.cells_arg_sizes.get(names)
+         if len(names) != 2 or names[0] != axis or not sizes or sizes[1] < 1:
+@@ -251,6 +282,11 @@ def create_plan(spec_dir, spec, unit, space_class, model):
+         dense_phases[name] = dict(name=names[1], width=sizes[1])
+     script = Path(__file__).with_name("_reference_planner.py")
+     roots = [horizon, *(call[0] for call in results["calls"].values())]
++    first = options.get("start_cell")
++    if first is not None:
++        if not isinstance(first, str) or first not in nodes or len(nodes[first].args.args) != 1:
++            raise ValueError("start_cell must name a parameterless Cell")
++        roots.append(first)
+     formulas, data_names = _extract(nodes, roots, data_ref)
+     data = getattr(space, data_ref)
+     results["points"] = len(getattr(data, spec.get("row_count_cell", "model_point_table"))())
+@@ -258,6 +294,17 @@ def create_plan(spec_dir, spec, unit, space_class, model):
+     for field in bound_fields.keys() & data_names:
+         data_values[field] = dict(kind='array', dtype='int64', shape=[results['points']])
+     formulas, input_counts = _fold_input_counts(formulas, data_values, attributes, options.get('input_counts', ()))
++    # A two- or higher-dimensional Cell may have a dense first key plus
++    # finite timing labels. Require a verified width from a bound Data input.
++    axes = options.get("dense_input_axes", {})
++    if not isinstance(axes, dict) or not all(isinstance(v, str) for v in axes.values()):
++        raise ValueError("dense_input_axes must map Cell names to bound count names")
++    for name, count in axes.items():
++        args = nodes[name].args.args[1:] if name in nodes else []
++        if (len(args) < 2 or args[0].arg != axis or count not in input_counts
++                or input_counts[count] <= 0):
++            raise ValueError(f"Invalid dense input axis for {name!r}")
++        dense_phases[name] = dict(name=args[1].arg, width=input_counts[count])
+     refs, ref_specs, math_refs = {}, {}, []
+     for name in cls.refs:
+         if name in (data_ref, params[0]):
+@@ -269,66 +316,54 @@ def create_plan(spec_dir, spec, unit, space_class, model):
+         if encoded is not None:
+             refs[name], ref_specs[name] = value, encoded
+     request = dict(study=str(study), space=spec["space"], item_param=params[0],
+-                   time_param=axis, horizon_cell=horizon, formulas=formulas, refs=ref_specs,
++                   time_param=axis, horizon_cell=horizon, start_cell=first, formulas=formulas, refs=ref_specs,
+                    data=data_values, results=results, math_refs=math_refs, dense_phases=dense_phases)
+     with TemporaryDirectory(prefix="mx2cy-monthly-") as work:
+         result = subprocess.run([sys.executable, "-I", str(script), work],
+                                 input=json.dumps(request), capture_output=True, text=True)
+         if result.returncode:
+             raise ValueError(f"Monthly planner failed for {spec['space']}:\n{result.stderr.strip()}")
+-        plan = _read(Path(work) / "schedule/model.json")
++        plan = json.loads((Path(work) / "schedule/model.json").read_text(encoding="utf-8"))
+     if plan.get("mode") == "demand":
++        if options.get("require_isl") or first is not None:
++            raise ValueError(f"Fixed ISL report unavailable: {plan.get('fallback_reason')}")
+         _logger.info("Planned %d runtime-keyed Cells for %s", len(plan["demand_cells"]), spec["space"])
+     else:
+         _logger.info("Planned %d monthly phases for %s", len(plan["month"]["cells"]), spec["space"])
+     arithmetic = study / "gpu-pilot/backends/cpp/pyrt.h"
+-    memoized = options.get('memoized_keys', ())
+-    if not isinstance(memoized, (list, tuple)) or any(not isinstance(n, str) for n in memoized):
+-        raise ValueError('planner.memoized_keys must list Cells with dense integer keys')
+-    for cell in plan['keyed_functions']:
+-        # A specialized instance keeps the original parameter names and
+-        # shares their normal Cell cache bounds.
+-        source = cell['formula'].partition('(')[0].removeprefix('def ')
+-        if source in memoized and cell['abi'] and all(kind == 'i64' for kind in cell['abi']):
+-            sizes = cls.cells_arg_sizes.get(tuple(cell['params']))
+-            if sizes:
+-                cell['memo_shape'] = list(sizes)
+-    for cell in plan['pure_functions']:
+-        source = cell['formula'].partition('(')[0].removeprefix('def ')
++    memoized = _names(options, "memoized_keys", "Cells with dense integer keys")
++    monthly = set(_names(options, "bind_monthly_inputs", "independent monthly Cells"))
++    bound = set()
++    for source, cell in _instances(plan["pure_functions"]):
+         if source in memoized:
+-            original_params = tuple(arg.arg for arg in nodes[source].args.args[1:])
+-            sizes = cls.cells_arg_sizes.get(original_params)
+-            if not cell['params'][1:] or sizes:
+-                cell['memo_shape'] = [sizes[original_params.index(param)] for param in cell['params'][1:]]
+-    assumptions = options.get('bind_monthly_inputs', ())
+-    if not isinstance(assumptions, (list, tuple)) or any(not isinstance(n, str) for n in assumptions):
+-        raise ValueError('planner.bind_monthly_inputs must list independent monthly Cells')
+-    found = set()
+-    for cell in plan['pure_functions']:
+-        source = cell['formula'].partition('(')[0].removeprefix('def ')
+-        if source in assumptions and len(cell['params']) == 1:
+-            cell['bind_monthly'] = True
+-            found.add(source)
+-    phase_inputs = set(assumptions) - found
+-    for cell in plan['month']['cells']:
+-        source = cell['formula'].partition('(')[0].removeprefix('def ')
++            original = tuple(arg.arg for arg in nodes[source].args.args[1:])
++            sizes = cls.cells_arg_sizes.get(original)
++            keys = cell["params"][1:]
++            if not keys or sizes:
++                cell["memo_shape"] = [sizes[original.index(key)] for key in keys]
++        if source in monthly and len(cell["params"]) == 1:
++            cell["bind_monthly"] = True
++            bound.add(source)
++    # Prefer pure instances. Bind *all* matching phases for remaining names.
++    phase_inputs = monthly - bound
++    for source, cell in _instances(plan["month"]["cells"]):
+         if source in phase_inputs:
+-            cell['bind_monthly'] = True
+-            found.add(source)
+-    if missing := set(assumptions) - found:
++            cell["bind_monthly"] = True
++            bound.add(source)
++    if missing := monthly - bound:
+         raise ValueError(f'Monthly inputs require independent scalar Cells: {", ".join(sorted(missing))}')
+-    keyed_inputs = options.get('bind_keyed_inputs', ())
+-    if not isinstance(keyed_inputs, (list, tuple)) or any(not isinstance(n, str) for n in keyed_inputs):
+-        raise ValueError('planner.bind_keyed_inputs must list independent integer-keyed Cells')
+-    found = set()
+-    for cell in plan['keyed_functions']:
+-        source = cell['formula'].partition('(')[0].removeprefix('def ')
+-        if source in keyed_inputs and cell['abi'] == ['i64']:
+-            sizes = cls.cells_arg_sizes.get(tuple(cell['params']))
+-            if sizes:
+-                cell['bind_keys'] = sizes[0]
+-                found.add(source)
+-    if missing := set(keyed_inputs) - found:
++    keyed = set(_names(options, "bind_keyed_inputs", "independent integer-keyed Cells"))
++    bound = set()
++    for source, cell in _instances(plan["keyed_functions"]):
++        if source not in memoized and source not in keyed:
++            continue
++        sizes = cls.cells_arg_sizes.get(tuple(cell["params"]))
++        if sizes and source in memoized and cell["abi"] and all(kind == "i64" for kind in cell["abi"]):
++            cell["memo_shape"] = list(sizes)
++        if sizes and source in keyed and cell["abi"] == ["i64"]:
++            cell["bind_keys"] = sizes[0]
++            bound.add(source)
++    if missing := keyed - bound:
+         raise ValueError(f'Keyed inputs require a sized integer key: {", ".join(sorted(missing))}')
+     bind_math = plan.get("mode") == "demand" or plan.get("structured_control")
+     return plan, dict(spec, refs=refs, attribute_inputs=attributes,
+diff --git a/modelx_cython/prepared_loops.py b/modelx_cython/prepared_loops.py
+index c3072c0..f9827e1 100644
+--- a/modelx_cython/prepared_loops.py
++++ b/modelx_cython/prepared_loops.py
+@@ -13,7 +13,12 @@ import re
+ import shutil
+ 
+ from modelx_cython.consts import MX_SPACE_MOD, SPACE_PREF
+-from modelx_cython.loops import MAX_SPLIT_PHASES
++import islpy as isl
++import networkx as nx
++from modelx_cython._isl import (
++    LOOP_PREFIX, Program, Series, minimum_shifts, iterators, render, _walk as _schedule_nodes,
++)
++from modelx_cython._isl_prefix import lower_prefixes
+ from modelx_cython.typedefs import CY_BOOL_T, CY_FLOAT_T
+ 
+ 
+@@ -27,16 +32,6 @@ def _terminates(block):
+                for s in block)
+ 
+ 
+-def _schedule_nodes(value):
+-    if isinstance(value, dict):
+-        yield value
+-        for item in value.values():
+-            yield from _schedule_nodes(item)
+-    elif isinstance(value, list):
+-        for item in value:
+-            yield from _schedule_nodes(item)
+-
+-
+ def _lazy_constants(constants):
+     # Constants are ordered by dependency. A conditional caller may never
+     # read a constant that raises, even though its value is policy invariant.
+@@ -100,15 +95,58 @@ def _terminal_reads(plan):
+                 source = node['name']
+                 offset = node['shift'] if op == 'hist' else delays[reader] - delays[source]
+                 relations.append((reader, source, offset))
+-    while True:
+-        dirty = False
+-        for reader, source, offset in relations:
+-            latest = min(plan['month']['max_delay']-delays[source], halo[reader]+offset)
+-            if latest > halo[source]:
+-                halo[source] = latest
+-                dirty = True
+-        if not dirty:
+-            return halo
++    # For every read, the last producer tick must be at least the last
++    # consumer tick. Solve these bounds in one ISL integer set.
++    limits = {k: plan['month']['max_delay'] - delay for k, delay in delays.items()}
++    return minimum_shifts(delays, set(relations), limits)
++
++
++def _stream_ast(phases, dmax, tails, conditional, first):
++    """Schedule every row on the shared clock, keeping lazy calls in their readers."""
++    end = f'N + {dmax}'
++    series = {c['name']: Series(i, c.get('dense', {}).get('width', 0),
++                                tuple(v for v in c.get('coordinates', ()) if type(v) is int))
++              for i, c in enumerate(phases)}
++    if len(series) != len(phases):
++        raise ValueError('Duplicate phase name')
++    rows = [f'Finish[t] -> [t, {len(phases)}, 0] : 0 <= t < {end}']
++    lazy, edges = [], []
++    if conditional:
++        rows.append(f'Begin[t] -> [t, -1, 0] : 0 <= t < {end}')
++    for i, phase in enumerate(phases):
++        name, delay = phase['name'], phase['delay']
++        row, tail = series[name], tails[name]
++        for source, lo, hi in phase.get('reads', ()):
++            if source not in series or type(lo) is not int or type(hi) is not int or lo > hi:
++                raise ValueError(f'Invalid read of {source} in {name}')
++            producer = phases[series[source].number]
++            _, age = series[source].distances(row, (lo, hi), producer['delay'], delay)
++            if age > producer.get('ring_depth', 0):
++                raise ValueError(f'Insufficient history for {source} read by {name}')
++            edges.append(series[source].edge(row, (lo, hi)))
++        when, key = f't + {delay}', 'j' if row.width else '0'
++        point = row.instance('t', 'j')
++        rows.append(f'{point} -> [{when}, {i}, {key}] : 0 <= t < N + {tail}{row.bounds("j")}')
++        if name in conditional:
++            lazy.append(point)
++        elif delay or tail < dmax:
++            # At either boundary a suppressed producer supplies a zero.
++            rows.append(f'Z{i}[t] -> [{when}, {i}, 0] : 0 <= {when} < {end} '
++                        f'and (t < 0 or t >= N + {tail})')
++    ctx = isl.Context()
++    order = isl.UnionMap('[N] -> { ' + '; '.join(rows) + ' }', ctx)
++    if not order.is_injective():
++        raise ValueError('Two monthly operations share a timestamp')
++    if first:
++        order = order.intersect_range(isl.UnionSet('[L] -> { [tick,phase,key] : tick >= L }', ctx))
++    context = isl.Set('[L,N] -> { : 0 <= L <= N }' if first else '[N] -> { : N >= 0 }', ctx)
++    # Intersect open-ended read windows with the symbolic policy domain.
++    # Check all dependencies before excluding phases evaluated on first use.
++    domain = order.domain()
++    deps = isl.UnionMap('{ ' + '; '.join(edges) + ' }', ctx)
++    plan = Program(domain, deps.intersect_domain(domain).intersect_range(domain))
++    omit = domain.intersect(isl.UnionSet('{ ' + '; '.join(lazy) + ' }', ctx)) if lazy else None
++    return plan.lower(order=order, context=context, omit=omit)
+ 
+ 
+ def _helper_cells(pure, keyed):
+@@ -156,33 +194,6 @@ def _stateless_phase_inputs(phases, helpers):
+     return independent
+ 
+ 
+-def _dense_zero_suffix(cell):
+-    """Find a scheduled scalar that bounds a zero-valued suffix of the row."""
+-    if not cell['stmts']:
+-        return None
+-    first = cell['stmts'][0]
+-    if first['s'] != 'if' or len(first['then']) != 1:
+-        return None
+-    result = first['then'][0]
+-    if (result['s'] != 'return' or result['x'].get('op') != 'const'
+-            or repr(result['x']['value']) not in ('0', '0.0', 'False')):
+-        return None
+-    condition = first['c']
+-    terms = condition['args'] if condition['op'] == 'or' else (condition,)
+-    for term in terms:
+-        if (term['op'] == 'gt' and term['a']['op'] == 'param'
+-                and term['a']['name'] == cell['dense']['name']
+-                and term['b']['op'] == 'cur' and term['b']['type'] == 'i64'
+-                and 'index' not in term['b']):
+-            return term['b']['name']
+-        # A preceding test may have observable errors or return a
+-        # different value. Only a simple parameter/constant test is safe.
+-        if term['op'] not in ('lt', 'le', 'gt', 'ge', 'eq', 'ne') or {
+-                term['a']['op'], term['b']['op']} != {'param', 'const'}:
+-            break
+-    return None
+-
+-
+ class _Emitter:
+     def __init__(self, plan, spec, space_module, space_class):
+         self.plan = plan
+@@ -192,8 +203,6 @@ class _Emitter:
+         self.fields = {field['name']: field for field in plan['inputs']['fields']}
+         self.phases = plan['month']['cells']
+         self.dense = {cell['name']: cell['dense'] for cell in self.phases if 'dense' in cell}
+-        self.dense_zero_suffix = {cell['name']: upper for cell in self.phases
+-                                  if 'dense' in cell and (upper := _dense_zero_suffix(cell)) is not None}
+         self.history = {cell['name']: (cell['ring_depth'], cell['ring_size'])
+                         for cell in self.phases if cell.get('ring_size')}
+         helper_reads = {node['name'] for cell in plan['pure_functions'] + plan['keyed_functions']
+@@ -311,6 +320,14 @@ class _Emitter:
+         if op == 'hist':
+             index = f', {field("index")}' if name in self.dense else ''
+             return f'h_{name}(s, {field("t")}, t + ({int(node["shift"])}){index})'
++        if op in ('prefix_hit', 'prefix_value'):
++            sizes = self.memoized_keys.get(('call_keyed', name))
++            if not sizes:
++                return '0'
++            i = field('index')
++            if op == 'prefix_hit':
++                return f'(0 <= {i} < {sizes[0]} and s.memo_valid_{name}[{i}])'
++            return f's.memo_value_{name}[{i}]'
+         if op in ('call_pure', 'call_keyed'):
+             args = ''.join(', ' + self.expr(a) for a in node['args'])
+             axis = field('t') if op == 'call_pure' else 't'
+@@ -329,41 +346,32 @@ class _Emitter:
+         return f's.k_{name}'
+ 
+     def statements(self, block, indent):
+-        if not block:
+-            return [indent + 'pass']
+-        lines = []
+-        for statement in block:
+-            tag = statement['s']
+-            if tag == 'if':
+-                lines.append(indent + f'if {self.expr(statement["c"])}:')
+-                lines.extend(self.statements(statement['then'], indent + '    '))
+-                if statement['else']:
+-                    lines.append(indent + 'else:')
+-                    lines.extend(self.statements(statement['else'], indent + '    '))
+-            elif tag in ('let', 'set_param'):
+-                prefix = 'l' if tag == 'let' else 'p'
+-                lines.append(indent + f'{prefix}_{statement["name"]} = {self.expr(statement["x"])}')
+-            elif tag == 'raise':
+-                lines.extend([indent + 's.err |= 8', indent + 'if not s.cell_error:',
+-                              indent + f'    s.cell_error = {int(statement["cell_id"])}',
+-                              indent + 'return 0'])
+-            elif tag == 'return':
+-                lines.append(indent + 'return ' + self.expr(statement['x']))
+-            elif tag == 'range':
+-                start = self.expr(statement['start'])
+-                stop = self.expr(statement['stop'])
+-                lines.append(indent + f'for l_{statement["name"]} in range({start}, {stop}, {statement["step"]}):')
+-                lines.extend(self.statements(statement['body'], indent + '    '))
+-            elif tag == 'while':
+-                lines.append(indent + f'while {self.expr(statement["c"])}:')
+-                lines.extend(self.statements(statement['body'], indent + '    '))
+-            elif tag == 'eval':
+-                lines.append(indent + self.expr(statement['x']))
+-            elif tag in ('break', 'continue'):
+-                lines.append(indent + tag)
+-            else:
+-                raise ValueError(f'Unsupported statement {tag}')
+-        return lines
++        return render(block, self._statement, indent, self.expr, 'l_')
++
++    def _statement(self, stmt):
++        tag = stmt['s']
++        if tag in ('let', 'set_param'):
++            prefix = 'l' if tag == 'let' else 'p'
++            yield f'{prefix}_{stmt["name"]} = {self.expr(stmt["x"])}'
++        elif tag == 'raise':
++            yield 's.err |= 8'
++            yield 'if not s.cell_error:'
++            yield f'    s.cell_error = {int(stmt["cell_id"])}'
++            yield 'return 0'
++        elif tag in ('return', 'eval'):
++            yield ('return ' if tag == 'return' else '') + self.expr(stmt['x'])
++        elif tag == 'prefix_store':
++            name = stmt['name']
++            sizes = self.memoized_keys.get(('call_keyed', name))
++            if sizes:
++                i = self.expr(stmt['index'])
++                yield f'if 0 <= {i} < {sizes[0]}:'
++                yield f'    s.memo_value_{name}[{i}] = {self.expr(stmt["x"])}'
++                yield f'    s.memo_valid_{name}[{i}] = True'
++        elif tag in ('break', 'continue'):
++            yield tag
++        else:
++            raise ValueError(f'Unsupported statement {tag}')
+ 
+     def function(self, role, cell):
+         name = cell['name']
+@@ -444,79 +452,62 @@ class _Emitter:
+             return f's.r_{name}[t & {self.history[name][1] - 1}]'
+         return f's.v_{name}'
+ 
+-    def monthly(self, guarded):
+-        name = 'boundary' if guarded else 'interior'
+-        lines = [f'cdef inline void {name}(Book *b, i64 nd, State *s, i64 tick) noexcept nogil:', '    cdef i64 t']
+-        if self.dense:
+-            lines.append('    cdef i64 key')
+-        if self.dense_zero_suffix:
+-            lines.append('    cdef i64 key_stop')
+-        lines.extend(f'    s.done_{c["name"]} = False' for c in self.phases if c['name'] in self.conditional_phases)
+-        for phase in self.phases:
+-            name, delay = phase['name'], phase['delay']
+-            if name in self.conditional_phases:
+-                continue
+-            lines.append(f'    t = tick - {delay}')
+-            indent = '    '
+-            if guarded:
+-                lines.append(f'    if 0 <= t < {self.phase_end(name)}:')
+-                indent += '    '
+-            width = self.dense.get(name, {}).get('width')
+-            if width:
+-                dest = self.dense_row(name)
+-                upper = self.dense_zero_suffix.get(name)
+-                if upper is None:
+-                    stop = width
+-                else:
+-                    lines.append(f'{indent}key_stop = 1 + max_i(-1, min_i({width - 1}, s.v_{upper}))')
+-                    stop = 'key_stop'
+-                lines.append(f'{indent}for key in range({stop}):')
+-                step, slot, arg = indent + '    ', '[key]', ', key'
+-            else:
+-                dest = f's.v_{name}'
+-                step, slot, arg = indent, '', ''
+-            fn = f'bound_input_{name}' if ('phase', name) in self.bound_inputs else f'phase_{name}'
+-            lines.append(f'{step}{dest}{slot} = {fn}(b, nd, s, t{arg})')
+-            store_history = name in self.history and name not in self.dense_current_ring
+-            if store_history:
+-                lines.append(f'{step}s.r_{name}[t & {self.history[name][1] - 1}]{slot} = {dest}{slot}')
+-            if name in self.dense_zero_suffix:
+-                lines.append(f'{indent}if key_stop < {width}:')
+-                lines.append(f'{indent}    memset(&{dest}[key_stop], 0, ({width} - key_stop) * sizeof({dest}[0]))')
+-                if store_history:
+-                    row = f's.r_{name}[t & {self.history[name][1] - 1}]'
+-                    lines.append(f'{indent}    memset(&{row}[key_stop], 0, ({width} - key_stop) * sizeof({row}[0]))')
+-            if guarded:
+-                lines.append('    else:')
+-                if width:
+-                    lines.append(f'        memset(&{dest}[0], 0, sizeof({dest}))')
+-                else:
+-                    lines.append(f'        s.v_{name} = 0')
++    def project(self):
++        first = self.plan['month'].get('start')
++        program = _stream_ast(self.phases, self.plan['month']['max_delay'],
++                              self.terminal_reads, self.conditional_phases, first)
++        variables = iterators(program)
++        if first:
++            variables.append(LOOP_PREFIX + 'L')
++        decl = ', '.join(['t', LOOP_PREFIX + 'N', *sorted(variables)])
++        lines = ['', 'cdef void project(Book *b, State *s, i64 nd, i64 horizon, double *out,',
++                 '                  i64 *decisions) noexcept nogil:',
++                 f'    cdef i64 {decl}', '    initialize(b, nd, s, horizon)',
++                 '    if s.err:', '        return', f'    {LOOP_PREFIX}N = s.length']
++        if first:
++            lines.append(f'    {LOOP_PREFIX}L = s.first')
++        lines.extend(render(program, self._operation))
+         return lines
+ 
+-    def output_lines(self, kind, fields, guarded):
++    def _operation(self, call):
++        op = call['name']
++        month, *args = call['args']
++        if op == 'Begin':
++            for name in sorted(self.conditional_phases):
++                yield f's.done_{name} = False'
++            return
++        if op == 'Finish':
++            yield f'report_boundary(s, {month}, horizon, out)'
++            yield 'if decisions != NULL:'
++            yield f'    decisions_boundary(s, {month}, horizon, decisions)'
++            return
++        name = self.phases[int(op[1:])]['name']
++        dense = name in self.dense
++        dest = self.dense_row(name) if dense else f's.v_{name}'
++        if op.startswith('Z'):
++            yield f'memset(&{dest}[0], 0, sizeof({dest}))' if dense else f'{dest} = 0'
++            return
++        slot = f'[{args[0]}]' if dense else ''
++        arg = f', {args[0]}' if dense else ''
++        fn = f'bound_input_{name}' if ('phase', name) in self.bound_inputs else f'phase_{name}'
++        yield f't = {month}'
++        yield f'{dest}{slot} = {fn}(b, nd, s, t{arg})'
++        if name in self.history and name not in self.dense_current_ring:
++            mask = self.history[name][1] - 1
++            yield f's.r_{name}[t & {mask}]{slot} = {dest}{slot}'
++
++    def output_lines(self, kind, fields):
+         ty = 'double' if kind == 'report' else 'i64'
+-        name = f'{kind}_{"boundary" if guarded else "interior"}'
++        name = f'{kind}_boundary'
+         lines = ['', f'cdef inline void {name}(State *s, i64 tick, i64 horizon, {ty} *out) noexcept nogil:']
+         if not fields:
+             return lines + ['    pass']
+         for idx, (cell, delay) in enumerate(fields):
+-            indent = '    '
+-            if guarded:
+-                lines.append(f'    if 0 <= tick - {delay} < s.length:')
+-                indent += '    '
++            lines.append(f'    if 0 <= tick - {delay} < s.length:')
+             op = '+=' if kind == 'report' else '='
+-            lines.append(f'{indent}out[{idx} * horizon + tick - {delay}] {op} s.v_{cell}')
++            lines.append(f'        out[{idx} * horizon + tick - {delay}] {op} s.v_{cell}')
+         return lines
+ 
+-    @staticmethod
+-    def run_tick(guarded):
+-        body = 'boundary' if guarded else 'interior'
+-        return [f'        {body}(b, nd, s, tick)',
+-                f'        report_{body}(s, tick, horizon, out)',
+-                '        if decisions != NULL:',
+-                f'            decisions_{body}(s, tick, horizon, decisions)']
+-
+     def preamble(self):
+         lines = ['# cython: language_level=3, cdivision=True, boundscheck=False, wraparound=False',
+                  '# distutils: language = c++', 'import numpy as np',
+@@ -551,6 +542,9 @@ class _Emitter:
+         if len(self.bound_inputs) > 1:
+             lines.append('from libc.string cimport memcpy')
+         lines.extend(['', 'cdef struct State:', '    i64 length, err, cell_error'])
++        first = plan['month'].get('start')
++        if first:
++            lines.append('    i64 first')
+         for cell in plan['constants']:
+             name = cell['name']
+             lines.append(f'    {TYPES[cell["type"]]} k_{name}')
+@@ -589,7 +583,7 @@ class _Emitter:
+                 argument = ', i64 key' if width else ''
+                 subscript = f'[dense_key(s, key, {width})]' if width else ''
+                 lines.extend(['', f'cdef inline {ty} h_{name}(State *s, i64 month, i64 latest{argument}) noexcept nogil:',
+-                              f'    if month < 0 or month > latest or latest - month > {depth}:',
++                              f'    if month < {"s.first" if first else "0"} or month > latest or latest - month > {depth}:',
+                               '        s.err |= 16', '        return 0',
+                               f'    return s.r_{name}[month & {cap - 1}]{subscript}'])
+         for role, cells in [('constant', plan['constants']), ('phase', self.phases),
+@@ -615,6 +609,10 @@ class _Emitter:
+             horizon_value = f'f2i({horizon_value})'
+         lines.extend([f'    s.length = {horizon_value}', '    if not 0 <= s.length <= horizon:',
+                       '        s.err |= 32', ''])
++        if first:
++            lower = self.constant_reference(first['constant'])
++            lines.extend([f'    s.first = {lower}', '    if not 0 <= s.first <= s.length:',
++                          '        s.err |= 32', ''])
+         for (role, name), width in self.bound_inputs.items():
+             months = plan['inputs']['T']
+             keyed = role == 'call_keyed'
+@@ -656,44 +654,11 @@ class _Emitter:
+                 lines.extend([f'        bind_input_{name}(&available, row, &state, b.assumption_{name} + row * {width})',
+                               f'        available.assumption_{name} = b.assumption_{name}'])
+             lines.append('')
+-        dmax = plan['month']['max_delay']
+-        # Match the reference CPU emitter's cutoff for duplicating the
+-        # phase body. Guarding every tick is faster for the larger VA plan.
+-        has_interior = len(self.phases) <= MAX_SPLIT_PHASES
+-        has_boundary = dmax or not has_interior
+-        if has_boundary:
+-            lines.extend(self.monthly(True))
+-            lines.append('')
+-        if has_interior:
+-            lines.extend(self.monthly(False))
+         report = [(field['cell'], field['delay']) for field in plan['quantities']]
+         decisions = [(cell['name'], cell['delay']) for cell in self.decisions]
+-        if has_interior:
+-            lines.extend(self.output_lines('report', report, False))
+-            lines.extend(self.output_lines('decisions', decisions, False))
+-        if has_boundary:
+-            lines.extend(self.output_lines('report', report, True))
+-            lines.extend(self.output_lines('decisions', decisions, True))
+-        indices = 'tick, first, last' if has_interior and dmax else 'tick'
+-        lines.extend(['', 'cdef void project(Book *b, State *s, i64 nd, i64 horizon, double *out,',
+-                      '                  i64 *decisions) noexcept nogil:',
+-                      f'    cdef i64 {indices}',
+-                      '    initialize(b, nd, s, horizon)', '    if s.err:', '        return'])
+-        if not has_interior:
+-            lines.append(f'    for tick in range(s.length + {dmax}):')
+-            lines.extend(self.run_tick(True))
+-        elif dmax:
+-            lines.extend([f'    first = {dmax}',
+-                          '    last = max(first, s.length)',
+-                          '    for tick in range(first):'])
+-            lines.extend(self.run_tick(True))
+-            lines.append('    for tick in range(first, last):')
+-            lines.extend(self.run_tick(False))
+-            lines.append(f'    for tick in range(last, s.length + {dmax}):')
+-            lines.extend(self.run_tick(True))
+-        else:
+-            lines.append('    for tick in range(s.length):')
+-            lines.extend(self.run_tick(False))
++        lines.extend(self.output_lines('report', report))
++        lines.extend(self.output_lines('decisions', decisions))
++        lines.extend(self.project())
+         # Keep the native kernel separate from the Python wrappers. Inlining
+         # it into both entry points hurt register allocation on large books.
+         lines.extend(['', 'ctypedef void (*ProjectionFn)(Book *, State *, i64, i64, double *, i64 *) noexcept nogil',
+@@ -844,6 +809,12 @@ def stage_prepared_loop(spec_file, model_path, units, model_spec, sampled_model)
+         plan_path = spec_dir / model_spec['plan']
+         plan = json.loads(plan_path.read_text(encoding='utf-8'))
+         arithmetic = spec_dir / model_spec['arithmetic_header']
++    if planned and plan.get("mode") != "demand":
++        if plan.get("scheduler") != "isl":
++            raise ValueError("Missing ISL monthly schedule")
++        if any("reads" not in c for c in plan["month"]["cells"]):
++            raise ValueError("Missing ISL phase dependencies")
++        plan["isl_prefixes"] = list(lower_prefixes(plan))
+     _validate(plan, model_spec)
+     emitter = _emitter(plan, model_spec, space_module, space_class)
+     filename = '_mx_prepared_loop.pyx'
+@@ -864,25 +835,41 @@ def stage_prepared_loop(spec_file, model_path, units, model_spec, sampled_model)
+ 
+ 
+ def _uses_floating_power(node):
+-    if isinstance(node, dict):
+-        return (node.get("op") == "pow" and node.get("type") == "f64"
+-                or any(map(_uses_floating_power, node.values())))
+-    if isinstance(node, list):
+-        return any(map(_uses_floating_power, node))
+-    return False
++    return any(n.get("op") == "pow" and n.get("type") == "f64" for n in _schedule_nodes(node))
+ 
+ 
+ def _is_identifier(value):
+     return isinstance(value, str) and re.fullmatch(r'[A-Za-z_][A-Za-z_0-9]*', value) is not None
+ 
+ 
++def _check_helper_calls(plan):
++    """A fixed report must not delegate a recursive cycle to a helper."""
++    graph = nx.DiGraph()
++    for role, cells in (("call_pure", plan["pure_functions"]), ("call_keyed", plan["keyed_functions"]),
++                        ("const_ref", plan["constants"]), ("cur", plan["month"]["cells"])):
++        for cell in cells:
++            for n in _schedule_nodes(cell["stmts"]):
++                if n.get("op") in ("call_pure", "call_keyed", "const_ref", "cur"):
++                    graph.add_edge((role, cell["name"]), (n["op"], n["name"]))
++    if not nx.is_directed_acyclic_graph(graph):
++        names = [entry[0][1] for entry in nx.find_cycle(graph)]
++        raise ValueError("Recursive fixed-report calls: " + " -> ".join(names + names[:1]))
++
++
+ def _validate(plan, spec):
+     if (plan.get('format') != 'lifelib-loop-schedule' or plan.get('version') != 1
+-            or plan.get('levels') or plan['month'].get('start')):
+-        raise ValueError('Expected a lifelib version 1 monthly schedule starting at month zero')
++            or plan.get('levels')):
++        raise ValueError('Expected a lifelib version 1 monthly schedule')
++    first = plan['month'].get('start')
++    if first and (plan.get('scheduler') != 'isl' or plan['month']['max_delay']
++                  or not any(c['name'] == first['constant'] and c['type'] == 'i64'
++                             for c in plan['constants'])):
++        raise ValueError('A nonzero start needs an integer Cell and a zero-delay ISL schedule')
+     def integer(value):
+         return type(value) is int and 0 <= value < 2**31
+ 
++    if plan.get("scheduler") == "isl":
++        _check_helper_calls(plan)
+     fields = plan['inputs']['fields']
+     if not integer(plan['inputs']['T']) or not plan['inputs']['T'] or not plan['quantities']:
+         raise ValueError('Prepared schedule requires a positive horizon and at least one quantity')
+@@ -907,8 +894,8 @@ def _validate(plan, spec):
+         delay = cell['delay']
+         if not integer(delay) or delay > dmax:
+             raise ValueError(f'Invalid delay for {cell["name"]}')
+-        if 'ring_size' in cell:
+-            size, depth = cell['ring_size'], cell['ring_depth']
++        if 'ring_size' in cell or 'ring_depth' in cell:
++            size, depth = cell.get('ring_size'), cell.get('ring_depth')
+             if (not integer(size) or not integer(depth) or size <= depth or size & (size - 1)):
+                 raise ValueError(f'Invalid history ring for {cell["name"]}')
+         if 'dense' in cell and (not integer(cell['dense']['width']) or not cell['dense']['width']):
+@@ -919,21 +906,14 @@ def _validate(plan, spec):
+         if quantity['delay'] != phases[quantity['cell']]['delay']:
+             raise ValueError(f'Unexpected output delay for {quantity["name"]}')
+ 
+-    def check_names(node):
+-        if isinstance(node, dict):
+-            for key, value in node.items():
+-                if key in ('name', 'cell', 'constant') and not _is_identifier(value):
+-                    raise ValueError(f'Invalid prepared schedule identifier {value!r}')
+-                if key == 'params' and not all(map(_is_identifier, value)):
+-                    raise ValueError('Invalid prepared schedule parameter names')
+-                check_names(value)
+-        elif isinstance(node, list):
+-            for value in node:
+-                check_names(value)
+-
+     for block in (fields, plan['constants'], list(phases.values()), plan['pure_functions'],
+                   plan['keyed_functions'], plan['horizon']):
+-        check_names(block)
++        for node in _schedule_nodes(block):
++            for key in ('name', 'cell', 'constant'):
++                if key in node and not _is_identifier(node[key]):
++                    raise ValueError(f'Invalid prepared schedule identifier {node[key]!r}')
++            if not all(map(_is_identifier, node.get('params', ()))):
++                raise ValueError('Invalid prepared schedule parameter names')
+     for name in (*spec.get('refs', {}), *spec.get('math_refs', ()), *spec.get('input_counts', {}),
+                  spec.get('data_ref', 'data'),
+                  spec.get('row_count_cell', 'model_point_table')):
+diff --git a/modelx_cython/tests/samples/deep_recursion/DeepRecursion/Space1/__init__.py b/modelx_cython/tests/samples/deep_recursion/DeepRecursion/Space1/__init__.py
+index 86143d7..b7bbabc 100644
+--- a/modelx_cython/tests/samples/deep_recursion/DeepRecursion/Space1/__init__.py
++++ b/modelx_cython/tests/samples/deep_recursion/DeepRecursion/Space1/__init__.py
+@@ -37,10 +37,22 @@ def seed(i):
+ 
+ 
+ def future(i):
+-    # A finite recursive query whose positive self-offset cannot be
+-    # retimed. The checked recursive path can still evaluate it.
++    # Values above 10 have no upper boundary within the cache.
++    # Keep the checked recursive path for supported queries.
+     return 0 if i == 10 else future(i + 1) + 1
+ 
+ 
+ def derived(i):
+     return future(i) + 1
++
++
++def capital(i):
++    if i == 0:
++        return 2
++    return capital(i - 1) + 1
++
++
++def reserve(i):
++    if i == 100_000:
++        return capital(i)
++    return capital(i) + reserve(i + 1)
+diff --git a/modelx_cython/tests/samples/deep_recursion/assert_cy.py b/modelx_cython/tests/samples/deep_recursion/assert_cy.py
+index 466ddd6..4d6ae64 100644
+--- a/modelx_cython/tests/samples/deep_recursion/assert_cy.py
++++ b/modelx_cython/tests/samples/deep_recursion/assert_cy.py
+@@ -33,3 +33,8 @@ class Override(type(space)):
+ 
+ assert Override(mx_model).closing(0) == 42.5
+ assert Override(mx_model).derived(8) == 201
++
++# A cold mixed-direction query would require 100,001 recursive frames.
++assert space.reserve(0) == 100_001 * 50_002
++assert space.reserve(99_999) == 200_003
++assert space.capital(55_555) == 55_557
+diff --git a/modelx_cython/tests/samples/deep_recursion/sample.py b/modelx_cython/tests/samples/deep_recursion/sample.py
+index 5ec8621..dc97a3b 100644
+--- a/modelx_cython/tests/samples/deep_recursion/sample.py
++++ b/modelx_cython/tests/samples/deep_recursion/sample.py
+@@ -3,3 +3,8 @@ from DeepRecursion_nomx import mx_model
+ mx_model.Space1.foo(10)
+ mx_model.Space1.closing(10)
+ mx_model.Space1.derived(8)
++
++# Warm the forward series before sampling the reverse recurrence.
++for i in range(100_001):
++    mx_model.Space1.capital(i)
++mx_model.Space1.reserve(99_998)
+diff --git a/modelx_cython/tests/test_isl_memo_prefix.py b/modelx_cython/tests/test_isl_memo_prefix.py
+new file mode 100644
+index 0000000..63de766
+--- /dev/null
++++ b/modelx_cython/tests/test_isl_memo_prefix.py
+@@ -0,0 +1,75 @@
++"""Exercise memoized unit-lag lowering without compiling an extension."""
++from copy import deepcopy
++
++import pytest
++
++from modelx_cython._isl_prefix import lower_prefixes
++from modelx_cython.tests.test_isl_prefix import evaluate
++from modelx_cython.prepared_loops import _check_helper_calls
++
++
++def plan_for_test():
++    """A(k) seeds at 0, restarts at 5, reads A(k-1) directly or via B(k)."""
++    def integer(x):
++        return dict(op='const', type='i64', value=x)
++
++    def expr(op, a, b):
++        return dict(op=op, type='bool' if op in ('le', 'eq') else 'i64', a=a, b=b)
++
++    def ret(x):
++        return dict(s='return', x=x)
++
++    def cell(name, body, **kwargs):
++        return dict(name=name, params=['k'], abi=['i64'], type='i64', locals=[], stmts=body, **kwargs)
++
++    k = dict(op='param', name='k', type='i64')
++    prev = dict(op='call_keyed', name='A', type='i64', args=[expr('sub', k, integer(1))])
++    body = [
++        {'s': 'if', 'c': expr('le', k, integer(0)), 'then': [ret(integer(1))], 'else': []},
++        {'s': 'if', 'c': expr('eq', k, integer(5)), 'then': [
++            dict(s='let', name='seed', x=integer(20)),
++            ret(dict(op='local', name='seed', type='i64'))], 'else': []},
++        {'s': 'if', 'c': expr('eq', k, integer(7)), 'then': [
++            ret(dict(op='call_keyed', type='i64', name='B', args=[k]))], 'else': []},
++        ret(expr('add', prev, k))]
++    root = cell('A', body, memo_shape=[10])
++    root['locals'].append(dict(name='seed', type='i64'))
++    helper = cell('B', [ret(expr('add', deepcopy(prev), integer(100)))])
++    return dict(keyed_functions=[root, helper], pure_functions=[], constants=[], month={'cells': []})
++
++
++def test_restarts_and_cached_suffixes():
++    plan = plan_for_test()
++    original = deepcopy(plan)
++    assert lower_prefixes(plan) == ('A',)
++    _check_helper_calls(plan)
++    assert lower_prefixes(plan) == ()
++    assert plan['keyed_functions'][0]['memo_shape'] == [10]
++    probe = next(c for c in plan['keyed_functions'] if c['name'] == 'isl_need_A')
++    assert probe['stmts'][1]['then'] == [dict(s='return', x=dict(op='const', type='bool', value=False))]
++    cache = {}
++    for key, expected in [(8, [5, 6, 7, 8]), (9, [8, 9]), (12, [9, 10, 11, 12]),
++                          (3, [0, 1, 2, 3]), (-2, [-2])]:
++        steps = []
++        assert evaluate(plan, key, cache, steps) == evaluate(original, key)
++        assert steps == expected
++    assert all(0 <= k < 10 for k in cache)
++
++
++@pytest.mark.parametrize('case', ['stride', 'variable_bound', 'same_key_cycle', 'strict_min'])
++def test_no_unproved_memo_prefix(case):
++    plan = plan_for_test()
++    root, helper = plan['keyed_functions']
++    head = root['stmts'][0]['c']
++    if case == 'stride':
++        helper['stmts'][0]['x']['a']['args'][0]['b']['value'] = 2
++    elif case == 'variable_bound':
++        head['b'] = head['a']
++    elif case == 'same_key_cycle':
++        helper['stmts'][0]['x']['a']['args'] = [head['a']]
++    elif case == 'strict_min':
++        head['op'] = 'lt'
++        head['b']['value'] = -(2**63)
++    before = deepcopy(plan)
++    assert lower_prefixes(plan) == ()
++    assert plan == before
+diff --git a/modelx_cython/tests/test_isl_prefix.py b/modelx_cython/tests/test_isl_prefix.py
+new file mode 100644
+index 0000000..21522ec
+--- /dev/null
++++ b/modelx_cython/tests/test_isl_prefix.py
+@@ -0,0 +1,232 @@
++"""Regression cases for a keyed prefix with a nontrivial restart value."""
++from copy import deepcopy
++import operator
++
++import pytest
++
++from modelx_cython._isl import Program, ScheduleError
++from modelx_cython._isl_prefix import lower_prefixes
++from modelx_cython.prepared_loops import _check_helper_calls
++
++
++def integer(i):
++    return dict(op="const", type="i64", value=i)
++
++
++def op(name, a, b):
++    return dict(op=name, a=a, b=b, type="i64" if name in ("add", "sub") else "bool")
++
++
++def fixture(low, restart):
++    key = dict(op="param", type="i64", name="n")
++    result = dict(op="local", type="i64", name="balance")
++    prev = dict(op="call_keyed", name="accumulate", type="i64", args=[op("sub", key, integer(1))])
++    step = dict(op="select", c=op("gt", key, integer(low)), a=prev, b=integer(3), type="i64")
++    body = [{"s": "if", "c": op("lt", key, integer(low)),
++             "then": [dict(s="return", x=integer(-7))], "else": []}]
++    if restart is not None:
++        body.append({"s": "if", "c": op("eq", key, integer(restart)),
++                     "then": [dict(s="return", x=op("add", integer(10000), key))], "else": []})
++    body.extend([dict(s="let", name="balance", x=step),
++                 dict(s="return", x=op("add", result, key))])
++    return {"keyed_functions": [dict(name="accumulate", params=["n"], abi=["i64"], type="i64",
++                                     locals=[dict(name="balance", type="i64")], stmts=body)]}
++
++
++def evaluate(plan, n, cache=None, steps=None):
++    if cache is None:
++        cache = {}
++    root = plan['keyed_functions'][0]['name']
++    cells = {c['name']: c for c in plan['keyed_functions']}
++
++    def call(name, *args):
++        if steps is not None and name == 'isl_step_' + root:
++            steps.append(args[0])
++        params = dict(zip(cells[name]['params'], args))
++        local = {}
++
++        def expr(node):
++            op = node['op']
++            if op == 'const':
++                return node['value']
++            if op in ('param', 'local'):
++                return (params if op == 'param' else local)[node['name']]
++            if op == 'call_keyed':
++                return call(node['name'], *map(expr, node['args']))
++            if op == 'select':
++                return expr(node['a'] if expr(node['c']) else node['b'])
++            if op == 'and':
++                return all(map(expr, node['args']))
++            if op == 'prefix_hit':
++                return expr(node['index']) in cache
++            if op == 'prefix_value':
++                return cache[expr(node['index'])]
++            return getattr(operator, op)(expr(node['a']), expr(node['b']))
++
++        def run(block):
++            for s in block:
++                tag = s['s']
++                if tag == 'return':
++                    return expr(s['x'])
++                if tag == 'let':
++                    local[s['name']] = expr(s['x'])
++                elif tag == 'if':
++                    value = run(s['then'] if expr(s['c']) else s['else'])
++                    if value is not None:
++                        return value
++                elif tag == 'range':
++                    for i in range(expr(s['start']), expr(s['stop']), s['step']):
++                        local[s['name']] = i
++                        run(s['body'])
++                elif tag == 'while':
++                    while expr(s['c']):
++                        if run(s['body']) == 'break':
++                            break
++                elif tag == 'break':
++                    return 'break'
++                elif tag == 'prefix_store':
++                    index = expr(s['index'])
++                    if 0 <= index < cells[s['name']]['memo_shape'][0]:
++                        cache[index] = expr(s['x'])
++                else:
++                    raise AssertionError(tag)
++        return run(cells[name]['stmts'])
++    return call(root, n)
++
++
++def test_checkpoint_and_boundaries():
++    for low in (-4, 0, 7):
++        for restart in (None, low - 2, low, low + 2, low + 50):
++            plan = fixture(low, restart)
++            assert lower_prefixes(plan) == ("accumulate",)
++            assert lower_prefixes(plan) == ()
++            value = 3
++            for n in range(low - 3, low + 60):
++                if n >= low:
++                    value = 10000 + n if n == restart else value + n
++                assert evaluate(plan, n) == (value if n >= low else -7)
++    plan = fixture(1, None)
++    lower_prefixes(plan)
++    assert evaluate(plan, 100000) == 5000050003
++
++
++def test_last_step_avoids_overflow_of_the_integer_key():
++    last = 2**63 - 1
++    plan = fixture(last - 2, None)
++    block = plan["keyed_functions"][0]["stmts"]
++    block[-1]["x"]["b"] = integer(1)
++    assert lower_prefixes(plan) == ("accumulate",)
++    block = plan["keyed_functions"][0]["stmts"]
++    assert block[-2]["s"] == "range" and block[-2]["stop"]["op"] == "param"
++    assert evaluate(plan, last) == 6
++
++
++def test_unproven_closure_keeps_the_original_helper(monkeypatch):
++    def unknown(self, requested):
++        raise ScheduleError("inexact closure")
++
++    plan = fixture(1, 4)
++    original = deepcopy(plan)
++    monkeypatch.setattr(Program, "demand", unknown)
++    assert lower_prefixes(plan) == ()
++    assert plan == original
++
++
++def test_unsupported_recurrences_unchanged():
++    for change in ("stride", "reversed", "key_dependent_seed", "memo", "repeated_call"):
++        plan = fixture(1, 4)
++        cell = plan["keyed_functions"][0]
++        select = cell["stmts"][-2]["x"]
++        if change == "stride":
++            select["a"]["args"][0]["b"] = integer(2)
++        elif change == "reversed":
++            select["c"]["op"] = "lt"
++        elif change == "key_dependent_seed":
++            select["b"] = select["c"]["a"]
++        elif change == "memo":
++            cell["memo_width"] = 20
++        else:
++            cell["stmts"][-1]["x"]["b"] = select["a"]
++        before = deepcopy(plan)
++        assert lower_prefixes(plan) == ()
++        assert before == plan
++
++
++def test_residual_cycle_guard():
++    plan = dict(fixture(1, None), pure_functions=[], constants=[], month={"cells": []})
++    with pytest.raises(ValueError, match='accumulate'):
++        _check_helper_calls(plan)
++    lower_prefixes(plan)
++    _check_helper_calls(plan)
++
++
++def _direct(restart=None):
++    plan = fixture(1, restart)
++    cell = plan["keyed_functions"][0]
++    guard, *middle, assignment, result = cell["stmts"]
++    guard["c"]["op"] = "le"
++    result["x"]["a"] = assignment["x"]["a"]
++    cell["stmts"] = [guard, *middle, result]
++    return plan
++
++
++def test_direct_return_with_early_base():
++    for restart in (None, -1, 1, 2, 6, 40):
++        plan = _direct(restart)
++        assert lower_prefixes(plan) == ("accumulate",)
++        def ref(n):
++            if n <= 1:
++                return -7
++            if n == restart:
++                return 10000 + n
++            return ref(n - 1) + n
++        for n in range(-2, 22):
++            assert evaluate(plan, n) == ref(n)
++
++
++def test_direct_rejects_non_unit_and_key_dependent_seed():
++    for vary in (True, False):
++        plan = _direct()
++        stmts = plan["keyed_functions"][0]["stmts"]
++        if vary:
++            stmts[0]["then"][0]["x"] = stmts[0]["c"]["a"]
++        else:
++            stmts[-1]["x"]["a"]["args"][0]["b"] = integer(2)
++        old = deepcopy(plan)
++        assert not lower_prefixes(plan)
++        assert old == plan
++
++
++def test_select_is_its_own_lower_guard():
++    """A strict predecessor select terminates even without a leading return."""
++    from modelx_cython._isl import _walk
++
++    plan = fixture(2, None)
++    plan['keyed_functions'][0]['stmts'].pop(0)
++    original = deepcopy(plan)
++    assert lower_prefixes(plan) == ('accumulate',)
++    assert not any(node.get('op') in ('prefix_hit', 'prefix_value') or node.get('s') == 'prefix_store'
++                   for node in _walk(plan))
++    for key in range(-4, 21):
++        assert evaluate(plan, key) == evaluate(original, key)
++
++
++def test_minimum_key_prevents_unguarded_decrement():
++    plan = fixture(-(2**63), None)
++    plan['keyed_functions'][0]['stmts'][-1]['x']['b'] = integer(1)
++    assert lower_prefixes(plan) == ('accumulate',)
++    assert evaluate(plan, -(2**63) + 3) == 7
++
++
++def test_predecessor_only_reached_through_same_key_helper():
++    plan = _direct()
++    root = plan['keyed_functions'][0]
++    helper = dict(root, name='step', stmts=[root['stmts'].pop()])
++    plan['keyed_functions'].append(helper)
++    root['stmts'].append(dict(s='return', x=dict(op='call_keyed', name='step', type='i64',
++                                                   args=[root['stmts'][0]['c']['a']])))
++    original = deepcopy(plan)
++    assert lower_prefixes(plan) == ('accumulate',)
++    _check_helper_calls(dict(plan, pure_functions=[], constants=[], month={'cells': []}))
++    for key in range(-1, 17):
++        assert evaluate(plan, key) == evaluate(original, key)
+diff --git a/modelx_cython/tests/test_isl_program.py b/modelx_cython/tests/test_isl_program.py
+new file mode 100644
+index 0000000..9e4f116
+--- /dev/null
++++ b/modelx_cython/tests/test_isl_program.py
+@@ -0,0 +1,157 @@
++"""Contract shared by the scalar, keyed and prepared scheduling adapters."""
++import pytest
++import islpy as isl
++
++from modelx_cython._isl import Program, ScheduleError, Series, minimum_shifts, point_order
++from modelx_cython._isl import render
++
++
++@pytest.mark.parametrize("partial", [{"ring_depth": 1}, {"ring_size": 2}])
++def test_incomplete_history_metadata(partial):
++    from modelx_cython.prepared_loops import _validate
++
++    plan = dict(format="lifelib-loop-schedule", version=1,
++                inputs=dict(T=3, fields=[]), quantities=[dict(cell="a", delay=0)],
++                month=dict(max_delay=0, cells=[dict(name="a", delay=0, **partial)]))
++    with pytest.raises(ValueError, match="Invalid history ring"):
++        _validate(plan, {})
++from modelx_cython.prepared_loops import _stream_ast
++
++
++def test_parametric_dense_demand_and_order():
++    domain = isl.UnionSet("[n] -> { A[t,j]: 0<=t<n and 0<=j<4; B[t]: 0<=t<n }")
++    reads = isl.UnionMap("[n] -> { A[t,j] -> B[t]: 0<=t<n and 0<=j<4 }")
++    program = Program(domain, reads)
++    one = isl.UnionSet("[n] -> { B[2]: n>=3 }")
++    assert program.demand(one).is_equal(isl.UnionSet(
++        "[n] -> { B[2]: n>=3; A[2,j]: n>=3 and 0<=j<4 }"))
++    # Every position must precede B even if B reads just one at run time.
++    program.check(program.schedule())
++    invalid = isl.UnionMap("{ A[t,j] -> [t,j]; B[t] -> [t,2] }").intersect_domain(domain)
++    with pytest.raises(ScheduleError, match="strictly forward"):
++        program.lower(order=invalid, requested=one)
++
++
++def test_missing_or_ambiguous_instances():
++    domain = isl.UnionSet("{ A[t]: 0<=t<4 }")
++    outside = isl.UnionSet("{ A[4] }")
++    with pytest.raises(ScheduleError, match="outside"):
++        Program(domain, isl.UnionMap("{ A[4] -> A[1] }"))
++    p = Program(domain, isl.UnionMap("{ A[0] -> A[1] }"))
++    for bad in ("{ A[t] -> [t]: 0<=t<3 }",
++                "{ A[t] -> [t]: 0<=t<4; A[0] -> [1] }"):
++        with pytest.raises(ScheduleError, match="one timestamp"):
++            p.check(isl.UnionMap(bad))
++    with pytest.raises(ScheduleError):
++        p.lower(completed=outside)
++    with pytest.raises(ScheduleError):
++        p.demand(outside)
++    with pytest.raises(ScheduleError):
++        p.lower(omit=outside)
++
++
++def test_componentwise_minimum_and_cycle():
++    keys = ["b", "c", "a"]
++    edges = [("a", "b", 3), ("b", "c", -1), ("c", "a", -2)]
++    assert minimum_shifts(keys, edges) == {"a": 0, "b": 3, "c": 2}
++    with pytest.raises(ScheduleError):
++        minimum_shifts(keys, edges, {"a": 0, "b": 2, "c": 2})
++    with pytest.raises(ScheduleError):
++        minimum_shifts(keys, edges + [("c", "a", -1)])
++    with pytest.raises((ScheduleError, isl.Error)):
++        point_order(keys, [("b", "b")])
++
++
++def _events(phases, dmax, n, start=None):
++    block = _stream_ast(phases, dmax, dict.fromkeys((c["name"] for c in phases), 0),
++                            set(), start is not None)
++    def record(call):
++        name, args = call["name"], call["args"]
++        yield f"result.append(({name!r}, {', '.join(args)}))"
++    lines = render(block, record, "")
++    result = []
++    exec("\n".join(lines), {"result": result, "_mx_loop_L": start, "_mx_loop_N": n})
++    return result
++
++
++@pytest.mark.parametrize("n", [0, 1, 2, 9])
++def test_future_read_dense_row_and_boundary_writes(n):
++    phases = [
++        dict(name="row", coordinates=[None, 5], dense={"width": 3}, delay=0, ring_depth=3, reads=[]),
++        dict(name="sum", delay=2, reads=[("row", -1, 2)]),
++    ]
++    expected = []
++    for tick in range(n + 2):
++        if tick < n:
++            expected.extend(("P0", tick, j, 5) for j in range(3))
++        else:
++            expected.append(("Z0", tick))
++        expected.extend([("P1" if tick >= 2 else "Z1", tick-2), ("Finish", tick)])
++    assert _events(phases, 2, n) == expected
++    # Reversing the phases violates the same-tick dependency at s=t+2.
++    with pytest.raises(ScheduleError, match="strictly forward"):
++        _events(phases[::-1], 2, n)
++
++
++def test_partial_active_domain_and_previous_month():
++    phases = [dict(name="x", delay=0, ring_depth=1, reads=[("x", -1, -1)])]
++    assert _events(phases, 0, 6, 4) == [("P0", 4), ("Finish", 4), ("P0", 5), ("Finish", 5)]
++    assert not _events(phases, 0, 4, 4)
++    assert Series(0, 9, (2,)).distances(Series(1), (-13, 1), 0, 1) == (0, 14)
++
++def test_inadequate_storage_and_invalid_read():
++    phases = [dict(name="rate", delay=0, reads=[], ring_depth=1),
++              dict(name="benefit", delay=0, reads=[("rate", -2, 0)])]
++    with pytest.raises(ValueError, match="Insufficient history"):
++        _events(phases, 0, 5)
++    phases[1]["reads"] = [("missing", 0, 0)]
++    with pytest.raises(ValueError, match="Invalid read"):
++        _events(phases, 0, 5)
++
++
++def test_lazy_phase_still_constrains_the_schedule():
++    phases = [dict(name="a", delay=0, reads=[("b", 0, 0)]),
++              dict(name="b", delay=0, reads=[])]
++    with pytest.raises(ScheduleError, match="strictly forward"):
++        _stream_ast(phases, 0, {"a": 0, "b": 0}, {"b"}, False)
++
++
++def test_all_frontends_share_one_lowering(monkeypatch):
++    """Substitute names and keys so product-specific logic cannot satisfy this test."""
++    from modelx_cython.loops import _schedule
++    from modelx_cython._isl_prefix import lower_prefixes
++    from modelx_cython.tests.test_isl_prefix import fixture
++
++    original = Program.lower
++    calls = []
++
++    def trace(program, **options):
++        block = original(program, **options)
++        calls.append((program, block))
++        return block
++
++    monkeypatch.setattr(Program, 'lower', trace)
++    bounds = isl.Set('{ [i]: 0<=i<9 }')
++    reads = {'unnamed': {'unnamed': isl.Map('{ [i] -> [i-1] : 1<=i<9 }')}}
++    scalar = _schedule(reads, bounds, 9)
++    keyed = fixture(0, 2)
++    assert lower_prefixes(keyed) == ('accumulate',)
++    phases = [dict(name='foo', delay=0, ring_depth=1, reads=[('foo', -1, -1)])]
++    monthly = _stream_ast(phases, 0, {'foo': 0}, set(), False)
++    assert len(calls) == 3
++    assert calls[0][1] is scalar and calls[2][1] is monthly
++    assert all(not p.dependencies.is_empty() for p, _ in calls)
++    for _, block in calls:
++        assert any(n['s'] == 'range' for n in block)
++        text = '\n'.join(render(block, lambda op: ['pass'], ''))
++        compile(text, '<control>', 'exec')
++
++
++def test_sparse_demand_omits_unrelated_iterations():
++    """Only the requested parity is needed, and earlier completed points stay cached."""
++    p = Program(isl.UnionSet('{ F[t] : 0<=t<11 }'), isl.UnionMap('{ F[t] -> F[t+2] : 0<=t<=8 }'))
++    control = p.lower(requested=isl.UnionSet('{ F[10] }'), completed=isl.UnionSet('{ F[4] }'))
++    code = '\n'.join(render(control, lambda op: [f"events.append({op['args'][0]})"], ''))
++    events = []
++    exec(code, {'events': events})
++    assert events == [6, 8, 10]
+diff --git a/modelx_cython/tests/test_scalar_isl.py b/modelx_cython/tests/test_scalar_isl.py
+new file mode 100644
+index 0000000..90a2fd4
+--- /dev/null
++++ b/modelx_cython/tests/test_scalar_isl.py
+@@ -0,0 +1,113 @@
++"""Audit ISL's generated control flow independently of the Cython compiler."""
++
++import ast
++from random import Random
++
++import islpy as isl
++import pytest
++
++from modelx_cython._isl import render
++from modelx_cython.loops import _Reads, _Unsupported, _schedule
++
++
++def _bounds():
++    return isl.Set("{ [i] : 0 <= i < 10 }", isl.Context())
++
++
++def _reads(formulas, bounds):
++    result = {}
++    for key, source in formulas.items():
++        analysis = _Reads("i", bounds, formulas.keys(), set())
++        remaining, _ = analysis.block(ast.parse(source).body, bounds, {})
++        assert remaining.is_empty()
++        result[key] = analysis.maps
++    return result
++
++
++def _run(reads, bounds):
++    # Record one event per user node. Verify the execution order over multiple
++    # incremental requests without relying on a particular schedule or order.
++    def record(call):
++        name, (index,) = call["name"], call["args"]
++        yield f"events.append(({name!r}, {index}))"
++
++    lines = render(_schedule(reads, bounds, 10), record, "")
++    code = compile("\n".join(lines), "<scalar test>", "exec")
++    events = []
++    start = 0
++    for stop in (1, 2, 6, 9, 10):
++        exec(code, {"events": events, "_mx_loop_start": start, "_mx_loop_stop": stop})
++        assert {(name, t) for name in reads for t in range(stop)} <= set(events)
++        assert len(set(events)) == len(events)
++        start = stop
++    assert len(events) == 10 * len(reads)
++    return {entry: i for i, entry in enumerate(events)}
++
++
++def test_mixed_directions_and_constant_base_read():
++    bounds = _bounds()
++    reads = _reads({"capital": "return 2 if i == 0 else self.capital(i-1) + 1",
++                    "reserve": "return self.capital(i) + (self.reserve(i+1) if i < 9 else 0)",
++                    "result": "return self.reserve(i) - self.reserve(0)"}, bounds)
++    before = _run(reads, bounds)
++    for i in range(10):
++        assert before["capital", i] < before["reserve", i] < before["result", i]
++        assert before["reserve", 0] < before["result", i]
++        if i:
++            assert before["capital", i-1] < before["capital", i]
++            assert before["reserve", i] < before["reserve", i-1]
++
++
++def test_incremental_fill_includes_futures_without_repeating_them():
++    bounds = _bounds()
++    reads = _reads({"a": "return self.b(i+1) if i < 9 else 0",
++                    "b": "return self.a(i-2) if i >= 2 else 1"}, bounds)
++    before = _run(reads, bounds)
++    for i in range(9):
++        assert before["b", i + 1] < before["a", i]
++        if i:
++            assert before["a", i - 1] < before["b", i + 1]
++
++
++def test_disjoint_branches():
++    bounds = _bounds()
++    reads = _reads({"f": "if i == 5: return 0\nif i == 5: return self.f(i)\n"
++                         "return self.f(i-1) if i else 0"}, bounds)
++    assert reads["f"]["f"].is_equal(isl.Map("{ [i] -> [i-1] : 0 < i < 10 and i != 5 }",
++                                             bounds.get_ctx()))
++    _run(reads, bounds)
++
++
++@pytest.mark.parametrize("formula", ["return self.f(i - 1)", "return self.f(i + 1)",
++                                      "return self.f(i * i)", "return self.unknown(i)"])
++def test_unproven_call_preserves_checked_path(formula):
++    with pytest.raises(_Unsupported):
++        _reads({"f": formula}, _bounds())
++
++
++@pytest.mark.parametrize("formulas", [{"a": "return self.a(i)"},
++                                      {"a": "return self.b(i)", "b": "return self.a(i)"}])
++def test_cyclic_instances_rejected(formulas):
++    bounds = _bounds()
++    with pytest.raises((_Unsupported, isl.Error)):
++        _schedule(_reads(formulas, bounds), bounds, 10)
++
++
++def test_random_legal_graphs():
++    # The independent reference order is (i + delay[cell], cell).
++    rng = Random(731)
++    for _ in range(40):
++        bounds = _bounds()
++        delays = [rng.randrange(4) for _ in range(3)]
++        edges = [(reader, source, delays[reader] - delays[source] - (reader <= source))
++                 for reader in range(3) for source in range(3)
++                 if reader == source or rng.random() < 0.6]
++        reads = {i: {} for i in range(3)}
++        for reader, source, offset in edges:
++            access = isl.Map("{ [i] -> [i + (" + str(offset) + ")] }", bounds.get_ctx())
++            reads[reader][source] = access.intersect_domain(bounds).intersect_range(bounds)
++        before = _run(reads, bounds)
++        for reader, source, offset in edges:
++            for i in range(10):
++                if 0 <= i + offset < 10:
++                    assert before[source, i + offset] < before[reader, i]
+diff --git a/modelx_cython/transformer.py b/modelx_cython/transformer.py
+index 7d7c5f5..5f26a7c 100644
+--- a/modelx_cython/transformer.py
++++ b/modelx_cython/transformer.py
+@@ -63,7 +63,8 @@ from libcst.metadata import ParentNodeProvider, ScopeProvider, GlobalScope, Clas
+ from modelx_cython.parser import ParentScopeAddin
+ from modelx_cython.builder import ModuleInfo, CombinedCellsInfo
+ from modelx_cython.cache_entries import inline_cache_entries
+-from modelx_cython.loops import MAX_SPLIT_PHASES, StepBody
++from modelx_cython._isl import LOOP_PREFIX, iterators, render
++from modelx_cython.loops import StepBody
+ from modelx_cython.powers import rewrite_powers
+ 
+ from modelx_cython.consts import (
+@@ -504,7 +505,7 @@ class ModuleTransformer(m.MatcherDecoratableTransformer, ParentScopeAddin):
+         self._cells_kinds = cells_kinds or {}
+         self._ref_kinds = ref_kinds or {}
+         self._cell_loops = {
+-            cls: {name: loop for loop in loops for name in loop.delays}
++            cls: {name: loop for loop in loops for name in loop.locals}
+             for cls, loops in module.loops.items()
+         }
+ 
+@@ -572,90 +573,43 @@ class ModuleTransformer(m.MatcherDecoratableTransformer, ParentScopeAddin):
+                 yield self._loop_fill(cls_name, loop, methods)
+ 
+     def _loop_fill(self, cls_name, loop, methods):
+-        guarded, interior = [], []
+         locked = self.module.classes[cls_name].is_locked
+-        max_delay = max(loop.delays.values())
+-        split = 0 < max_delay < loop.size and len(loop.delays) <= MAX_SPLIT_PHASES
+-        has_interior = split or max_delay == 0
+-        # The inlined formulas share one function scope. Give each phase
+-        # its own locals and rename the axis away from builtins like range.
+-        prefix = GLOBAL_PREF + "loop_"
+-        tick, stop, start, index = (prefix + name for name in ("tick", "stop", "start", "index"))
+-        previous = {name: tuple(f"{prefix}prev_{i}_{age}" for age in range(depth))
+-                    for i, (name, depth) in enumerate(loop.local_history.items()) if has_interior}
+-        current = {name: f"{prefix}current_{i}" for i, name in enumerate(previous)}
+-        for i, (name, delay) in enumerate(loop.delays.items()):
+-            formula = methods[FORMULA_PREF + name]
+-            names = {local: f"{prefix}local_{i}_{local}" for local in loop.locals[name]}
+-            names[loop.axis] = index
+-            if has_interior:
+-                interior.append(self._loop_step(
+-                    formula, loop, name, tick, locked, names, current.get(name), previous))
+-            if max_delay:
+-                step = self._loop_step(formula, loop, name, tick, locked, names)
+-                guarded.append(f"if {delay} <= {tick} < {loop.size + delay}:\n"
+-                               + textwrap.indent(step, " " * 4))
+-
++        start, stop, index = (LOOP_PREFIX + key for key in ("start", "stop", "index"))
+         index_type = f"{CY_MOD}.{CY_INT_T_P}"
+         source = textwrap.dedent(f"""\
+             @{CY_MOD}.cfunc
+             def {loop.fill}({MX_SELF}: {cls_name}, {stop}: {index_type}) -> {CY_MOD}.{CY_BOOL_T}:
+                 if type({MX_SELF}) is not {cls_name}:
+                     return False
+-                {tick}: {index_type}
+                 {index}: {index_type}
+                 {start}: {index_type} = {MX_SELF}.{loop.cursor}
++                if {stop} <= {start}:
++                    return True
+             """)
+-        for name, prior in previous.items():
+-            value_type = self.module.classes[cls_name].cells[name].get_rettype_expr()
+-            source += f"    {current[name]}: {value_type}\n"
+-            sources = (current[name], *prior[:-1])
+-            for dest, old in zip(reversed(prior), reversed(sources)):
+-                source += f"    {dest}: {value_type}\n"
+-                interior.append(f"{dest} = {old}\n")
+-
+-        # Like the reference Month/MonthG split, only the prologue and
+-        # drain need the per-phase domain checks. Keep large kernels small.
+-        middle_start = f"max({start}, {max_delay})" if split else start
+-        if max_delay == 0:
+-            ranges = [(start, stop, interior)]
+-        elif split:
+-            ranges = [(start, f"min({stop}, {max_delay})", guarded),
+-                      (middle_start, f"min({stop}, {loop.size})", interior),
+-                      (f"max({start}, {loop.size})", stop, guarded)]
+-        else:
+-            ranges = [(start, stop, guarded)]
+-        for first, last, steps in ranges:
+-            if steps is interior:
+-                for name, prior in previous.items():
+-                    delay = loop.delays[name]
+-                    for age, slot in enumerate(prior, 1):
+-                        source += (f"    {index} = {first} - {delay + age}\n"
+-                                   f"    {slot} = ({MX_SELF}.{VAR_PREF}{name}[{index}]\n"
+-                                   f"        if 0 <= {index} < {loop.size} else 0)\n")
+-            source += f"    for {tick} in range({first}, {last}):\n"
+-            source += textwrap.indent("".join(steps), " " * 8)
++        for variable in iterators(loop.program):
++            source += f"    {variable}: {index_type}\n"
++        bodies = {}
++        for i, (name, local_names) in enumerate(loop.locals.items()):
++            # A user node is one inlined Cell. Keep each formula's locals separate.
++            names = {key: f"{LOOP_PREFIX}local_{i}_{key}" for key in local_names}
++            names[loop.axis] = index
++            target = cst.parse_expression(f"{MX_SELF}.{VAR_PREF}{name}[{index}]")
++            formula = methods[FORMULA_PREF + name]
++            body = formula.body.visit(StepBody(loop, target, names))
++            if isinstance(body, cst.SimpleStatementSuite):
++                body = cst.IndentedBlock((cst.SimpleStatementLine(body.body),))
++            bodies[name] = self._module_node.code_for_node(cst.While(cst.Name("True"), body))
++            if locked:
++                flag = f"{MX_SELF}.{HAS_PREF}{name}[{index}]"
++                bodies[name] += self._publish_flag(flag, locked=True) + "\n"
++        def invoke(call):
++            yield f"{index} = {call['args'][0]}"
++            yield from bodies[call['name']].splitlines()
++
++        source += "\n".join(render(loop.program, invoke)) + "\n"
+         source += f"    {MX_SELF}.{loop.cursor} = {stop}\n    return True\n"
+         return cst.parse_statement("\n" + source, config=self._module_node.config_for_parsing)
+ 
+-    def _loop_step(self, formula, loop, name, tick, locked, names, current=None, previous=()):
+-        delay = loop.delays[name]
+-        index = tick if delay == 0 else f"{tick} - {delay}"
+-        coord = names[loop.axis]
+-        cached = f"{MX_SELF}.{VAR_PREF}{name}[{coord}]"
+-        target = cst.parse_expression(current or cached)
+-        body = formula.body.visit(StepBody(self._module_node, loop, name, target, names, previous))
+-        if isinstance(body, cst.SimpleStatementSuite):
+-            body = cst.IndentedBlock((cst.SimpleStatementLine(body.body),))
+-        statement = cst.While(cst.Name("True"), body)
+-        step = f"{coord} = {index}\n" + self._module_node.code_for_node(statement)
+-        if current:
+-            step += f"{cached} = {current}\n"
+-        if locked:
+-            flag = f"{MX_SELF}.{HAS_PREF}{name}[{coord}]"
+-            step += self._publish_flag(flag, locked=True) + "\n"
+-        return step
+-
+     def leave_ClassDef(
+         self, original_node: ClassDef, updated_node: ClassDef
+     ) -> Union[BaseStatement, FlattenSentinel[BaseStatement], RemovalSentinel]:
+@@ -1085,8 +1039,7 @@ class ModuleTransformer(m.MatcherDecoratableTransformer, ParentScopeAddin):
+                         scheduled_hit = ""
+                         loop = self._cell_loops.get(cls_name, {}).get(meth_name)
+                         if loop:
+-                            delay = loop.delays[meth_name]
+-                            tick = f"{loop.axis} + {delay}" if delay else loop.axis
++                            tick = loop.axis
+                             scheduled = textwrap.dedent(f"""\
+                                 if {loop.fill}({MX_SELF}, {tick} + 1):
+                                     return {v_expr}
+diff --git a/pyproject.toml b/pyproject.toml
+index 0c9cdef..c45a9a3 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -23,6 +23,8 @@ dependencies = [
+     "setuptools",
+     "MonkeyType",
+     "numpy",
++    "islpy>=2024.2",
++    "networkx>=2.8",
+ ]
+ license = { text = "LGPLv3" }
+ 

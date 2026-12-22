@@ -1,0 +1,64 @@
+{
+  "modelx_cython": {
+    "commit": {
+      "physical": 8366,
+      "code": 5112
+    },
+    "previous": {
+      "physical": 8836,
+      "code": 5488
+    },
+    "unified": {
+      "physical": 8636,
+      "code": 5300
+    }
+  },
+  "looptool": {
+    "commit": {
+      "physical": 2788,
+      "code": 2396
+    },
+    "previous": {
+      "physical": 2777,
+      "code": 2393
+    },
+    "unified": {
+      "physical": 2777,
+      "code": 2393
+    }
+  },
+  "generated": {
+    "commit": {
+      "physical": 41861,
+      "code": 38264
+    },
+    "previous": {
+      "physical": 40955,
+      "code": 37316
+    },
+    "unified": {
+      "physical": 40955,
+      "code": 37316
+    }
+  },
+  "production": {
+    "commit": {
+      "physical": 11154,
+      "code": 7508
+    },
+    "previous": {
+      "physical": 11613,
+      "code": 7881
+    },
+    "unified": {
+      "physical": 11413,
+      "code": 7693
+    }
+  },
+  "method": {
+    "production": "Top-level modelx_cython .py and .pxd plus top-level looptool .py. Excludes tests, packaging, benchmark scripts and staged copies.",
+    "generated": "19 report kernels and two fund-date scans, separate from production.",
+    "code": "Physical lines excluding blank lines, comment-only lines and Python AST docstrings. Only .py files have Python docstrings stripped.",
+    "missing": "Blank CSV fields indicate a file absent from that version or unavailable prior output."
+  }
+}

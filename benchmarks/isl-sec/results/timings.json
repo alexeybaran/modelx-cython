@@ -1,0 +1,1617 @@
+{
+  "CI_UK_SEC": {
+    "copies": 1656,
+    "policies": 23184,
+    "policies_per_second": {
+      "loop": 15836.382236518632,
+      "isl": 17849.784157469647
+    },
+    "speedup": 1.1271377446490347,
+    "medians": {
+      "loop": {
+        "total_s": 1.4639707259993884,
+        "preparation_s": 0.2452371449999191,
+        "projection_s": 1.1299371889999748
+      },
+      "isl": {
+        "total_s": 1.2988392349998321,
+        "preparation_s": 0.27997136100020725,
+        "projection_s": 1.0510161689999222
+      }
+    },
+    "paired_ratios": [
+      1.1271377446490347,
+      0.8554740093436565,
+      1.304102355996111
+    ],
+    "samples": [
+      {
+        "loop": {
+          "policies": 23184,
+          "total_s": 1.4639707259993884,
+          "preparation_s": 0.3496649989992875,
+          "projection_s": 1.1143057270001009,
+          "max_abs_error": 0.0
+        },
+        "isl": {
+          "policies": 23184,
+          "total_s": 1.2988392349998321,
+          "preparation_s": 0.27997136100020725,
+          "projection_s": 1.0188678739996249,
+          "max_abs_error": 0.0
+        }
+      },
+      {
+        "isl": {
+          "policies": 23184,
+          "total_s": 1.60749984100039,
+          "preparation_s": 0.41517974300040805,
+          "projection_s": 1.192320097999982,
+          "max_abs_error": 0.0
+        },
+        "loop": {
+          "policies": 23184,
+          "total_s": 1.3751743339998939,
+          "preparation_s": 0.2452371449999191,
+          "projection_s": 1.1299371889999748,
+          "max_abs_error": 0.0
+        }
+      },
+      {
+        "loop": {
+          "policies": 23184,
+          "total_s": 1.6648035050002363,
+          "preparation_s": 0.2232144049994531,
+          "projection_s": 1.4415891000007832,
+          "max_abs_error": 0.0
+        },
+        "isl": {
+          "policies": 23184,
+          "total_s": 1.2765896000000794,
+          "preparation_s": 0.22557343100015714,
+          "projection_s": 1.0510161689999222,
+          "max_abs_error": 0.0
+        }
+      }
+    ],
+    "csv_sha256": {
+      "lapse_table.csv": "0021d000669dd279abd8a8218519e0f063a2288cbac4bc36ffdc09dcaed74dfb",
+      "ci_rate_table.csv": "ee156f873e5389d977472bb7745e862fcfb0ee74bcdc427636a5a14fcdae68df",
+      "model_point_table_sec.csv": "c05eeaa16c4332e8b9eada6fccc65f4b5a85eebe3080732a99d5d942225dd66c",
+      "model_point_table.csv": "0cb5dcfb183c240a367c419d3e9bfa4031363c1e96f4c1733bba92a4bff92a81"
+    }
+  },
+  "DIA_US_SEC": {
+    "copies": 168,
+    "policies": 4368,
+    "policies_per_second": {
+      "loop": 3081.025959125958,
+      "isl": 3484.7238696587588
+    },
+    "speedup": 1.0852016928205799,
+    "medians": {
+      "loop": {
+        "total_s": 1.417709574001492,
+        "preparation_s": 0.38950889599982474,
+        "projection_s": 1.0022321200012811
+      },
+      "isl": {
+        "total_s": 1.2534709100000327,
+        "preparation_s": 0.3640743380001368,
+        "projection_s": 0.8328562389997387
+      }
+    },
+    "paired_ratios": [
+      0.9497790252722136,
+      1.0852016928205799,
+      1.2979805793814225
+    ],
+    "samples": [
+      {
+        "loop": {
+          "policies": 4368,
+          "total_s": 0.9418381089999457,
+          "preparation_s": 0.24182614699930127,
+          "projection_s": 0.7000119620006444,
+          "max_abs_error": 0.0
+        },
+        "isl": {
+          "policies": 4368,
+          "total_s": 0.9916391960014153,
+          "preparation_s": 0.23806703599984758,
+          "projection_s": 0.7535721600015677,
+          "max_abs_error": 0.0
+        }
+      },
+      {
+        "isl": {
+          "policies": 4368,
+          "total_s": 1.3064019189987448,
+          "preparation_s": 0.3640743380001368,
+          "projection_s": 0.942327580998608,
+          "max_abs_error": 0.0
+        },
+        "loop": {
+          "policies": 4368,
+          "total_s": 1.417709574001492,
+          "preparation_s": 0.41547745400021086,
+          "projection_s": 1.0022321200012811,
+          "max_abs_error": 0.0
+        }
+      },
+      {
+        "loop": {
+          "policies": 4368,
+          "total_s": 1.6269808979996014,
+          "preparation_s": 0.38950889599982474,
+          "projection_s": 1.2374720019997767,
+          "max_abs_error": 0.0
+        },
+        "isl": {
+          "policies": 4368,
+          "total_s": 1.2534709100000327,
+          "preparation_s": 0.42061467100029404,
+          "projection_s": 0.8328562389997387,
+          "max_abs_error": 0.0
+        }
+      }
+    ],
+    "csv_sha256": {
+      "improvement_scale.csv": "9604d10ddd22378a5d091f96d57261623063d69170deacca5d5ed43ebeb41288",
+      "premium_schedule.csv": "8a46c86020f2a742d044c284975aa1a6a711ce7fcdd49d88f3bc32666b3e4577",
+      "rop_factor_table.csv": "2acfeebafbfb035332ca68c795c4019e257040c577493dc54929ea24f99d14bc",
+      "mort_table.csv": "d0308074e663b83d2feb69eea0cb8fb313087815314f0d45aaecc99ecfbc098c",
+      "premium_schedule_sec.csv": "c6c0ed64f880b94cb2317a192df79b88384feafcf020c9fb29b32a074edf175e",
+      "payout_factor_table.csv": "f055004ebd801bf27b83ddf57973f3267d9b31ad8f63d106f59825d0e7fd323c",
+      "model_point_table_sec.csv": "77e5b4ea7be3c73a6e5c95d9777dbed5e4e1639f02d81312cf0adb5af36882a6",
+      "model_point_table.csv": "97cbbe28fb68fcd8062150236720fbe13903fc8933773903b5125ef01decc8a6"
+    }
+  },
+  "FIA_US_SEC": {
+    "copies": 374,
+    "policies": 6732,
+    "policies_per_second": {
+      "loop": 7239.81796899276,
+      "isl": 7117.002987847179
+    },
+    "speedup": 1.0646319474037633,
+    "medians": {
+      "loop": {
+        "total_s": 0.9298576330002106,
+        "preparation_s": 0.24835284799883084,
+        "projection_s": 0.6815047850013798
+      },
+      "isl": {
+        "total_s": 0.945903775998886,
+        "preparation_s": 0.31134640599884733,
+        "projection_s": 0.6376815039984649
+      }
+    },
+    "paired_ratios": [
+      1.3254440650430748,
+      1.0646319474037633,
+      0.7666138226801651
+    ],
+    "samples": [
+      {
+        "loop": {
+          "policies": 6732,
+          "total_s": 1.2537425459995575,
+          "preparation_s": 0.33332776299903344,
+          "projection_s": 0.920414783000524,
+          "max_abs_error": 0.0
+        },
+        "isl": {
+          "policies": 6732,
+          "total_s": 0.945903775998886,
+          "preparation_s": 0.31134640599884733,
+          "projection_s": 0.6345573700000386,
+          "max_abs_error": 0.0
+        }
+      },
+      {
+        "isl": {
+          "policies": 6732,
+          "total_s": 0.87340759899962,
+          "preparation_s": 0.23572609500115504,
+          "projection_s": 0.6376815039984649,
+          "max_abs_error": 0.0
+        },
+        "loop": {
+          "policies": 6732,
+          "total_s": 0.9298576330002106,
+          "preparation_s": 0.24835284799883084,
+          "projection_s": 0.6815047850013798,
+          "max_abs_error": 0.0
+        }
+      },
+      {
+        "loop": {
+          "policies": 6732,
+          "total_s": 0.8029528810002375,
+          "preparation_s": 0.1860857819992816,
+          "projection_s": 0.6168670990009559,
+          "max_abs_error": 0.0
+        },
+        "isl": {
+          "policies": 6732,
+          "total_s": 1.0474020389992802,
+          "preparation_s": 0.31785927599958086,
+          "projection_s": 0.7295427629996993,
+          "max_abs_error": 0.0
+        }
+      }
+    ],
+    "csv_sha256": {
+      "withdrawal_table.csv": "38fd7d50607a55c6516bbd1e546177a462bb37577e052dfefcc8e02042f459ea",
+      "rate_scenario.csv": "cab7de5809492bea0d5f7156fd5392df379de5c2c33fbb2d79f61a9411db25d1",
+      "mort_table.csv": "d25baf7c12e518c8762c55beb94498325cec6bf6ce070b120cc7b61f214e0da7",
+      "payout_rate_table.csv": "ff542c82a9aa35d50f0b15f79adcdcb5d68eeefd1ff763c8321a67ebc5865629",
+      "rollup_table.csv": "b6dd237457c9398e049ba1512bb6c9eb3b78f51cf93699a757394328fd62a9ea",
+      "rate_scenario_sec.csv": "6c9df7faca2796a299db53b6f38502b1d94c71e283a79411c94cba3d5beef9d3",
+      "model_point_table_sec.csv": "7de8e2bc37fc07403c091c07bd2317df7cd0a7c0ee7b97dcbb737f2aa672d1ed",
+      "surr_charge_table.csv": "aac36a6789d63227ed61ccf5b9709ac8b300b62a59651318e5ba653b78a11853",
+      "model_point_table.csv": "ae803f0fe066210f9ab39758c93f27865ab41f95ed19c60552a2ffb158e56135"
+    }
+  },
+  "IP_UK_SEC": {
+    "copies": 150,
+    "policies": 2850,
+    "policies_per_second": {
+      "loop": 1515.5731345455663,
+      "isl": 1498.5191121487746
+    },
+    "speedup": 0.9987880718792667,
+    "medians": {
+      "loop": {
+        "total_s": 1.8804767219990026,
+        "preparation_s": 0.5837303919997794,
+        "projection_s": 1.1877316089994565
+      },
+      "isl": {
+        "total_s": 1.901877644999331,
+        "preparation_s": 0.6259585030002199,
+        "projection_s": 1.2010863429986784
+      }
+    },
+    "paired_ratios": [
+      0.9987880718792667,
+      1.1207088961457017,
+      0.9147097135831391
+    ],
+    "samples": [
+      {
+        "loop": {
+          "policies": 2850,
+          "total_s": 1.8995727059991623,
+          "preparation_s": 0.7234564629998204,
+          "projection_s": 1.176116242999342,
+          "max_abs_error": 0.0
+        },
+        "isl": {
+          "policies": 2850,
+          "total_s": 1.901877644999331,
+          "preparation_s": 0.6259585030002199,
+          "projection_s": 1.2759191419991112,
+          "max_abs_error": 0.0
+        }
+      },
+      {
+        "isl": {
+          "policies": 2850,
+          "total_s": 1.677935035999326,
+          "preparation_s": 0.47684869300064747,
+          "projection_s": 1.2010863429986784,
+          "max_abs_error": 0.0
+        },
+        "loop": {
+          "policies": 2850,
+          "total_s": 1.8804767219990026,
+          "preparation_s": 0.5295456409985491,
+          "projection_s": 1.3509310810004536,
+          "max_abs_error": 0.0
+        }
+      },
+      {
+        "loop": {
+          "policies": 2850,
+          "total_s": 1.771462000999236,
+          "preparation_s": 0.5837303919997794,
+          "projection_s": 1.1877316089994565,
+          "max_abs_error": 0.0
+        },
+        "isl": {
+          "policies": 2850,
+          "total_s": 1.9366384490003838,
+          "preparation_s": 0.7921223120010836,
+          "projection_s": 1.1445161369993002,
+          "max_abs_error": 0.0
+        }
+      }
+    ],
+    "csv_sha256": {
+      "lapse_table.csv": "cfa7d0781aaa2f4d57c5cf21f323eccb8b9d242c15cc76b541a942666296b935",
+      "mort_table.csv": "1da0b6460adac7d2692772ab8cba4cc607d7178502a88caae9a7d130e0ac2597",
+      "model_point_table_sec.csv": "e0a68f95065560a8cfde12b343dfdce2dbad9bab0e612b03d092dfb31d090813",
+      "model_point_table.csv": "84cbc855d1637c17b0d99c3f1c5c55b10428ed49a55fcacbaff539e84443cad2",
+      "inforce_cohorts_sec.csv": "e9ffe6117e17f5c4a55cda54a66a5a7c3069eb4f3c1995f041b49ca250136521",
+      "termination_table.csv": "dc4a31508524e28c739c7966aa2b9cbf2b70fb0daf564d14cd11fadfe281c6d7",
+      "inception_table.csv": "75be1c3b5c5db654460e8ebfea00da2761a5fd216cb457746b5b5ef6d4e228ce"
+    }
+  },
+  "IUL_US_SEC": {
+    "copies": 162,
+    "policies": 1944,
+    "policies_per_second": {
+      "loop": 3066.6438643360407,
+      "isl": 3350.1942486190655
+    },
+    "speedup": 1.0252376336794575,
+    "medians": {
+      "loop": {
+        "total_s": 0.633917757000745,
+        "preparation_s": 0.13449787900026422,
+        "projection_s": 0.5061497139995481
+      },
+      "isl": {
+        "total_s": 0.5802648610006145,
+        "preparation_s": 0.12934399000005214,
+        "projection_s": 0.4576284310005576
+      }
+    },
+    "paired_ratios": [
+      0.910017534377043,
+      1.1012517287118733,
+      1.0252376336794575
+    ],
+    "samples": [
+      {
+        "loop": {
+          "policies": 1944,
+          "total_s": 0.6406475929998123,
+          "preparation_s": 0.13449787900026422,
+          "projection_s": 0.5061497139995481,
+          "max_abs_error": 0.0
+        },
+        "isl": {
+          "policies": 1944,
+          "total_s": 0.7039947789999133,
+          "preparation_s": 0.15054523700018763,
+          "projection_s": 0.5534495419997256,
+          "max_abs_error": 0.0
+        }
+      },
+      {
+        "isl": {
+          "policies": 1944,
+          "total_s": 0.5756338360006339,
+          "preparation_s": 0.12934399000005214,
+          "projection_s": 0.44628984600058175,
+          "max_abs_error": 0.0
+        },
+        "loop": {
+          "policies": 1944,
+          "total_s": 0.633917757000745,
+          "preparation_s": 0.12333204400056275,
+          "projection_s": 0.5105857130001823,
+          "max_abs_error": 0.0
+        }
+      },
+      {
+        "loop": {
+          "policies": 1944,
+          "total_s": 0.5949093729996093,
+          "preparation_s": 0.13736187599897676,
+          "projection_s": 0.4575474970006326,
+          "max_abs_error": 0.0
+        },
+        "isl": {
+          "policies": 1944,
+          "total_s": 0.5802648610006145,
+          "preparation_s": 0.12263643000005686,
+          "projection_s": 0.4576284310005576,
+          "max_abs_error": 0.0
+        }
+      }
+    ],
+    "csv_sha256": {
+      "lapse_table.csv": "ecd0dd86a89d7e60bf284184d057fe519c945e938f5d2e43e36fb037dbdc8b5c",
+      "corridor_factors.csv": "28c4cd369bcf9002d528598656f0b542e98b876337d3271d9a2230f40edf1199",
+      "class_factor_table.csv": "8b272cfa9c9a0e639d5765c93615a033369713a5c87b59664195b7ee23722ba5",
+      "mort_table.csv": "caf09c75c82cd164742266f2db599847852fac6c26d93cf540db3172c9d323cd",
+      "coi_rates.csv": "c0e6f6ad96efb39d63b4b8ee52482dc15baa248e1c356699da734aa6bab1ec84",
+      "inforce_segments_sec.csv": "5a6839ea46cd493683fafa12484e61f41fdf815a8210357e47b768279aa40174",
+      "model_point_table_sec.csv": "3278fdd517a33e63a8d198c2e67951a26cc3bf17174882f542fd448422c5eacb",
+      "surr_charge_table.csv": "b6172297506cd711b3a0d2de0b68a9c18cca0fb3e17eed9d8f789a7d12f87bf8",
+      "model_point_table.csv": "aaf7fd225923868fb48e8c3b99119e461a8be3d8a02e30c53ef5316f35dfbc29"
+    }
+  },
+  "MYGA_US_SEC": {
+    "copies": 448,
+    "policies": 6272,
+    "policies_per_second": {
+      "loop": 8518.480695825285,
+      "isl": 7966.376202168851
+    },
+    "speedup": 0.8327941912141731,
+    "medians": {
+      "loop": {
+        "total_s": 0.7362815300002694,
+        "preparation_s": 0.16620556300040334,
+        "projection_s": 0.5617849080008455
+      },
+      "isl": {
+        "total_s": 0.7873090399989451,
+        "preparation_s": 0.18842084199968667,
+        "projection_s": 0.5988881979992584
+      }
+    },
+    "paired_ratios": [
+      0.7383663459529236,
+      0.8327941912141731,
+      1.0349811443508075
+    ],
+    "samples": [
+      {
+        "loop": {
+          "policies": 6272,
+          "total_s": 0.5813224989997252,
+          "preparation_s": 0.13090821100013272,
+          "projection_s": 0.4504142879995925,
+          "max_abs_error": 0.0
+        },
+        "isl": {
+          "policies": 6272,
+          "total_s": 0.7873090399989451,
+          "preparation_s": 0.18842084199968667,
+          "projection_s": 0.5988881979992584,
+          "max_abs_error": 0.0
+        }
+      },
+      {
+        "isl": {
+          "policies": 6272,
+          "total_s": 0.9948490019996825,
+          "preparation_s": 0.18919582799935597,
+          "projection_s": 0.8056531740003265,
+          "max_abs_error": 0.0
+        },
+        "loop": {
+          "policies": 6272,
+          "total_s": 0.8285044700005528,
+          "preparation_s": 0.16620556300040334,
+          "projection_s": 0.6622989070001495,
+          "max_abs_error": 0.0
+        }
+      },
+      {
+        "loop": {
+          "policies": 6272,
+          "total_s": 0.7362815300002694,
+          "preparation_s": 0.17449662199942395,
+          "projection_s": 0.5617849080008455,
+          "max_abs_error": 0.0
+        },
+        "isl": {
+          "policies": 6272,
+          "total_s": 0.7113960810002027,
+          "preparation_s": 0.13733317600053851,
+          "projection_s": 0.5740629049996642,
+          "max_abs_error": 0.0
+        }
+      }
+    ],
+    "csv_sha256": {
+      "withdrawal_table.csv": "d78af8e00b6e5f96fbed058c1bba402949d0a55c3f26c895161ecebcb455d628",
+      "surr_charge_age_cap.csv": "f2621f56907a5026d81bfbb690c80c140cdd93236241e91ecf4e9a2ec4551654",
+      "rate_scenario.csv": "0aac080e4ac423f64677d09ad3fd3706b3b7314f729bb086eb6eefeec02d6467",
+      "mort_table.csv": "d25baf7c12e518c8762c55beb94498325cec6bf6ce070b120cc7b61f214e0da7",
+      "mva_factor_table.csv": "d180ce7df4fd80334ceaf61baf0984b2345f602aab6b7f67b9d0652693146680",
+      "model_point_table_sec.csv": "19dac4b08a43c3bb1d7d1354c6fe58c7b1a4783669a5428082942d4669141c3a",
+      "surr_charge_table.csv": "87e92fde78f63b9d038c710021058f201177ca46f7d2c81f1c02721dca20955a",
+      "model_point_table.csv": "761675a8d1e0e8e9813d1551f9c8ad27e42ae62125d351f2c8330430d18ed556"
+    }
+  },
+  "PA_UK_SEC": {
+    "copies": 474,
+    "policies": 10902,
+    "policies_per_second": {
+      "loop": 9463.887041034483,
+      "isl": 7864.155889793
+    },
+    "speedup": 0.8309646824496947,
+    "medians": {
+      "loop": {
+        "total_s": 1.151957959000356,
+        "preparation_s": 0.2893523010006902,
+        "projection_s": 0.8691434760003176
+      },
+      "isl": {
+        "total_s": 1.3862899149989971,
+        "preparation_s": 0.1830882840004051,
+        "projection_s": 1.1071095959996455
+      }
+    },
+    "paired_ratios": [
+      0.6852993046273294,
+      1.4316730882475237,
+      0.8309646824496947
+    ],
+    "samples": [
+      {
+        "loop": {
+          "policies": 10902,
+          "total_s": 1.0229430469989893,
+          "preparation_s": 0.1537995709986717,
+          "projection_s": 0.8691434760003176,
+          "max_abs_error": 0.0
+        },
+        "isl": {
+          "policies": 10902,
+          "total_s": 1.4926952940004412,
+          "preparation_s": 0.1830882840004051,
+          "projection_s": 1.309607010000036,
+          "max_abs_error": 0.0
+        }
+      },
+      {
+        "isl": {
+          "policies": 10902,
+          "total_s": 1.0333382000007987,
+          "preparation_s": 0.13125024500004656,
+          "projection_s": 0.9020879550007521,
+          "max_abs_error": 0.0
+        },
+        "loop": {
+          "policies": 10902,
+          "total_s": 1.4794024919992808,
+          "preparation_s": 0.30646362600055,
+          "projection_s": 1.1729388659987308,
+          "max_abs_error": 0.0
+        }
+      },
+      {
+        "loop": {
+          "policies": 10902,
+          "total_s": 1.151957959000356,
+          "preparation_s": 0.2893523010006902,
+          "projection_s": 0.8626056579996657,
+          "max_abs_error": 0.0
+        },
+        "isl": {
+          "policies": 10902,
+          "total_s": 1.3862899149989971,
+          "preparation_s": 0.2791803189993516,
+          "projection_s": 1.1071095959996455,
+          "max_abs_error": 0.0
+        }
+      }
+    ],
+    "csv_sha256": {
+      "mort_table.csv": "3c41c0e4af4839c8a2ef078c41b2484ee923539fdce0aedbb7cde03da29243b2",
+      "model_point_table_sec.csv": "59558af6e72bd964de6ff48ede4b9e3fecfaa28cbd52f1256cc45229f508dff0",
+      "model_point_table.csv": "8cde13b3523e14b8604885645895a528a7ddcfaa3a8848c59597cda863722e04"
+    }
+  },
+  "RILA_US_SEC": {
+    "copies": 178,
+    "policies": 4272,
+    "policies_per_second": {
+      "loop": 2395.519471521177,
+      "isl": 2772.5423901952113
+    },
+    "speedup": 1.1573968653173459,
+    "medians": {
+      "loop": {
+        "total_s": 1.7833292739996978,
+        "preparation_s": 0.21145741299915244,
+        "projection_s": 1.595601094999438
+      },
+      "isl": {
+        "total_s": 1.5408240519991523,
+        "preparation_s": 0.2530553010001313,
+        "projection_s": 1.3421118590013066
+      }
+    },
+    "paired_ratios": [
+      0.7302980680396942,
+      1.6324380319320977,
+      1.1573968653173459
+    ],
+    "samples": [
+      {
+        "loop": {
+          "policies": 4272,
+          "total_s": 1.3212445410008513,
+          "preparation_s": 0.21145741299915244,
+          "projection_s": 1.1097871280016989,
+          "max_abs_error": 0.0
+        },
+        "isl": {
+          "policies": 4272,
+          "total_s": 1.8091853160003666,
+          "preparation_s": 0.2706237800011877,
+          "projection_s": 1.5385615359991789,
+          "max_abs_error": 0.0
+        }
+      },
+      {
+        "isl": {
+          "policies": 4272,
+          "total_s": 1.5408240519991523,
+          "preparation_s": 0.2530553010001313,
+          "projection_s": 1.287768750999021,
+          "max_abs_error": 0.0
+        },
+        "loop": {
+          "policies": 4272,
+          "total_s": 2.5152997829991364,
+          "preparation_s": 0.563317444999484,
+          "projection_s": 1.9519823379996524,
+          "max_abs_error": 0.0
+        }
+      },
+      {
+        "loop": {
+          "policies": 4272,
+          "total_s": 1.7833292739996978,
+          "preparation_s": 0.18772817900025984,
+          "projection_s": 1.595601094999438,
+          "max_abs_error": 0.0
+        },
+        "isl": {
+          "policies": 4272,
+          "total_s": 1.5408105270016677,
+          "preparation_s": 0.19869866800036107,
+          "projection_s": 1.3421118590013066,
+          "max_abs_error": 0.0
+        }
+      }
+    ],
+    "csv_sha256": {
+      "lapse_table.csv": "e7bcf9d0e9fbc3d40cfa2771cc4b1ff35a5b88b6fa2871c40d74f33015829558",
+      "market_scenario_sec.csv": "a14f3aa2bd40fc3ee33e1eafe1b3173d3d8a0f6e8b8f65ab174395cbfe155ef0",
+      "withdrawal_table.csv": "2e5689d9835d2460b1c9964aefa2a42ce1892cb8cf32c4ee43e95060e9d99590",
+      "mort_table.csv": "d25baf7c12e518c8762c55beb94498325cec6bf6ce070b120cc7b61f214e0da7",
+      "guar_min_rate_table.csv": "4e7ab883a1aa6f63d5f0eba70b7d39e9b4a81bb025b413def84cffdcad06b0c7",
+      "market_scenario.csv": "72ae883cfc20095ac990324fcc80b114ca969c0f327225b1c560c5b8553319cf",
+      "model_point_table_sec.csv": "3edb3835c8ba7aa9146b050cdd1261c4581b3cf4daa8043cb1d06dcef8645a85",
+      "surr_charge_table.csv": "b490849a2328e5b65736b0931a8699965b8733e48049066deda965ceec80a8e1",
+      "model_point_table.csv": "6629f9969c0c9e77fa7c370f65cfbf459299bf9eca37ffc60eac34ff43f8d0e0"
+    }
+  },
+  "SPIA_US_SEC": {
+    "copies": 286,
+    "policies": 6292,
+    "policies_per_second": {
+      "loop": 6491.538688398464,
+      "isl": 9141.533721750733
+    },
+    "speedup": 1.2984785916106893,
+    "medians": {
+      "loop": {
+        "total_s": 0.9692617269993207,
+        "preparation_s": 0.18237962100101868,
+        "projection_s": 0.786882105998302
+      },
+      "isl": {
+        "total_s": 0.6882871289999457,
+        "preparation_s": 0.1436862939990533,
+        "projection_s": 0.5782214640003076
+      }
+    },
+    "paired_ratios": [
+      1.0628869240706895,
+      1.6653187611773084,
+      1.2984785916106893
+    ],
+    "samples": [
+      {
+        "loop": {
+          "policies": 6292,
+          "total_s": 0.6811880610002845,
+          "preparation_s": 0.12300916700041853,
+          "projection_s": 0.558178893999866,
+          "max_abs_error": 0.0
+        },
+        "isl": {
+          "policies": 6292,
+          "total_s": 0.6408847879993118,
+          "preparation_s": 0.1436862939990533,
+          "projection_s": 0.4971984940002585,
+          "max_abs_error": 0.0
+        }
+      },
+      {
+        "isl": {
+          "policies": 6292,
+          "total_s": 0.6882871289999457,
+          "preparation_s": 0.1100656649996381,
+          "projection_s": 0.5782214640003076,
+          "max_abs_error": 0.0
+        },
+        "loop": {
+          "policies": 6292,
+          "total_s": 1.1462174690004758,
+          "preparation_s": 0.24245254400011618,
+          "projection_s": 0.9037649250003597,
+          "max_abs_error": 0.0
+        }
+      },
+      {
+        "loop": {
+          "policies": 6292,
+          "total_s": 0.9692617269993207,
+          "preparation_s": 0.18237962100101868,
+          "projection_s": 0.786882105998302,
+          "max_abs_error": 0.0
+        },
+        "isl": {
+          "policies": 6292,
+          "total_s": 0.7464595359997475,
+          "preparation_s": 0.1661782810006116,
+          "projection_s": 0.5802812549991359,
+          "max_abs_error": 0.0
+        }
+      }
+    ],
+    "csv_sha256": {
+      "improvement_scale.csv": "53ec9a27e4f09c377b8cfcc6e1ea49c9908546bcb3c1d098dce1a5611fdffc19",
+      "mort_table.csv": "500f1604e7a478f1fc71cf918b6e8c2fe620d0a0e5325e3da72ad626e9cd1990",
+      "model_point_table_sec.csv": "ad679d7bbabd9114d1c34e884e1881bc50c534574b92b2bd7517945a364f647d",
+      "surr_charge_table.csv": "998fa9948e680707eed3ff4e6dfb93702f723b6931cf6d21504e9ae8c9e261ea",
+      "model_point_table.csv": "1f306073a1e01b3b47e26bfef89bfd7ac86c6731564e01dca6411481264d6525"
+    }
+  },
+  "Term_UK_SEC": {
+    "copies": 1666,
+    "policies": 23324,
+    "policies_per_second": {
+      "loop": 20098.5070883454,
+      "isl": 20113.553149473842
+    },
+    "speedup": 1.028710741366233,
+    "medians": {
+      "loop": {
+        "total_s": 1.1604842039996583,
+        "preparation_s": 0.3289751049996994,
+        "projection_s": 0.831509098999959
+      },
+      "isl": {
+        "total_s": 1.159616097000253,
+        "preparation_s": 0.2858431519998703,
+        "projection_s": 0.8563617069994507
+      }
+    },
+    "paired_ratios": [
+      0.7980064112577308,
+      1.1519035208769794,
+      1.028710741366233
+    ],
+    "samples": [
+      {
+        "loop": {
+          "policies": 23324,
+          "total_s": 1.025972166999054,
+          "preparation_s": 0.2955191399996693,
+          "projection_s": 0.7304530269993847,
+          "max_abs_error": 0.0
+        },
+        "isl": {
+          "policies": 23324,
+          "total_s": 1.2856690779990458,
+          "preparation_s": 0.42930737099959515,
+          "projection_s": 0.8563617069994507,
+          "max_abs_error": 0.0
+        }
+      },
+      {
+        "isl": {
+          "policies": 23324,
+          "total_s": 1.159616097000253,
+          "preparation_s": 0.27967675699983374,
+          "projection_s": 0.8799393400004192,
+          "max_abs_error": 0.0
+        },
+        "loop": {
+          "policies": 23324,
+          "total_s": 1.3357658650002122,
+          "preparation_s": 0.4350004510015424,
+          "projection_s": 0.9007654139986698,
+          "max_abs_error": 0.0
+        }
+      },
+      {
+        "loop": {
+          "policies": 23324,
+          "total_s": 1.1604842039996583,
+          "preparation_s": 0.3289751049996994,
+          "projection_s": 0.831509098999959,
+          "max_abs_error": 0.0
+        },
+        "isl": {
+          "policies": 23324,
+          "total_s": 1.1280957390008552,
+          "preparation_s": 0.2858431519998703,
+          "projection_s": 0.8422525870009849,
+          "max_abs_error": 0.0
+        }
+      }
+    ],
+    "csv_sha256": {
+      "lapse_table.csv": "5fd15728cd149ef52c9ca06be93b80bac38fe564a04096911917f8e6a9d76f11",
+      "mort_table.csv": "61c025fefd89d5df73537e876c8d1f0fb8b04b175f409c11d78596324a0ee00d",
+      "select_factor_table.csv": "144904c16896acc0a26c9c5ce9dba1f01be831a00843d17cb1229d8db0b4f043",
+      "wop_pipeline_sec.csv": "ef413b3ce197a190ea307bf62b3203f6babe76d195c56b2bbed4a5b205bd6165",
+      "model_point_table_sec.csv": "b52d6fdb85a73b28828c11dd3966ec8948b3abc47027fada86f5011fc2ef4b03",
+      "model_point_table.csv": "f0b08d70d2fdbd356f94e0722bf90606a22ba2cf9980df8082b4779824936ea7"
+    }
+  },
+  "Term_US_SEC": {
+    "copies": 2790,
+    "policies": 16740,
+    "policies_per_second": {
+      "loop": 14850.65438090756,
+      "isl": 10712.38221639515
+    },
+    "speedup": 0.8505699539423227,
+    "medians": {
+      "loop": {
+        "total_s": 1.127223055000286,
+        "preparation_s": 0.41854063699975086,
+        "projection_s": 0.7086824180005351
+      },
+      "isl": {
+        "total_s": 1.5626776249991963,
+        "preparation_s": 0.6452808039994125,
+        "projection_s": 0.9173968209997838
+      }
+    },
+    "paired_ratios": [
+      0.8633084651103653,
+      0.7213407531837321,
+      0.8505699539423227
+    ],
+    "samples": [
+      {
+        "loop": {
+          "policies": 16740,
+          "total_s": 1.938876287000312,
+          "preparation_s": 0.7829347030001372,
+          "projection_s": 1.1559415840001748,
+          "max_abs_error": 0.0
+        },
+        "isl": {
+          "policies": 16740,
+          "total_s": 2.245867341000121,
+          "preparation_s": 1.1346068439997907,
+          "projection_s": 1.1112604970003304,
+          "max_abs_error": 0.0
+        }
+      },
+      {
+        "isl": {
+          "policies": 16740,
+          "total_s": 1.5626776249991963,
+          "preparation_s": 0.6452808039994125,
+          "projection_s": 0.9173968209997838,
+          "max_abs_error": 0.0
+        },
+        "loop": {
+          "policies": 16740,
+          "total_s": 1.127223055000286,
+          "preparation_s": 0.41854063699975086,
+          "projection_s": 0.7086824180005351,
+          "max_abs_error": 0.0
+        }
+      },
+      {
+        "loop": {
+          "policies": 16740,
+          "total_s": 0.9670921669985546,
+          "preparation_s": 0.39274110399856,
+          "projection_s": 0.5743510629999946,
+          "max_abs_error": 0.0
+        },
+        "isl": {
+          "policies": 16740,
+          "total_s": 1.136993097999948,
+          "preparation_s": 0.5905521650001901,
+          "projection_s": 0.5464409329997579,
+          "max_abs_error": 0.0
+        }
+      }
+    ],
+    "csv_sha256": {
+      "premium_rates.csv": "ab973ff10ff41e79939823342aa12ca5d44dfe0242079666d72d9916f5a4ee65",
+      "class_factor_table.csv": "3b5aad02b6dbab519c78199442edef72c6483cadc54ec03a8d36457aa133cdc9",
+      "mort_table.csv": "8e4bff07d2cbaebaa1cee5578b573a34bb6f24c64518cde9b16e18e619c6ccf6",
+      "model_point_table_sec.csv": "bcf14c821ce69253fb68b7783ed979b46ae23bc2ac691118457a1b8b46cd5c42",
+      "shock_lapse_table.csv": "390a993894f1ab1be20655662808003a02edfaabc198185449bdcae796f24da0",
+      "model_point_table.csv": "92208f60bebf1f293c401fe6dc02534354e956a17037a4bcc9926bf42ca7ab0f"
+    }
+  },
+  "ULB_UK_SEC": {
+    "copies": 783,
+    "policies": 9396,
+    "policies_per_second": {
+      "loop": 11480.187238475852,
+      "isl": 12297.6877237404
+    },
+    "speedup": 1.0712096822362527,
+    "medians": {
+      "loop": {
+        "total_s": 0.8184535500004131,
+        "preparation_s": 0.5054935770003794,
+        "projection_s": 0.310445320999861
+      },
+      "isl": {
+        "total_s": 0.7640460719994735,
+        "preparation_s": 0.5260138300000108,
+        "projection_s": 0.2380322419994627
+      }
+    },
+    "paired_ratios": [
+      1.4267133143173014,
+      0.726239510189998,
+      1.0712096822362527
+    ],
+    "samples": [
+      {
+        "loop": {
+          "policies": 9396,
+          "total_s": 0.9448904549990402,
+          "preparation_s": 0.6464858079998521,
+          "projection_s": 0.2984046469991881,
+          "max_abs_error": 0.0
+        },
+        "isl": {
+          "policies": 9396,
+          "total_s": 0.6622847389990056,
+          "preparation_s": 0.3893148729985114,
+          "projection_s": 0.2729698660004942,
+          "max_abs_error": 0.0
+        }
+      },
+      {
+        "isl": {
+          "policies": 9396,
+          "total_s": 1.0039166360002127,
+          "preparation_s": 0.8092567000003328,
+          "projection_s": 0.19465993599987996,
+          "max_abs_error": 0.0
+        },
+        "loop": {
+          "policies": 9396,
+          "total_s": 0.729083926000385,
+          "preparation_s": 0.41863860500052397,
+          "projection_s": 0.310445320999861,
+          "max_abs_error": 0.0
+        }
+      },
+      {
+        "loop": {
+          "policies": 9396,
+          "total_s": 0.8184535500004131,
+          "preparation_s": 0.5054935770003794,
+          "projection_s": 0.31295997300003364,
+          "max_abs_error": 0.0
+        },
+        "isl": {
+          "policies": 9396,
+          "total_s": 0.7640460719994735,
+          "preparation_s": 0.5260138300000108,
+          "projection_s": 0.2380322419994627,
+          "max_abs_error": 0.0
+        }
+      }
+    ],
+    "csv_sha256": {
+      "mort_table.csv": "ec049831489885dd174a8e0ecbbcf3fa0b61515953a565eed4899e7fa48ab987",
+      "model_point_table_sec.csv": "89b5d5b929a862fa9344b7c264380c3cc2750e57e6b452a3d0707b57d6140c34",
+      "model_point_table.csv": "9d6e04c60503c97244289c4b0f42d1d24d34c5893a320ef3f47306ebdfc81ae0",
+      "surr_table.csv": "94c7638c63a70148008881abd9ca5fea06f2a4a2c18fb180920d463a6cca6656"
+    }
+  },
+  "ULSG_US_SEC": {
+    "copies": 636,
+    "policies": 5724,
+    "policies_per_second": {
+      "loop": 9460.719220231216,
+      "isl": 8338.54730479632
+    },
+    "speedup": 0.9128211719873298,
+    "medians": {
+      "loop": {
+        "total_s": 0.605027997000434,
+        "preparation_s": 0.1334276889992907,
+        "projection_s": 0.4716003080011433
+      },
+      "isl": {
+        "total_s": 0.6864505039993674,
+        "preparation_s": 0.16834310199919855,
+        "projection_s": 0.5073726959999476
+      }
+    },
+    "paired_ratios": [
+      0.9506360999897763,
+      0.9128211719873298,
+      0.88138619387042
+    ],
+    "samples": [
+      {
+        "loop": {
+          "policies": 5724,
+          "total_s": 0.7242209249998268,
+          "preparation_s": 0.1457920680004463,
+          "projection_s": 0.5784288569993805,
+          "max_abs_error": 0.0
+        },
+        "isl": {
+          "policies": 5724,
+          "total_s": 0.761827712000013,
+          "preparation_s": 0.16834310199919855,
+          "projection_s": 0.5934846100008144,
+          "max_abs_error": 0.0
+        }
+      },
+      {
+        "isl": {
+          "policies": 5724,
+          "total_s": 0.6440306009990309,
+          "preparation_s": 0.15342719699947338,
+          "projection_s": 0.4906034039995575,
+          "max_abs_error": 0.0
+        },
+        "loop": {
+          "policies": 5724,
+          "total_s": 0.5878847679996397,
+          "preparation_s": 0.13221723000060592,
+          "projection_s": 0.4556675379990338,
+          "max_abs_error": 0.0
+        }
+      },
+      {
+        "loop": {
+          "policies": 5724,
+          "total_s": 0.605027997000434,
+          "preparation_s": 0.1334276889992907,
+          "projection_s": 0.4716003080011433,
+          "max_abs_error": 0.0
+        },
+        "isl": {
+          "policies": 5724,
+          "total_s": 0.6864505039993674,
+          "preparation_s": 0.17907780799941975,
+          "projection_s": 0.5073726959999476,
+          "max_abs_error": 0.0
+        }
+      }
+    ],
+    "csv_sha256": {
+      "lapse_table.csv": "d2c110ec8680f761c5032c62cd158e958e8987a23c8f61944ce45c904175231c",
+      "corridor_factors.csv": "ab060eceee1266bc5fb52314d4be6833e3fe69ebc5981000b3873a4e9e87e7ef",
+      "rop_table.csv": "52459c07cf9884522539c4242cfd0cd010aa2a347212caae713332e214848814",
+      "class_factor_table.csv": "e109c3494b135596065e94e0119f8679e914258bc7a88e1020c389427ea42f4e",
+      "mort_table.csv": "16c3a0dac0cfbc2f3299a6cddaa3b52e8dd5f115f592109b6f821317a989603f",
+      "coi_rates.csv": "5414c3e7d89fb38ee53ef26ed6c97bbcadb249ebd25dec67c19319d4ff750799",
+      "model_point_table_sec.csv": "c10be466ed31274185ed482bcd2210e8cd437c35f1443bd545c96273a25db318",
+      "surr_charge_table.csv": "3d5fe7ef49f90fd3eee1e5e65befe02498c9d423b64491dd4c78c91d2cae2db6",
+      "model_point_table.csv": "b3da030153d2463d72f881db5f44ba85b2f6a8467b9a145acf531e36943f727e"
+    }
+  },
+  "UL_US_SEC": {
+    "copies": 666,
+    "policies": 5994,
+    "policies_per_second": {
+      "loop": 5127.397535564493,
+      "isl": 6647.912868226217
+    },
+    "speedup": 1.2965471902880894,
+    "medians": {
+      "loop": {
+        "total_s": 1.1690140970003995,
+        "preparation_s": 0.24522671100021398,
+        "projection_s": 0.9237873860001855
+      },
+      "isl": {
+        "total_s": 0.9016363660011848,
+        "preparation_s": 0.25226921800094715,
+        "projection_s": 0.6072148950006522
+      }
+    },
+    "paired_ratios": [
+      1.0639949801875004,
+      1.2965471902880894,
+      1.3367444913782627
+    ],
+    "samples": [
+      {
+        "loop": {
+          "policies": 5994,
+          "total_s": 0.8630870249999134,
+          "preparation_s": 0.22281655699953262,
+          "projection_s": 0.6402704680003808,
+          "max_abs_error": 0.0
+        },
+        "isl": {
+          "policies": 5994,
+          "total_s": 0.8111758429986367,
+          "preparation_s": 0.2134397319987329,
+          "projection_s": 0.5977361109999038,
+          "max_abs_error": 0.0
+        }
+      },
+      {
+        "isl": {
+          "policies": 5994,
+          "total_s": 0.9016363660011848,
+          "preparation_s": 0.2944214710005326,
+          "projection_s": 0.6072148950006522,
+          "max_abs_error": 0.0
+        },
+        "loop": {
+          "policies": 5994,
+          "total_s": 1.1690140970003995,
+          "preparation_s": 0.24522671100021398,
+          "projection_s": 0.9237873860001855,
+          "max_abs_error": 0.0
+        }
+      },
+      {
+        "loop": {
+          "policies": 5994,
+          "total_s": 1.4152055060003477,
+          "preparation_s": 0.3289979220007808,
+          "projection_s": 1.0862075839995669,
+          "max_abs_error": 0.0
+        },
+        "isl": {
+          "policies": 5994,
+          "total_s": 1.058695596000689,
+          "preparation_s": 0.25226921800094715,
+          "projection_s": 0.8064263779997418,
+          "max_abs_error": 0.0
+        }
+      }
+    ],
+    "csv_sha256": {
+      "prem_persistency.csv": "63e0f436d39d130832eab09447fbcbb938ee4d6cdb328c2ec2375f6b44edd85e",
+      "lapse_table.csv": "8bb17dadc29c6545cc1c612a200ca6516808846314cc4523fe49f71614fc8211",
+      "corridor_factors.csv": "12e5b258b336491d8d250c4d61570da3e260c35d6e40ae0d2ce982ed5ed75589",
+      "class_factor_table.csv": "e109c3494b135596065e94e0119f8679e914258bc7a88e1020c389427ea42f4e",
+      "mort_table.csv": "caf09c75c82cd164742266f2db599847852fac6c26d93cf540db3172c9d323cd",
+      "coi_rates.csv": "a405ff06901d7fe65b8cb3d9f46eb79598a6b12a0cf860b11fe5345efcb2161a",
+      "model_point_table_sec.csv": "ecaeb240a7e5c42c07e2752d5827cd43a52df3d33be28a3c7b19fc268aaefabc",
+      "surr_charge_table.csv": "92a644ab7abf0b817275147e46cc044eeadbcdf11df0098a561d64e7dbbac012",
+      "model_point_table.csv": "af1de707895f1940cdad1773b995bdc3b65b6385ffb18255d9b6f2efb79a90db"
+    }
+  },
+  "VA_US_SEC": {
+    "copies": 235,
+    "policies": 5405,
+    "policies_per_second": {
+      "loop": 5332.395410524503,
+      "isl": 4256.973422197162
+    },
+    "speedup": 0.8647105327454341,
+    "medians": {
+      "loop": {
+        "total_s": 1.013615755000501,
+        "preparation_s": 0.2184276760017383,
+        "projection_s": 0.7987691250000353
+      },
+      "isl": {
+        "total_s": 1.2696814060000179,
+        "preparation_s": 0.26222533300096984,
+        "projection_s": 0.9957000849990436
+      }
+    },
+    "paired_ratios": [
+      0.8647105327454341,
+      0.731807976549576,
+      0.906285302029889
+    ],
+    "samples": [
+      {
+        "loop": {
+          "policies": 5405,
+          "total_s": 1.0979068849992473,
+          "preparation_s": 0.2915715229992202,
+          "projection_s": 0.8063353620000271,
+          "max_abs_error": 0.0
+        },
+        "isl": {
+          "policies": 5405,
+          "total_s": 1.2696814060000179,
+          "preparation_s": 0.26222533300096984,
+          "projection_s": 1.007456072999048,
+          "max_abs_error": 0.0
+        }
+      },
+      {
+        "isl": {
+          "policies": 5405,
+          "total_s": 1.2994530989999475,
+          "preparation_s": 0.30375301400090393,
+          "projection_s": 0.9957000849990436,
+          "max_abs_error": 0.0
+        },
+        "loop": {
+          "policies": 5405,
+          "total_s": 0.9509501430002274,
+          "preparation_s": 0.2184276760017383,
+          "projection_s": 0.7325224669984891,
+          "max_abs_error": 0.0
+        }
+      },
+      {
+        "loop": {
+          "policies": 5405,
+          "total_s": 1.013615755000501,
+          "preparation_s": 0.21484663000046567,
+          "projection_s": 0.7987691250000353,
+          "max_abs_error": 0.0
+        },
+        "isl": {
+          "policies": 5405,
+          "total_s": 1.1184289899993018,
+          "preparation_s": 0.26021906999994826,
+          "projection_s": 0.8582099199993536,
+          "max_abs_error": 0.0
+        }
+      }
+    ],
+    "csv_sha256": {
+      "cdsc_table.csv": "bcd05b3b19dc49e7272780ba5e5e1ab6f130d207374112007313eeee9426326b",
+      "rate_scenario.csv": "0bfea4b514c782637fd04fab5c0e971a7efc0cf5728cb08a58a8bdd51a300769",
+      "mort_table.csv": "d25baf7c12e518c8762c55beb94498325cec6bf6ce070b120cc7b61f214e0da7",
+      "return_scenario_sec.csv": "ae81537e1be54ce2b3c3defa4d76a8b433f78820d26674cfc9048d1b1bdce4a3",
+      "rate_scenario_sec.csv": "3c8ea1b93f5a07e716b01e5e25aa5530bef5c80c6d3a86cc28881f5b08cf8b18",
+      "gawa_pct_table.csv": "cad99f41cbe4c337df86289f3c4a8fa404427ceb4e7ee1ed191c35f85f0e483a",
+      "return_scenario.csv": "cddf5b4e4b6e856e09a1c95b29bd08c3e5389c2e94b5dcf337f679f6fc54be27",
+      "model_point_table_sec.csv": "834ce92274f9cd689ef78ec6e3ed4dad069b234397971df3407963c7a39d7acc",
+      "transaction_table.csv": "3654ae6e5c425cccbe96e25c207aa03603b13f320dbf2e74597eaf29739cf921",
+      "model_point_table.csv": "189051d7d409ab60fed482e71dfca5b572760806d6f6fc73bfd979e39cbe692c",
+      "fund_table.csv": "7563be7e433e5db58af201804a247475ecabe148de78ab0420f02340d117f0cc"
+    }
+  },
+  "VUL_US_SEC": {
+    "copies": 496,
+    "policies": 4464,
+    "policies_per_second": {
+      "loop": 4963.945349275626,
+      "isl": 5648.456904146737
+    },
+    "speedup": 1.1263673410663766,
+    "medians": {
+      "loop": {
+        "total_s": 0.8992846790006297,
+        "preparation_s": 0.20519168200007698,
+        "projection_s": 0.6940929970005527
+      },
+      "isl": {
+        "total_s": 0.7903043389997038,
+        "preparation_s": 0.16809604300033243,
+        "projection_s": 0.6222082959993713
+      }
+    },
+    "paired_ratios": [
+      1.1263673410663766,
+      1.0017686743337908,
+      1.1876343630006199
+    ],
+    "samples": [
+      {
+        "loop": {
+          "policies": 4464,
+          "total_s": 1.23090159000094,
+          "preparation_s": 0.28770214100040903,
+          "projection_s": 0.9431994490005309,
+          "max_abs_error": 0.0
+        },
+        "isl": {
+          "policies": 4464,
+          "total_s": 1.0928065339994646,
+          "preparation_s": 0.33929551299843297,
+          "projection_s": 0.7535110210010316,
+          "max_abs_error": 0.0
+        }
+      },
+      {
+        "isl": {
+          "policies": 4464,
+          "total_s": 0.7903043389997038,
+          "preparation_s": 0.16809604300033243,
+          "projection_s": 0.6222082959993713,
+          "max_abs_error": 0.0
+        },
+        "loop": {
+          "policies": 4464,
+          "total_s": 0.791702129999976,
+          "preparation_s": 0.17116918600004283,
+          "projection_s": 0.6205329439999332,
+          "max_abs_error": 0.0
+        }
+      },
+      {
+        "loop": {
+          "policies": 4464,
+          "total_s": 0.8992846790006297,
+          "preparation_s": 0.20519168200007698,
+          "projection_s": 0.6940929970005527,
+          "max_abs_error": 0.0
+        },
+        "isl": {
+          "policies": 4464,
+          "total_s": 0.7572066850007104,
+          "preparation_s": 0.16262424900014594,
+          "projection_s": 0.5945824360005645,
+          "max_abs_error": 0.0
+        }
+      }
+    ],
+    "csv_sha256": {
+      "prem_persistency.csv": "d96c8cae968e1d625bb347209f306296b76c59c1acfaf3490cfb346915ec53e6",
+      "lapse_table.csv": "12e0b10124e7972a9641bf178cb3b0a2bae7d1aecaa1f5f9dead0d02a9a81a81",
+      "corridor_factors.csv": "f69dc1488ce2f1fc7cf27add24f33f245aec24e22337cf5c450d259bcc778b75",
+      "class_factor_table.csv": "e109c3494b135596065e94e0119f8679e914258bc7a88e1020c389427ea42f4e",
+      "mort_table.csv": "70ed4074ddee791e0ac1299d291338557fa2aebd89a90829950ff7d1ea401fcd",
+      "coi_rates.csv": "ea6087059a2b628203a94d536939b3c27feec9de346c1310c6b4d5b2e261441d",
+      "scenario_table.csv": "02f45fa1f7a4364c11e6ef1ebf3dd34ff1c9bd75c0ae752cff07d1cf58d94e14",
+      "subaccount_table.csv": "5bb7311a07206f62358374a84317584968807b4451b32876782aba57f2feced5",
+      "model_point_table_sec.csv": "d4897e6f3c7408f6a2bb3d0aaddb36edb90d6f9a6bcd0d2ee0c7c395b7491337",
+      "surr_charge_table.csv": "5a51d105dfc11dd14b593a208703e56138ecae477d50922e71fd48f256a3138a",
+      "model_point_table.csv": "249f1ff1f5ba126d1cc04a3a56a8829ea5a914b3f98f8bfe3f383fecd30dee74"
+    }
+  },
+  "WOL_UK_SEC": {
+    "copies": 626,
+    "policies": 10642,
+    "policies_per_second": {
+      "loop": 9859.821914921486,
+      "isl": 9470.839450425683
+    },
+    "speedup": 0.9941471652959064,
+    "medians": {
+      "loop": {
+        "total_s": 1.0793298389999109,
+        "preparation_s": 0.1332021859998349,
+        "projection_s": 0.9834107750011754
+      },
+      "isl": {
+        "total_s": 1.1236596349990577,
+        "preparation_s": 0.12743919000058668,
+        "projection_s": 0.9962204449984711
+      }
+    },
+    "paired_ratios": [
+      0.9941471652959064,
+      0.95574592834917,
+      1.0375956282131447
+    ],
+    "samples": [
+      {
+        "loop": {
+          "policies": 10642,
+          "total_s": 1.176958938000098,
+          "preparation_s": 0.1332021859998349,
+          "projection_s": 1.043756752000263,
+          "max_abs_error": 0.0
+        },
+        "isl": {
+          "policies": 10642,
+          "total_s": 1.1838880390005215,
+          "preparation_s": 0.15426675799972145,
+          "projection_s": 1.0296212810008,
+          "max_abs_error": 0.0
+        }
+      },
+      {
+        "isl": {
+          "policies": 10642,
+          "total_s": 1.1236596349990577,
+          "preparation_s": 0.12743919000058668,
+          "projection_s": 0.9962204449984711,
+          "max_abs_error": 0.0
+        },
+        "loop": {
+          "policies": 10642,
+          "total_s": 1.073933121000664,
+          "preparation_s": 0.1474629479998839,
+          "projection_s": 0.92647017300078,
+          "max_abs_error": 0.0
+        }
+      },
+      {
+        "loop": {
+          "policies": 10642,
+          "total_s": 1.0793298389999109,
+          "preparation_s": 0.09591906399873551,
+          "projection_s": 0.9834107750011754,
+          "max_abs_error": 0.0
+        },
+        "isl": {
+          "policies": 10642,
+          "total_s": 1.0402220380001381,
+          "preparation_s": 0.09678418600014993,
+          "projection_s": 0.9434378519999882,
+          "max_abs_error": 0.0
+        }
+      }
+    ],
+    "csv_sha256": {
+      "lapse_table.csv": "ace180b8310abe53cb98e203709ac17d6daea99a7ca320f682f3eb477c698636",
+      "mort_table.csv": "4a480ff14699659e04046c7ea0ea0e9d596640196a0748925a6dc11f263897a0",
+      "model_point_table_sec.csv": "81a072aad1d8a811c922307164ae132fbb44cc0833cad38a9869732384cd18c4",
+      "model_point_table.csv": "cd74e1a33e9d164663667379ff26c580d76657458c1ff1da7a088d1260e834f4"
+    }
+  },
+  "WP_UK_SEC": {
+    "copies": 208,
+    "policies": 4992,
+    "policies_per_second": {
+      "loop": 7961.578620919233,
+      "isl": 7924.504226092162
+    },
+    "speedup": 0.9953433362160543,
+    "medians": {
+      "loop": {
+        "total_s": 0.627011329999732,
+        "preparation_s": 0.26073915300003137,
+        "projection_s": 0.3822105390008801
+      },
+      "isl": {
+        "total_s": 0.6299447710007371,
+        "preparation_s": 0.2606939559991588,
+        "projection_s": 0.36139184400053637
+      }
+    },
+    "paired_ratios": [
+      0.8122746035556224,
+      1.4623258918519944,
+      0.9953433362160543
+    ],
+    "samples": [
+      {
+        "loop": {
+          "policies": 4992,
+          "total_s": 0.620970578998822,
+          "preparation_s": 0.26073915300003137,
+          "projection_s": 0.36023142599879066,
+          "max_abs_error": 0.0
+        },
+        "isl": {
+          "policies": 4992,
+          "total_s": 0.7644835579994833,
+          "preparation_s": 0.2606939559991588,
+          "projection_s": 0.5037896020003245,
+          "max_abs_error": 0.0
+        }
+      },
+      {
+        "isl": {
+          "policies": 4992,
+          "total_s": 0.5461334060000809,
+          "preparation_s": 0.2049554260011064,
+          "projection_s": 0.3411779799989745,
+          "max_abs_error": 0.0
+        },
+        "loop": {
+          "policies": 4992,
+          "total_s": 0.7986250199992355,
+          "preparation_s": 0.41641448099835543,
+          "projection_s": 0.3822105390008801,
+          "max_abs_error": 0.0
+        }
+      },
+      {
+        "loop": {
+          "policies": 4992,
+          "total_s": 0.627011329999732,
+          "preparation_s": 0.24144541599889635,
+          "projection_s": 0.3855659140008356,
+          "max_abs_error": 0.0
+        },
+        "isl": {
+          "policies": 4992,
+          "total_s": 0.6299447710007371,
+          "preparation_s": 0.2685529270002007,
+          "projection_s": 0.36139184400053637,
+          "max_abs_error": 0.0
+        }
+      }
+    ],
+    "csv_sha256": {
+      "lapse_table.csv": "8781ae69fe60886471903d4734cbca8a9592f9e0249079c35b18d9896fcbd9e2",
+      "mort_table.csv": "898342566a9cc85aca970bc0597ae881e20f6aff2ff3ea3aeb22d23de4c0e8f0",
+      "model_point_table_sec.csv": "c0d213e2bfec32244c44e9fa749b45706ff3f07958f559ac1e13aacb66e3d33f",
+      "model_point_table.csv": "d58bc522af095b216e7fe3c34de5fba981770309ac943c017a3a11e01262fa9e"
+    }
+  },
+  "WholeLife_US_SEC": {
+    "copies": 494,
+    "policies": 10868,
+    "policies_per_second": {
+      "loop": 10779.851515620243,
+      "isl": 9028.001355497372
+    },
+    "speedup": 0.837488470264697,
+    "medians": {
+      "loop": {
+        "total_s": 1.0081771519999165,
+        "preparation_s": 0.18005205999907048,
+        "projection_s": 0.828125092000846
+      },
+      "isl": {
+        "total_s": 1.203810187000272,
+        "preparation_s": 0.27134183700036374,
+        "projection_s": 0.9246306010008993
+      }
+    },
+    "paired_ratios": [
+      1.3274281539891213,
+      0.837488470264697,
+      0.6920761966913983
+    ],
+    "samples": [
+      {
+        "loop": {
+          "policies": 10868,
+          "total_s": 1.3244297460005328,
+          "preparation_s": 0.3682111550006084,
+          "projection_s": 0.9562185909999243,
+          "max_abs_error": 0.0
+        },
+        "isl": {
+          "policies": 10868,
+          "total_s": 0.9977411899999424,
+          "preparation_s": 0.17149569200046244,
+          "projection_s": 0.82624549799948,
+          "max_abs_error": 0.0
+        }
+      },
+      {
+        "isl": {
+          "policies": 10868,
+          "total_s": 1.203810187000272,
+          "preparation_s": 0.27917958599937265,
+          "projection_s": 0.9246306010008993,
+          "max_abs_error": 0.0
+        },
+        "loop": {
+          "policies": 10868,
+          "total_s": 1.0081771519999165,
+          "preparation_s": 0.18005205999907048,
+          "projection_s": 0.828125092000846,
+          "max_abs_error": 0.0
+        }
+      },
+      {
+        "loop": {
+          "policies": 10868,
+          "total_s": 0.9055915529988852,
+          "preparation_s": 0.14867137699911837,
+          "projection_s": 0.7569201759997668,
+          "max_abs_error": 0.0
+        },
+        "isl": {
+          "policies": 10868,
+          "total_s": 1.308514231999652,
+          "preparation_s": 0.27134183700036374,
+          "projection_s": 1.0371723949992884,
+          "max_abs_error": 0.0
+        }
+      }
+    ],
+    "csv_sha256": {
+      "premium_rates.csv": "727c369f348c18b708a640628d74fafef8b9e7ac1a8943351e098984cff9b691",
+      "np_guar_table.csv": "1a4a5c3572c2321efb5af68aa224109c36fbaf1bb665e8e6635666d23a86d31a",
+      "mort_table.csv": "f689cc4bd7dbb4bc1605436bba65a4af5c22a8caeb55da9f44300d1c8c4b67a2",
+      "nsp_table.csv": "cb62432de26b008b5004e6ca7e7a21c5ff5730db2f7f6e4e79f6a8847cf100e2",
+      "cv_table.csv": "54c1fcf8aebe0a2ae003b7ef18591d063adc072daea025eeda5fb04ebe153562",
+      "model_point_table_sec.csv": "ad127355d2beb1ff8fdf491d1d5c7b167a1d75331c80c062ac42149c52b14045",
+      "model_point_table.csv": "357684f0161e601a7a19890941e83c772e7d2ab141dbeb0d2ebe0e067f94d6a2"
+    }
+  }
+}

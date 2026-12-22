@@ -1,0 +1,658 @@
+diff --git a/devnotes/platform-study/gpu-pilot/looptool/absint.py b/devnotes/platform-study/gpu-pilot/looptool/absint.py
+index bdbfd52..f629c67 100644
+--- a/devnotes/platform-study/gpu-pilot/looptool/absint.py
++++ b/devnotes/platform-study/gpu-pilot/looptool/absint.py
+@@ -1,134 +1,103 @@
+-"""Find every reference a Cell instance makes to a time Cell and the month it reads, relative to its own month t.
+-
+-An abstract interpretation over integer affine forms: a value is  sum(c_s * s) + r  with rational coefficients c_s
+-over symbols s (the time parameter, and the integer constant-per-policy Cells such as duration_mth_init) and a
+-remainder r in an interval [lo, hi]. Integer floor division and modulo by a constant k are exact on known
+-multiples of k and otherwise widen the interval by at most (k-1)/k (floor(x/k) lies in [x/k - (k-1)/k, x/k] for an
+-integer x). Tests of the form `X % k == 0` record that X is a multiple of k inside the branch. Anything else
+-(products of two non-constant values, division by a non-constant, float values) is TOP (unknown).
+-
+-Calls to integer time Cells (duration_mth(t), policy_year(t)) are interpreted through their bodies, so the
+-month a reference reads is known in terms of t. Calls to keyed Cells (an argument other than the month, such as a
+-policy year) are interpreted at the call site with the argument's abstract value, and the references inside are
+-recorded as references of the caller: they are resolved relative to the caller's month."""
+-import ast
+-from fractions import Fraction as Fr
+-from .model import TIME, CONST, KEYED, I, B
+-
+-INF = None
+-
++"""Evaluate integer Cell indices as ISL sets, including floors and congruences.
+ 
+-class Aff:
+-    __slots__ = ("c", "lo", "hi")
+-
+-    def __init__(self, c=None, lo=Fr(0), hi=Fr(0)):
+-        self.c = {k: v for k, v in (c or {}).items() if v != 0}
+-        self.lo, self.hi = lo, hi
++Symbols (the projection clock, policy constants and helper parameters) are
++ISL parameters. A value is a set of possible integers for each parameter
++tuple. Unknown values stay unknown, except for one-sided bounds and min/max.
++"""
++import ast
++from functools import lru_cache
+ 
+-    def key(self):
+-        return (tuple(sorted(self.c.items())), self.lo, self.hi)
++import islpy as isl
++from .model import TIME, CONST, KEYED, I, B
+ 
+-    def __eq__(self, o):
+-        return isinstance(o, Aff) and self.key() == o.key()
+ 
+-    def __hash__(self):
+-        return hash(self.key())
++@lru_cache(maxsize=256)
++def const(v):
++    return isl.Set.universe(isl.Space.set_alloc(isl.DEFAULT_CONTEXT, 0, 1)).fix_val(
++        isl.dim_type.set, 0, v)
+ 
+-    def is_const(self):
+-        return not self.c and self.lo is not None and self.lo == self.hi
+ 
+-    def __repr__(self):
+-        terms = [f"{v}*{k}" if v != 1 else k for k, v in sorted(self.c.items())]
+-        return " + ".join(terms + [f"[{self.lo}, {self.hi}]"])
++@lru_cache(maxsize=256)
++def sym(name):
++    # Use disjoint, parser-safe identifiers even with Unicode Cell names.
++    var = 'p' + name.encode().hex()
++    return isl.Set(f'[{var}] -> {{ [{var}] }}')
+ 
+ 
+-def const(v): return Aff({}, Fr(v), Fr(v))
+-def sym(s): return Aff({s: Fr(1)})
++def integer(a):
++    if a is not None:
++        v = a.plain_get_val_if_fixed(isl.dim_type.set, 0)
++        if v.is_int():
++            return v.to_python()
+ 
+ 
+-def _add_b(a, b):
+-    return None if a is None or b is None else a + b
++@lru_cache(maxsize=256)
++def relation(predicate):
++    return isl.Map('{ [x] -> [y] : ' + predicate + ' }')
+ 
+ 
+ def add(a, b):
+-    if a is None or b is None: return None
+-    c = dict(a.c)
+-    for k, v in b.c.items(): c[k] = c.get(k, 0) + v
+-    return Aff(c, _add_b(a.lo, b.lo), _add_b(a.hi, b.hi))
++    if a is not None and b is not None:
++        a = a.align_params(b.space)
++        return a.sum(b.align_params(a.space))
+ 
+ 
+-def scale(a, k):
+-    if a is None: return None
+-    k = Fr(k)
+-    lo = None if a.lo is None else a.lo * k
+-    hi = None if a.hi is None else a.hi * k
+-    if k < 0: lo, hi = hi, lo
+-    return Aff({s: v * k for s, v in a.c.items()}, lo, hi)
++def neg(a):
++    return None if a is None else a.neg()
+ 
+ 
+-def neg(a): return scale(a, -1)
+-def sub(a, b): return add(a, neg(b))
++def sub(a, b):
++    return add(a, neg(b))
+ 
+ 
+ def mul(a, b):
+-    if a is None or b is None: return None
+-    if a.is_const(): return scale(b, a.lo)
+-    if b.is_const(): return scale(a, b.lo)
+-    return None
++    if a is not None and b is not None:
++        for x, y in ((a, b), (b, a)):
++            k = integer(y)
++            if k is not None:
++                return x.apply(relation(f'y = {k}x'))
+ 
+ 
+ def floordiv(a, b, facts):
+-    if a is None or b is None or not b.is_const() or b.lo == 0 or b.lo.denominator != 1: return None
+-    k = b.lo
+-    if a.is_const():
+-        return const(a.lo // k)
+-    if k < 0: return None
+-    if (a, k) in facts:
+-        return scale(a, Fr(1) / k)
+-    s = scale(a, Fr(1) / k)
+-    lo = None if s.lo is None else s.lo - (k - 1) / k
+-    return Aff(s.c, lo, s.hi)
++    k = integer(b)
++    if a is not None and k and k > 0:
++        return a.apply(relation(f'y = floor(x/{k})'))
+ 
+ 
+ def mod(a, b, facts):
+-    if a is None or b is None or not b.is_const() or b.lo.denominator != 1 or b.lo <= 0: return None
+-    k = b.lo
+-    if a.is_const(): return const(a.lo % k)
+-    if (a, k) in facts: return const(0)
+-    return Aff({}, Fr(0), k - 1)
++    k = integer(b)
++    if a is not None and k and k > 0:
++        return a.apply(relation(f'y = x mod {k}'))
+ 
+ 
+ def join(a, b):
+-    if a is None or b is None: return None
+-    if a.c != b.c: return None
+-    lo = None if a.lo is None or b.lo is None else min(a.lo, b.lo)
+-    hi = None if a.hi is None or b.hi is None else max(a.hi, b.hi)
+-    return Aff(a.c, lo, hi)
++    if a is not None and b is not None:
++        value = a.union(b).coalesce()
++        # Limit growth at data-dependent branch joins. A hull can only
++        # widen the set of possible reads.
++        return value.simple_hull().to_set() if value.n_basic_set() > 8 else value
+ 
+ 
+-def _one_sided(a, b, upper):
+-    """min / max of a month form (coefficient 1 on one symbol, the month) and anything else: only one side is known,
+-    min(a, b) <= a and max(a, b) >= a (the other side is left open: a declared bound may close it)."""
+-    for x in (a, b):
+-        if x is not None and len(x.c) == 1 and list(x.c.values())[0] == 1:
+-            return Aff(x.c, None, x.hi) if upper else Aff(x.c, x.lo, None)
+-    return None
++def between(lo, hi):
++    if lo is not None and hi is not None:
++        return lo.apply(relation('x <= y')).intersect(hi.apply(relation('x >= y')))
+ 
+ 
+-def amin(a, b):
+-    if a is not None and b is not None and a.c != b.c: return _one_sided(a, b, True)
+-    if a is None or b is None or a.c != b.c: return None
+-    lo = None if a.lo is None or b.lo is None else min(a.lo, b.lo)
+-    hi = min(x for x in (a.hi, b.hi) if x is not None) if (a.hi is not None or b.hi is not None) else None
+-    return Aff(a.c, lo, hi)
++def extremum(a, b, op):
++    if a is None or b is None:
++        known = a if b is None else b
++        return None if known is None else known.apply(relation(f'y {op} x'))
++    return a.flat_product(b).apply(isl.Map(
++        '{ [x, y] -> [z] : (z = x or z = y) and z ' + op + ' x and z ' + op + ' y }'))
+ 
+ 
+-def amax(a, b):
+-    if a is not None and b is not None and a.c != b.c: return _one_sided(a, b, False)
+-    if a is None or b is None or a.c != b.c: return None
+-    hi = None if a.hi is None or b.hi is None else max(a.hi, b.hi)
+-    lo = max(x for x in (a.lo, b.lo) if x is not None) if (a.lo is not None or b.lo is not None) else None
+-    return Aff(a.c, lo, hi)
++def offset_of(when, tp):
++    if when is not None:
++        delta = sub(when, sym(tp))
++        if not delta.is_empty():
++            lo, hi = delta.dim_min_val(0), delta.dim_max_val(0)
++            return (lo.to_python() if lo.is_int() else None,
++                    hi.to_python() if hi.is_int() else None)
+ 
+ 
+ class Ref:
+@@ -144,6 +113,7 @@ class Analyzer:
+     def __init__(self, model, insts):
+         self.m, self.insts = model, insts
+         self.tp = model.time_param
++        self.keyed_calls, self.inline_values = {}, {}
+ 
+     def analyse(self, inst):
+         """References of `inst`, each with the abstract month it reads."""
+@@ -191,8 +161,9 @@ class Analyzer:
+                         and isinstance(x.op, ast.Mod):
+                     a = self.ev(x.left, env, facts, None, depth, None)
+                     k = self.ev(x.right, env, facts, None, depth, None)
+-                    if a is not None and k is not None and k.is_const():
+-                        out.add((a, k.lo))
++                    if a is not None and (divisor := integer(k)) and divisor > 0:
++                        zero = a.intersect(isl.Set(f'{{ [x] : x mod {divisor} = 0 }}'))
++                        out.add(zero.params())
+         return out
+ 
+     # ---- expressions (refs=None: evaluate the value only, do not record references)
+@@ -244,8 +215,8 @@ class Analyzer:
+             f = n.func
+             if isinstance(f, ast.Name):
+                 if f.id == "int" and args: return args[0]
+-                if f.id == "min" and len(args) == 2: return amin(*args)
+-                if f.id == "max" and len(args) == 2: return amax(*args)
++                if f.id == "min" and len(args) == 2: return extremum(*args, '<=')
++                if f.id == "max" and len(args) == 2: return extremum(*args, '>=')
+                 k = getattr(n, "_inst", None)
+                 if k is not None:
+                     return self.call(n, self.insts[k], args, env, facts, refs, depth, via)
+@@ -254,7 +225,27 @@ class Analyzer:
+             if isinstance(c, ast.expr): E(c)
+         return None
+ 
++    def inline_value(self, callee, env, facts, depth):
++        key = (callee.key, tuple(sorted(env.items())), facts, depth)
++        if key not in self.inline_values:
++            self.inline_values[key] = self._inline_value(callee, env, facts, depth)
++        return self.inline_values[key]
++
+     def call(self, n, callee, args, env, facts, refs, depth, via):
++        if callee.kind != KEYED:
++            return self._call(n, callee, args, env, facts, refs, depth, via)
++        key = (callee.key, tuple(args), facts, depth, via or callee.key, refs is not None)
++        if key not in self.keyed_calls:
++            found = [] if refs is not None else None
++            value = self._call(n, callee, args, env, facts, found, depth, via)
++            records = dict.fromkeys((r.callee, r.when, r.node, r.via) for r in found or ())
++            self.keyed_calls[key] = value, records
++        value, records = self.keyed_calls[key]
++        if refs is not None:
++            refs.extend(Ref(*record) for record in records)
++        return value
++
++    def _call(self, n, callee, args, env, facts, refs, depth, via):
+         if callee.kind == CONST:
+             if refs is not None:
+                 refs.append(Ref(callee.key, None, n, via))
+@@ -262,6 +253,9 @@ class Analyzer:
+         if callee.kind == TIME:
+             when = args[0] if args else None
+             if refs is not None:
++                if when is not None:
++                    for guard in facts:
++                        when = when.intersect_params(guard)
+                 refs.append(Ref(callee.key, when, n, via))
+             if callee.type in (I, B) and depth < 12:
+                 return self.inline_value(callee, {callee.cell.params[0]: when}, facts, depth)
+@@ -278,20 +272,10 @@ class Analyzer:
+         for x in rets[1:]: r = join(r, x)
+         return r if callee.type in (I, B) else None
+ 
+-    def inline_value(self, callee, env, facts, depth):
++    def _inline_value(self, callee, env, facts, depth):
+         rets = []
+         self.block(callee.fdef.body, dict(env), facts, None, rets, depth + 1, None)
+         if not rets: return None
+         r = rets[0]
+         for x in rets[1:]: r = join(r, x)
+         return r
+-
+-
+-def offset_of(when, tp):
+-    """(lo, hi) months relative to t when `when` is t + [lo, hi] with integer bounds, else None."""
+-    if when is None or when.c != {tp: 1}:
+-        return None
+-    import math
+-    lo = None if when.lo is None else math.floor(when.lo)
+-    hi = None if when.hi is None else math.ceil(when.hi)
+-    return (lo, hi)
+diff --git a/devnotes/platform-study/gpu-pilot/looptool/export_schedule.py b/devnotes/platform-study/gpu-pilot/looptool/export_schedule.py
+index e2960c4..83c2f91 100644
+--- a/devnotes/platform-study/gpu-pilot/looptool/export_schedule.py
++++ b/devnotes/platform-study/gpu-pilot/looptool/export_schedule.py
+@@ -212,11 +212,16 @@ class JTrans:
+             return node("call_keyed", ty, name=callee.name, args=[cast(c, t, I) for c, t in args]), ty
+         tt = cast(args[0][0], args[0][1], I)
+         mode = g.node_mode(self.inst, n, ctx)
++        key_arg = {}
++        if nm in self.m.cfg.get("dense_phases", {}):
++            if mode not in ("cur", "hist") or callee.generic != [callee.cell.params[1]]:
++                raise Unsupported(f"{nm}: expected one scheduled integer index after the clock")
++            key_arg["index"] = cast(*args[1], I)
+         if mode == "cur":
+-            return node("cur", ty, name=callee.name), ty
++            return node("cur", ty, name=callee.name, **key_arg), ty
+         if mode == "hist":
+             d = g.S.hist_depth[key]
+-            return node("hist", ty, name=callee.name, t=tt, shift=g.shift(self.inst, n, key)), ty
++            return node("hist", ty, name=callee.name, t=tt, shift=g.shift(self.inst, n, key), **key_arg), ty
+         if mode == "func":
+             extra = [cast(c, t, I) for (c, t), p in zip(args[1:], callee.cell.params[1:]) if p in callee.generic]
+             cached = key in g.S.lazy and not callee.generic and tt == {"op": "month", "type": "i64"}
+@@ -312,7 +317,7 @@ class Exporter:
+ 
+     def export(self, results, *, translator=JTrans):
+         S, g, m = self.S, self.g, self.g.m
+-        if translator is JTrans:
++        if translator is JTrans and not m.cfg.get("dense_phases"):
+             g.loop()                   # compatibility check against the C# loop form
+         dl = {k: S.delay.get(k, 0) for k in g.month_keys}
+         dmax = max(dl.values()) if dl else 0
+@@ -336,6 +341,14 @@ class Exporter:
+         for k in g.month_keys:
+             i = S.insts[k]
+             e = {"name": i.name, "type": TY[i.type], "delay": dl[k]}
++            if i.cell.name in m.cfg.get("dense_phases", {}):
++                e["dense"] = m.cfg["dense_phases"][i.cell.name]
++            # Keep source-relative intervals, including reads through keyed
++            # helpers. A history reference's emitted shift alone loses these.
++            e["reads"] = sorted({(S.insts[r.callee].name, *r.offset)
++                                 for r in S.refs[k] if r.mode in ("cur", "hist")})
++            e["coordinates"] = [i.bind[p][0] if p in i.bind and type(i.bind[p][0]) is int else None
++                                for p in i.cell.params[1:]]
+             if k in S.hist_depth:
+                 e["ring_depth"] = S.hist_depth[k]
+                 e["ring_size"] = ring_size(S.hist_depth[k])
+@@ -362,9 +375,10 @@ class Exporter:
+         quantities = [{"name": qn, "index": q, "cell": S.insts[S.roots[qn]].name, "delay": dl.get(S.roots[qn], 0)}
+                       for q, qn in enumerate(m.quantities)]
+         return {
++            "scheduler": "isl",
+             "format": FORMAT, "version": VERSION, "model": m.cfg.get("name"),
+             "source": "generated by looptool/export_schedule.py from the model's formulas, adjustments and "
+-                      "model_config.json (the same schedule as the C#, CUDA and ILGPU forms)",
++                      "model_config.json with the ISL scheduler",
+             "inputs": {"dir": None, "points": results["points"], "T": results["T"],
+                        "timing_policies": results["timing_policies"], "fields": fields},
+             "quantities": quantities,
+diff --git a/devnotes/platform-study/gpu-pilot/looptool/model.py b/devnotes/platform-study/gpu-pilot/looptool/model.py
+index a8d2b41..842b0fa 100644
+--- a/devnotes/platform-study/gpu-pilot/looptool/model.py
++++ b/devnotes/platform-study/gpu-pilot/looptool/model.py
+@@ -287,6 +287,9 @@ def specialise(model, problems):
+         if c.kind == TIME and len(c.params) > 1:
+             vals, labels = [], []
+             for p, a in zip(c.params[1:], argnodes[1:]):
++                if p == model.cfg.get("dense_phases", {}).get(callee, {}).get("name"):
++                    vals.append(GENERIC); labels.append("dense")
++                    continue
+                 if not isinstance(a, ast.Constant):
+                     # a value known only at run time: a generic instance, which keeps the parameter; the
+                     # schedule accepts it only where the Cell carries no state (evaluated as a function)
+@@ -306,6 +309,9 @@ def specialise(model, problems):
+             fdef = fold_cell(c, refs, bind, cells if model.cfg.get("stable_forms", True) else None)
+             insts[kk] = Instance(kk, c, name, bind, fdef)
+             insts[kk].generic = [p for p, v in zip(c.params[1:], vals) if v is GENERIC]
++            dense = model.cfg.get("dense_phases", {}).get(callee)
++            if dense and insts[kk].generic != [dense["name"]]:
++                raise ValueError(f"{callee}: unresolved additional coordinates of a dense Cell")
+             work.append(kk)
+         return kk
+ 
+diff --git a/devnotes/platform-study/gpu-pilot/looptool/schedule.py b/devnotes/platform-study/gpu-pilot/looptool/schedule.py
+index 81b5421..f9a4280 100644
+--- a/devnotes/platform-study/gpu-pilot/looptool/schedule.py
++++ b/devnotes/platform-study/gpu-pilot/looptool/schedule.py
+@@ -1,6 +1,9 @@
+ """Turn the analysed references into a fixed schedule: per-policy constants, one month body in dependency order,
+ the history each time Cell must keep, and the list of what could not be scheduled, with reasons."""
+ import ast
++import islpy as isl
++import networkx as nx
++from modelx_cython._isl import Series, ScheduleError, minimum_shifts, point_order
+ from .model import TIME, CONST, KEYED, Model, specialise, TypeInfer, terminates
+ from .absint import Analyzer, offset_of
+ 
+@@ -9,27 +12,39 @@ class Schedule:
+     pass
+ 
+ 
+-def _sccs(nodes, edges):
+-    idx, low, st, on, out, c = {}, {}, [], set(), [], [0]
+-
+-    def strong(v):
+-        idx[v] = low[v] = c[0]; c[0] += 1; st.append(v); on.add(v)
+-        for w in edges.get(v, ()):
+-            if w not in idx:
+-                strong(w); low[v] = min(low[v], low[w])
+-            elif w in on:
+-                low[v] = min(low[v], idx[w])
+-        if low[v] == idx[v]:
+-            comp = []
+-            while True:
+-                w = st.pop(); on.discard(w); comp.append(w)
+-                if w == v: break
+-            out.append(comp)
+-    import sys
+-    sys.setrecursionlimit(max(10000, sys.getrecursionlimit()))
+-    for v in nodes:
+-        if v not in idx: strong(v)
+-    return out
++def _clock(keys, timed):
++    return minimum_shifts(keys, ((r.callee, k, r.offset[1]) for k, r in timed))
++
++
++def _distance(insts, cfg, delay, reader, ref):
++    def series(key, number):
++        inst = insts[key]
++        width = cfg.get("dense_phases", {}).get(inst.cell.name, {}).get("width", 0)
++        fixed = tuple(v for v, _ in inst.bind.values() if type(v) is int)
++        return Series(number, width, fixed)
++
++    return series(ref.callee, 0).distances(series(reader, 1), ref.offset,
++                                           delay[ref.callee], delay[reader])
++
++
++def _sequence(keys, deps, insts, problems):
++    pairs = [(p, k) for k in keys for p in deps[k]]
++    try:
++        return point_order(keys, pairs)
++    except (ScheduleError, isl.Error):
++        if not pairs:
++            raise
++    # Graph traversal is used only to name a cycle in diagnostics.
++    graph = nx.DiGraph()
++    graph.add_edges_from(pairs)
++    cycle = next((k for k in keys if graph.has_edge(k, k)), None)
++    if cycle is None and not nx.is_directed_acyclic_graph(graph):
++        cycle = nx.find_cycle(graph)[0][0]
++    if cycle is None:
++        raise ValueError("ISL produced no valid ordering for this phase domain")
++    problems.append({"cell": insts[cycle].name, "what": "cycle within one month",
++                     "handled": "not schedulable"})
++    return keys
+ 
+ 
+ SUPPORTED_STMTS = (ast.Return, ast.Assign, ast.If, ast.Raise, ast.Pass, ast.Expr)
+@@ -106,21 +121,15 @@ def build(cfg, base_dir, *, model=None, prepare_types=None):
+     # ---- purity: a Cell is "pure" when it cannot reach a cycle of references (it is then a plain function of
+     # its month and the policy's data, and can be evaluated at any month on demand)
+     edges = {k: {r.callee for r in rs} for k, rs in refs.items()}
+-    comps = _sccs(list(insts), edges)
+-    cyclic = set()
+-    for comp in comps:
+-        if len(comp) > 1 or comp[0] in edges.get(comp[0], ()):
++    graph = nx.DiGraph(edges)
++    cyclic = set(nx.nodes_with_selfloops(graph))
++    for comp in nx.strongly_connected_components(graph):
++        if len(comp) > 1:
+             cyclic.update(comp)
+-    pure = {}
+-
+-    def is_pure(k, seen=()):
+-        if k in pure: return pure[k]
+-        if k in cyclic: pure[k] = False; return False
+-        pure[k] = True
+-        r = all(is_pure(c) for c in edges.get(k, ()))
+-        pure[k] = r
+-        return r
+-    for k in insts: is_pure(k)
++    stateful = set(cyclic)
++    for k in cyclic:
++        stateful.update(nx.ancestors(graph, k))
++    pure = {k: k not in stateful for k in insts}
+ 
+     # ---- stateless Cells that can raise on a condition of the month (directly, or through the stateless Cells they
+     # read) are evaluated where they are read, as functions computed once per month on first read, not every month:
+@@ -146,13 +155,14 @@ def build(cfg, base_dir, *, model=None, prepare_types=None):
+                         return True
+             return False
+         return walk(inst.fdef.body, [])
+-    raises_own = {k: month_raise(i) for k, i in insts.items()}
++    raises_own = {k: (any(isinstance(n, ast.Raise) for n in ast.walk(i.fdef))
++                      if cfg.get("structured_control") else month_raise(i)) for k, i in insts.items()}
+     raising = {}
+ 
+     def can_raise(k, seen=frozenset()):
+         if k in raising: return raising[k]
+         if k in seen: return False
+-        r = raises_own[k] or any(can_raise(c, seen | {k}) for c in edges.get(k, ()) if pure.get(c))
++        r = raises_own[k] or any(can_raise(c, seen | {k}) for c in edges[k] | {d for _, d in insts[k].calls} if pure.get(c))
+         raising[k] = r
+         return r
+     lazy = {k for k, i in insts.items() if i.kind == TIME and pure[k] and can_raise(k)}
+@@ -173,7 +183,7 @@ def build(cfg, base_dir, *, model=None, prepare_types=None):
+                 r.mode = "const"; continue
+             if callee.kind != TIME:
+                 continue
+-            if callee.generic:
++            if callee.generic and callee.cell.name not in cfg.get("dense_phases", {}):
+                 if pure[r.callee]:
+                     r.mode = "func"; func_needed.add(r.callee)
+                 else:
+@@ -209,32 +219,30 @@ def build(cfg, base_dir, *, model=None, prepare_types=None):
+                 r.mode = "func"; func_needed.add(r.callee)
+             elif callee.cell.name in lookback_bounds or callee.name in lookback_bounds:
+                 d = lookback_bounds.get(callee.name, lookback_bounds.get(callee.cell.name))
+-                r.mode = "hist"; r.declared_bound = d
+-                hist_depth[r.callee] = max(hist_depth.get(r.callee, 0), d)
+-                same_month[k].add(r.callee)
++                r.declared_bound = d
++                r.offset = (-d, 0)
++                timed.append((k, r))
+             else:
+                 problems.append({"cell": inst.name, "what": f"reads a month that is not t plus a bounded offset "
+                                  f"of {callee.name}, which carries state (month read: {r.when})",
+                                  "handled": "not schedulable statically"})
+                 r.mode = "unschedulable"
+-    delay = {k: 0 for k, i in insts.items() if i.kind == TIME}
+-    for it in range(len(delay) + 2):
+-        changed = False
+-        for k, r in timed:
+-            need = delay[r.callee] + r.offset[1]
+-            if need > delay[k]:
+-                delay[k] = need; changed = True
+-        if not changed:
+-            break
+-        if it == len(delay) + 1 or max(delay.values()) > 10000:
+-            cyc = sorted({insts[k].name for k, r in timed if r.offset[1] > 0})
+-            problems.append({"cell": ", ".join(cyc), "what": "reads a later month on a cycle of references across "
+-                             "months (no delay of the readers can order it)", "handled": "not schedulable"})
+-            delay = {k: 0 for k in delay}
+-            break
++    time_keys = [k for k, i in insts.items() if i.kind == TIME]
++    try:
++        delay = _clock(time_keys, timed)
++        if max(delay.values(), default=0) > 10000:
++            raise ValueError("retimed projection requires more than 10000 extra ticks")
++    except ValueError as exc:
++        names = {insts[k].name for k, r in timed if r.offset[1] > 0}
++        problems.append({"cell": ", ".join(sorted(names)), "what": str(exc), "handled": "not schedulable"})
++        delay = dict.fromkeys(time_keys, 0)
+     for k, r in timed:
+-        kmin = delay[k] - delay[r.callee] - r.offset[1]
+-        kmax = delay[k] - delay[r.callee] - r.offset[0]
++        kmin, kmax = _distance(insts, cfg, delay, k, r)
++        if kmin < 0:
++            problems.append({"cell": insts[k].name, "what": "unavailable future input",
++                             "handled": "not schedulable"})
++            r.mode = "unschedulable"
++            continue
+         r.k = (kmin, kmax)
+         if kmax == 0 and r.via is None:
+             r.mode = "cur"; same_month[k].add(r.callee)
+@@ -257,33 +265,10 @@ def build(cfg, base_dir, *, model=None, prepare_types=None):
+                         any(insts[r.callee].kind == TIME for r in refs[k])}
+ 
+     # ---- order: constants first (dependency order), then the month body
+-    order_hint = {n: i for i, n in enumerate(m.order)}
+     const_keys = [k for k, i in insts.items() if i.kind == CONST]
+-    time_keys = [k for k, i in insts.items() if i.kind == TIME]
+-
+-    def topo(keys, deps):
+-        keys = sorted(keys, key=lambda k: (order_hint[insts[k].cell.name], insts[k].name))
+-        done, out, visiting = set(), [], set()
+-        cycles = []
+-
+-        def visit(k, path):
+-            if k in done: return
+-            if k in visiting:
+-                cycles.append(path[path.index(k):] + [k]); return
+-            visiting.add(k)
+-            for d in sorted(deps.get(k, ()), key=lambda k: (order_hint[insts[k].cell.name], insts[k].name)):
+-                if d in deps or d in keys:
+-                    visit(d, path + [k])
+-            visiting.discard(k); done.add(k); out.append(k)
+-        for k in keys: visit(k, [])
+-        return out, cycles
+-
+     cdeps = {k: {r.callee for r in refs[k] if insts[r.callee].kind == CONST} for k in const_keys}
+-    const_order, ccyc = topo(const_keys, cdeps)
+-    month_order, mcyc = topo(time_keys, {k: same_month[k] for k in time_keys})
+-    for cyc in ccyc + mcyc:
+-        problems.append({"cell": insts[cyc[0]].name, "what": "cycle within one month: " +
+-                         " -> ".join(insts[c].name for c in cyc), "handled": "not schedulable"})
++    const_order = _sequence(const_keys, cdeps, insts, problems)
++    month_order = _sequence(time_keys, same_month, insts, problems)
+ 
+     S = Schedule()
+     S.model, S.insts, S.roots, S.refs = m, insts, roots, refs
+diff --git a/devnotes/platform-study/gpu-pilot/looptool/tests/test_isl.py b/devnotes/platform-study/gpu-pilot/looptool/tests/test_isl.py
+new file mode 100644
+index 0000000..f0c4182
+--- /dev/null
++++ b/devnotes/platform-study/gpu-pilot/looptool/tests/test_isl.py
+@@ -0,0 +1,56 @@
++"""Numerical and structural tests for the streaming schedule."""
++from itertools import product
++from random import Random
++from types import SimpleNamespace
++import pytest
++
++from ..absint import add, const, floordiv, mod, mul, offset_of, sub, sym
++from ..schedule import _clock, _distance, _sequence
++from .run_diagnostics import report
++
++
++def test_cyclic_and_declared_reads():
++    raw = report('toy_config.json')
++    assert {'z', 'd', 's', 'w', 'rr'} <= {p['cell'] for p in raw.problems}
++    assert {'p', 'q'} & {p['cell'] for p in raw.problems}
++    assert raw.delayed['y'] == 1
++    declared = report('toy_config_declared.json')
++    assert not declared.problems
++    assert declared.hist_depth['x', ()] == 6
++
++
++def test_offsets_with_policy_symbols():
++    t = sym('t')
++    m = add(t, sym('initial_month'))
++    start = sub(mul(floordiv(m, const(12), ()), const(12)), sym('initial_month'))
++    assert offset_of(start, 't') == (-11, 0)
++    # A congruence, not independent rounding errors.
++    assert offset_of(add(start, mod(m, const(12), ())), 't') == (0, 0)
++
++
++def test_same_point_self_read_is_rejected():
++    problems = []
++    _sequence([0], {0: {0}}, {0: SimpleNamespace(name='a')}, problems)
++    assert problems and problems[0]['cell'] == 'a'
++
++
++def test_multidimensional_read():
++    cells = {key: SimpleNamespace(cell=SimpleNamespace(name='position'), bind={'timing': (key, str(key))})
++             for key in range(2)}
++    cfg = {'dense_phases': {'position': {'name':'j', 'width':9}}}
++    ref = SimpleNamespace(callee=0, offset=(-13, 1))
++    assert _distance(cells, cfg, {0: 0, 1: 1}, 1, ref) == (0, 14)
++
++
++def test_integer_retiming_against_enumeration():
++    rng = Random(8421)
++    for _ in range(80):
++        pairs = [(r, SimpleNamespace(callee=p, offset=(-2, rng.randrange(-2, 3))))
++                 for r in range(3) for p in range(3) if rng.random() < 0.45]
++        feasible = [v for v in product(range(5), repeat=3)
++                    if all(v[r] >= v[x.callee] + x.offset[1] for r, x in pairs)]
++        if feasible:
++            assert tuple(_clock(range(3), pairs).values()) == min(feasible, key=sum)
++        else:
++            with pytest.raises(ValueError):
++                _clock(range(3), pairs)

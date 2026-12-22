@@ -1,0 +1,3740 @@
+{
+  "summary": {
+    "loop": {
+      "products": 19,
+      "acyclic": 16,
+      "cyclic": [
+        "DIA_US_SEC",
+        "PA_UK_SEC",
+        "SPIA_US_SEC"
+      ],
+      "unreachable_cycles": [],
+      "errors": [],
+      "scans": 2,
+      "scan_phases": 33,
+      "exact_replays": [
+        "CI_UK_SEC",
+        "IUL_US_SEC",
+        "RILA_US_SEC",
+        "Term_US_SEC"
+      ],
+      "phases": 1191,
+      "read_intervals": null
+    },
+    "isl": {
+      "products": 19,
+      "acyclic": 19,
+      "cyclic": [],
+      "unreachable_cycles": [],
+      "errors": [],
+      "scans": 2,
+      "scan_phases": 33,
+      "exact_replays": [],
+      "phases": 1156,
+      "read_intervals": 2943,
+      "same_tick_intervals": 2467,
+      "direct_read_sites": 3008,
+      "direct_offsets_checked": 2975,
+      "max_read_age": 23
+    }
+  },
+  "products": {
+    "CI_UK_SEC": {
+      "loop": {
+        "mode": "fixed",
+        "scheduler": null,
+        "plan_sha256": "5cffb8f32eaf8a76d5b4cda559a40b8534cc4c251a28f9769a9399f7936ef5f9",
+        "quantities": [
+          "pols_if",
+          "premiums",
+          "claims_main",
+          "claims_ap",
+          "claims_child",
+          "claims_lapse",
+          "claim_expenses",
+          "expenses",
+          "net_cf"
+        ],
+        "phases": 23,
+        "dense_phases": 0,
+        "max_delay": 0,
+        "rings": 3,
+        "lowered_prefixes": [],
+        "report": {
+          "file": "_mx_prepared_loop.pyx",
+          "sha256": "12a504be0e870a8970f8d57e0659fce19183a9abefa29debb5ea9773eeeb521f",
+          "status": "ACYCLIC",
+          "entries": {
+            "totals": [
+              {
+                "name": "run_projection",
+                "target": "project",
+                "line": 1263
+              }
+            ],
+            "shipped": [
+              {
+                "name": "run_projection",
+                "target": "project",
+                "line": 1282
+              }
+            ]
+          },
+          "projection_loops": [
+            {
+              "line": 990,
+              "kind": "ForInStatNode",
+              "variable": "tick",
+              "reachable_phases": 23
+            }
+          ],
+          "phases_in_loops": 23,
+          "native_functions": 109,
+          "reachable_functions": 109,
+          "unreachable": [],
+          "reachable_edges": 141,
+          "reachable_pure": 30,
+          "reachable_keyed": 2,
+          "external_leaves": [
+            "fabs",
+            "floordiv_i_",
+            "ix_",
+            "max_d",
+            "max_i",
+            "min_d",
+            "min_i",
+            "mod_i_",
+            "pow_d_",
+            "range"
+          ],
+          "recursive_components": [],
+          "issues": []
+        },
+        "contract": {
+          "recorded_plan": true,
+          "snapshot_sha256": "eea18634a6795e8ab9e3343028110b936c896e2ed7079b4a98d22be134dacc44",
+          "replay": true
+        },
+        "status": "ACYCLIC"
+      },
+      "isl": {
+        "mode": "fixed",
+        "scheduler": "isl",
+        "plan_sha256": "27ca811b8326aac1a018503d6029bcb8482b7d4184d52302a9dcd6b3881593a5",
+        "quantities": [
+          "pols_if",
+          "premiums",
+          "claims_main",
+          "claims_ap",
+          "claims_child",
+          "claims_lapse",
+          "claim_expenses",
+          "expenses",
+          "net_cf"
+        ],
+        "phases": 23,
+        "dense_phases": 0,
+        "max_delay": 0,
+        "rings": 3,
+        "lowered_prefixes": [],
+        "report": {
+          "file": "_mx_prepared_loop.pyx",
+          "sha256": "bfe3b7df48ac0b1d28fd69cd9313dd03d48a63be9ce1e676bba16e25b7ae346e",
+          "status": "ACYCLIC",
+          "entries": {
+            "totals": [
+              {
+                "name": "run_projection",
+                "target": "project",
+                "line": 1294
+              }
+            ],
+            "shipped": [
+              {
+                "name": "run_projection",
+                "target": "project",
+                "line": 1313
+              }
+            ]
+          },
+          "projection_loops": [
+            {
+              "line": 973,
+              "kind": "ForInStatNode",
+              "variable": "_mx_loop_c0",
+              "reachable_phases": 23
+            }
+          ],
+          "phases_in_loops": 23,
+          "native_functions": 110,
+          "reachable_functions": 110,
+          "unreachable": [],
+          "reachable_edges": 142,
+          "reachable_pure": 30,
+          "reachable_keyed": 2,
+          "external_leaves": [
+            "fabs",
+            "floordiv_i_",
+            "ix_",
+            "max_d",
+            "max_i",
+            "min_d",
+            "min_i",
+            "mod_i_",
+            "pow_d_",
+            "range"
+          ],
+          "recursive_components": [],
+          "issues": []
+        },
+        "reads": {
+          "intervals": 44,
+          "same_tick_intervals": 41,
+          "direct_read_sites": 46,
+          "direct_offsets_checked": 46,
+          "max_read_age": 1,
+          "status": "PASS"
+        },
+        "isl_clock": true,
+        "contract": {
+          "recorded_plan": true,
+          "snapshot_sha256": "eea18634a6795e8ab9e3343028110b936c896e2ed7079b4a98d22be134dacc44",
+          "replay": false
+        },
+        "status": "ACYCLIC"
+      }
+    },
+    "DIA_US_SEC": {
+      "loop": {
+        "mode": "fixed",
+        "scheduler": null,
+        "plan_sha256": "2187a2037dad203ef55bbdb89bd7a9c495e181c8955716085d278d6819fedaf9",
+        "quantities": [
+          "pols_if",
+          "premiums",
+          "annuity_payments",
+          "claims",
+          "commutations",
+          "expenses",
+          "liability_cf",
+          "net_cf"
+        ],
+        "phases": 23,
+        "dense_phases": 0,
+        "max_delay": 1,
+        "rings": 11,
+        "lowered_prefixes": [],
+        "report": {
+          "file": "_mx_prepared_loop.pyx",
+          "sha256": "394a6ac24d39997b9f7905184cb0f88019708da7b57c3a5402b53dbcccd25e92",
+          "status": "CYCLIC",
+          "entries": {
+            "totals": [
+              {
+                "name": "run_projection",
+                "target": "project",
+                "line": 2813
+              }
+            ],
+            "shipped": [
+              {
+                "name": "run_projection",
+                "target": "project",
+                "line": 2832
+              }
+            ]
+          },
+          "projection_loops": [
+            {
+              "line": 2238,
+              "kind": "ForInStatNode",
+              "variable": "tick",
+              "reachable_phases": 23
+            },
+            {
+              "line": 2243,
+              "kind": "ForInStatNode",
+              "variable": "tick",
+              "reachable_phases": 23
+            },
+            {
+              "line": 2248,
+              "kind": "ForInStatNode",
+              "variable": "tick",
+              "reachable_phases": 23
+            }
+          ],
+          "phases_in_loops": 23,
+          "native_functions": 207,
+          "reachable_functions": 205,
+          "unreachable": [
+            "cached_mort_rate_mth_1",
+            "cached_mort_rate_mth_2"
+          ],
+          "reachable_edges": 373,
+          "reachable_pure": 25,
+          "reachable_keyed": 25,
+          "external_leaves": [
+            "divc_d_",
+            "fabs",
+            "floordiv_i_",
+            "ix_",
+            "max",
+            "max_d",
+            "max_i",
+            "memset",
+            "min_d",
+            "min_i",
+            "mod_i_",
+            "pow_d_",
+            "range",
+            "round_n_"
+          ],
+          "recursive_components": [
+            {
+              "functions": [
+                "call_keyed_cum_annuity_pp",
+                "memo_call_keyed_cum_annuity_pp"
+              ],
+              "reachable": true,
+              "path": [
+                "project",
+                "initialize",
+                "lazy_constant_proj_len",
+                "constant_proj_len",
+                "lazy_constant_certain_mths_eff",
+                "constant_certain_mths_eff",
+                "lazy_constant_certain_mths_refund",
+                "constant_certain_mths_refund",
+                "memo_call_keyed_cum_annuity_pp"
+              ],
+              "example": [
+                {
+                  "caller": "memo_call_keyed_cum_annuity_pp",
+                  "callee": "call_keyed_cum_annuity_pp",
+                  "lines": [
+                    1547,
+                    1550
+                  ]
+                },
+                {
+                  "caller": "call_keyed_cum_annuity_pp",
+                  "callee": "memo_call_keyed_cum_annuity_pp",
+                  "lines": [
+                    1541
+                  ]
+                }
+              ]
+            }
+          ],
+          "issues": []
+        },
+        "contract": {
+          "recorded_plan": false
+        },
+        "status": "CYCLIC"
+      },
+      "isl": {
+        "mode": "fixed",
+        "scheduler": "isl",
+        "plan_sha256": "ec526e0af87a95ebe5850891c02e3af04ae21750974c714a25aac28f278e7957",
+        "quantities": [
+          "pols_if",
+          "premiums",
+          "annuity_payments",
+          "claims",
+          "commutations",
+          "expenses",
+          "liability_cf",
+          "net_cf"
+        ],
+        "phases": 23,
+        "dense_phases": 0,
+        "max_delay": 1,
+        "rings": 11,
+        "lowered_prefixes": [
+          "cum_annuity_pp"
+        ],
+        "report": {
+          "file": "_mx_prepared_loop.pyx",
+          "sha256": "dffb40abcdd2c72696607a71ac22897a0f6869cb15bc0aa225d82fb05795e36f",
+          "status": "ACYCLIC",
+          "entries": {
+            "totals": [
+              {
+                "name": "run_projection",
+                "target": "project",
+                "line": 2717
+              }
+            ],
+            "shipped": [
+              {
+                "name": "run_projection",
+                "target": "project",
+                "line": 2736
+              }
+            ]
+          },
+          "projection_loops": [
+            {
+              "line": 2094,
+              "kind": "ForInStatNode",
+              "variable": "_mx_loop_c0",
+              "reachable_phases": 23
+            }
+          ],
+          "phases_in_loops": 23,
+          "native_functions": 205,
+          "reachable_functions": 203,
+          "unreachable": [
+            "cached_mort_rate_mth_1",
+            "cached_mort_rate_mth_2"
+          ],
+          "reachable_edges": 354,
+          "reachable_pure": 25,
+          "reachable_keyed": 27,
+          "external_leaves": [
+            "divc_d_",
+            "fabs",
+            "floordiv_i_",
+            "ix_",
+            "max_d",
+            "max_i",
+            "memset",
+            "min_d",
+            "min_i",
+            "mod_i_",
+            "pow_d_",
+            "range",
+            "round_n_"
+          ],
+          "recursive_components": [],
+          "issues": []
+        },
+        "reads": {
+          "intervals": 39,
+          "same_tick_intervals": 25,
+          "direct_read_sites": 43,
+          "direct_offsets_checked": 41,
+          "max_read_age": 1,
+          "status": "PASS"
+        },
+        "isl_clock": true,
+        "contract": {
+          "recorded_plan": false
+        },
+        "status": "ACYCLIC"
+      }
+    },
+    "FIA_US_SEC": {
+      "loop": {
+        "mode": "fixed",
+        "scheduler": null,
+        "plan_sha256": "9a7c67e462ed84475183c3d1e61352dc38971c67b69d7fc178ef16cd94074aa7",
+        "quantities": [
+          "pols_if",
+          "premiums",
+          "withdrawals",
+          "wd_guar",
+          "wd_excess",
+          "income_payments",
+          "claims_death",
+          "claims_lapse",
+          "claims_maturity",
+          "commissions",
+          "expenses",
+          "premium_taxes",
+          "net_cf"
+        ],
+        "phases": 114,
+        "dense_phases": 0,
+        "max_delay": 11,
+        "rings": 37,
+        "lowered_prefixes": [],
+        "report": {
+          "file": "_mx_prepared_loop.pyx",
+          "sha256": "1eacdb87dd6a5299e6f6b57bbc76eb55cf138d7cfd29fd4d75aa3c2fda9724e2",
+          "status": "ACYCLIC",
+          "entries": {
+            "totals": [
+              {
+                "name": "run_projection",
+                "target": "project",
+                "line": 3564
+              }
+            ],
+            "shipped": [
+              {
+                "name": "run_projection",
+                "target": "project",
+                "line": 3583
+              }
+            ]
+          },
+          "projection_loops": [
+            {
+              "line": 3038,
+              "kind": "ForInStatNode",
+              "variable": "tick",
+              "reachable_phases": 114
+            },
+            {
+              "line": 3043,
+              "kind": "ForInStatNode",
+              "variable": "tick",
+              "reachable_phases": 114
+            },
+            {
+              "line": 3048,
+              "kind": "ForInStatNode",
+              "variable": "tick",
+              "reachable_phases": 114
+            }
+          ],
+          "phases_in_loops": 114,
+          "native_functions": 228,
+          "reachable_functions": 228,
+          "unreachable": [],
+          "reachable_edges": 376,
+          "reachable_pure": 7,
+          "reachable_keyed": 9,
+          "external_leaves": [
+            "divc_d_",
+            "floordiv_i_",
+            "ix_",
+            "max",
+            "max_d",
+            "max_i",
+            "memset",
+            "min_d",
+            "min_i",
+            "mod_i_",
+            "pow_d_",
+            "range"
+          ],
+          "recursive_components": [],
+          "issues": []
+        },
+        "contract": {
+          "recorded_plan": false
+        },
+        "status": "ACYCLIC"
+      },
+      "isl": {
+        "mode": "fixed",
+        "scheduler": "isl",
+        "plan_sha256": "c313c3c4d71f8eb227329a17892536e0b14b21b648b9edacb15778f7fa2072af",
+        "quantities": [
+          "pols_if",
+          "premiums",
+          "withdrawals",
+          "wd_guar",
+          "wd_excess",
+          "income_payments",
+          "claims_death",
+          "claims_lapse",
+          "claims_maturity",
+          "commissions",
+          "expenses",
+          "premium_taxes",
+          "net_cf"
+        ],
+        "phases": 114,
+        "dense_phases": 0,
+        "max_delay": 11,
+        "rings": 37,
+        "lowered_prefixes": [],
+        "report": {
+          "file": "_mx_prepared_loop.pyx",
+          "sha256": "f86075bb362d21fe15444251021fb7ac1ad979a0051a986429ff5688bf0a8384",
+          "status": "ACYCLIC",
+          "entries": {
+            "totals": [
+              {
+                "name": "run_projection",
+                "target": "project",
+                "line": 3061
+              }
+            ],
+            "shipped": [
+              {
+                "name": "run_projection",
+                "target": "project",
+                "line": 3080
+              }
+            ]
+          },
+          "projection_loops": [
+            {
+              "line": 2123,
+              "kind": "ForInStatNode",
+              "variable": "_mx_loop_c0",
+              "reachable_phases": 114
+            }
+          ],
+          "phases_in_loops": 114,
+          "native_functions": 224,
+          "reachable_functions": 224,
+          "unreachable": [],
+          "reachable_edges": 258,
+          "reachable_pure": 7,
+          "reachable_keyed": 9,
+          "external_leaves": [
+            "divc_d_",
+            "floordiv_i_",
+            "ix_",
+            "max_d",
+            "max_i",
+            "memset",
+            "min_d",
+            "min_i",
+            "mod_i_",
+            "pow_d_",
+            "range"
+          ],
+          "recursive_components": [],
+          "issues": []
+        },
+        "reads": {
+          "intervals": 355,
+          "same_tick_intervals": 291,
+          "direct_read_sites": 369,
+          "direct_offsets_checked": 354,
+          "max_read_age": 12,
+          "status": "PASS"
+        },
+        "isl_clock": true,
+        "contract": {
+          "recorded_plan": false
+        },
+        "status": "ACYCLIC"
+      }
+    },
+    "IP_UK_SEC": {
+      "loop": {
+        "mode": "fixed",
+        "scheduler": null,
+        "plan_sha256": "eef2f57068c2ca7a300706340a8300e9df541e06d3c97b566daa31561e704c88",
+        "quantities": [
+          "pols_if",
+          "pols_active",
+          "pols_sick",
+          "premiums",
+          "claims_benefit",
+          "claims_death",
+          "claims_lapse",
+          "expenses",
+          "net_cf"
+        ],
+        "phases": 18,
+        "dense_phases": 1,
+        "max_delay": 0,
+        "rings": 4,
+        "lowered_prefixes": [],
+        "report": {
+          "file": "_mx_prepared_loop.pyx",
+          "sha256": "9372aaa7466ebd7fcb7c68f96e7c8a5457d8f54224afdbabad447bcdc7ad5edd",
+          "status": "ACYCLIC",
+          "entries": {
+            "totals": [
+              {
+                "name": "run_projection",
+                "target": "project",
+                "line": 1297
+              }
+            ],
+            "shipped": [
+              {
+                "name": "run_projection",
+                "target": "project",
+                "line": 1316
+              }
+            ]
+          },
+          "projection_loops": [
+            {
+              "line": 1036,
+              "kind": "ForInStatNode",
+              "variable": "tick",
+              "reachable_phases": 18
+            }
+          ],
+          "phases_in_loops": 18,
+          "native_functions": 94,
+          "reachable_functions": 90,
+          "unreachable": [
+            "bind_input_claim_surv_step",
+            "bind_input_mort_rate_sick_mth",
+            "bind_input_rec_rate_mth",
+            "bind_inputs"
+          ],
+          "reachable_edges": 110,
+          "reachable_pure": 17,
+          "reachable_keyed": 7,
+          "external_leaves": [
+            "divc_d_",
+            "fabs",
+            "floordiv_d_",
+            "floordiv_i_",
+            "ix_",
+            "max_d",
+            "max_i",
+            "memcpy",
+            "memset",
+            "min_d",
+            "min_i",
+            "pow_d_",
+            "range"
+          ],
+          "recursive_components": [],
+          "issues": []
+        },
+        "contract": {
+          "recorded_plan": false
+        },
+        "status": "ACYCLIC"
+      },
+      "isl": {
+        "mode": "fixed",
+        "scheduler": "isl",
+        "plan_sha256": "7658c20fe5a8e5becb34a7c8db92930701d6195d1a2beabfb86ca3a80ee9e156",
+        "quantities": [
+          "pols_if",
+          "pols_active",
+          "pols_sick",
+          "premiums",
+          "claims_benefit",
+          "claims_death",
+          "claims_lapse",
+          "expenses",
+          "net_cf"
+        ],
+        "phases": 18,
+        "dense_phases": 1,
+        "max_delay": 0,
+        "rings": 4,
+        "lowered_prefixes": [],
+        "report": {
+          "file": "_mx_prepared_loop.pyx",
+          "sha256": "99915f7b3e7d8b7ba9976d9116f432d81d654676ba51f9149650a99bd0d5f985",
+          "status": "ACYCLIC",
+          "entries": {
+            "totals": [
+              {
+                "name": "run_projection",
+                "target": "project",
+                "line": 1302
+              }
+            ],
+            "shipped": [
+              {
+                "name": "run_projection",
+                "target": "project",
+                "line": 1321
+              }
+            ]
+          },
+          "projection_loops": [
+            {
+              "line": 1004,
+              "kind": "ForInStatNode",
+              "variable": "_mx_loop_c0",
+              "reachable_phases": 18
+            },
+            {
+              "line": 1013,
+              "kind": "ForInStatNode",
+              "variable": "_mx_loop_c2",
+              "reachable_phases": 1
+            }
+          ],
+          "phases_in_loops": 18,
+          "native_functions": 93,
+          "reachable_functions": 89,
+          "unreachable": [
+            "bind_input_claim_surv_step",
+            "bind_input_mort_rate_sick_mth",
+            "bind_input_rec_rate_mth",
+            "bind_inputs"
+          ],
+          "reachable_edges": 109,
+          "reachable_pure": 17,
+          "reachable_keyed": 7,
+          "external_leaves": [
+            "divc_d_",
+            "fabs",
+            "floordiv_d_",
+            "floordiv_i_",
+            "ix_",
+            "max_d",
+            "max_i",
+            "memcpy",
+            "min_d",
+            "min_i",
+            "pow_d_",
+            "range"
+          ],
+          "recursive_components": [],
+          "issues": []
+        },
+        "reads": {
+          "intervals": 34,
+          "same_tick_intervals": 30,
+          "direct_read_sites": 35,
+          "direct_offsets_checked": 35,
+          "max_read_age": 1,
+          "status": "PASS"
+        },
+        "isl_clock": true,
+        "contract": {
+          "recorded_plan": false
+        },
+        "status": "ACYCLIC"
+      }
+    },
+    "IUL_US_SEC": {
+      "loop": {
+        "mode": "fixed",
+        "scheduler": null,
+        "plan_sha256": "d2439e617d070bbcfa7ac7149f4c446c8d8559eaf33826eecd2f151cd51ae3c8",
+        "quantities": [
+          "pols_if",
+          "premiums",
+          "claims_death",
+          "claims_lapse",
+          "withdrawals",
+          "expenses",
+          "premium_taxes",
+          "net_loan_cf",
+          "net_cf"
+        ],
+        "phases": 168,
+        "dense_phases": 0,
+        "max_delay": 0,
+        "rings": 61,
+        "lowered_prefixes": [],
+        "report": {
+          "file": "_mx_prepared_loop.pyx",
+          "sha256": "23e1e035ac07613bd5a71c4c3ae9ca0bb47017b3d1e21755b52b9989797c0f93",
+          "status": "ACYCLIC",
+          "entries": {
+            "totals": [
+              {
+                "name": "run_projection",
+                "target": "project",
+                "line": 4002
+              }
+            ],
+            "shipped": [
+              {
+                "name": "run_projection",
+                "target": "project",
+                "line": 4021
+              }
+            ]
+          },
+          "projection_loops": [
+            {
+              "line": 3541,
+              "kind": "ForInStatNode",
+              "variable": "tick",
+              "reachable_phases": 168
+            }
+          ],
+          "phases_in_loops": 168,
+          "native_functions": 316,
+          "reachable_functions": 316,
+          "unreachable": [],
+          "reachable_edges": 424,
+          "reachable_pure": 0,
+          "reachable_keyed": 10,
+          "external_leaves": [
+            "divc_d_",
+            "f2i",
+            "fabs",
+            "floordiv_i_",
+            "ix_",
+            "max_d",
+            "max_i",
+            "min_d",
+            "min_i",
+            "mod_i_",
+            "pow_d_",
+            "range"
+          ],
+          "recursive_components": [],
+          "issues": []
+        },
+        "contract": {
+          "recorded_plan": true,
+          "snapshot_sha256": "4a1e1a9bb879b9f2f173f75505892343cac2cc0c8fbdc9ebf401932ae909797b",
+          "replay": true
+        },
+        "status": "ACYCLIC"
+      },
+      "isl": {
+        "mode": "fixed",
+        "scheduler": "isl",
+        "plan_sha256": "96ec10c5d0be2037f2336e7bda097c5df5cb470357e3aedb49c4977b4847084d",
+        "quantities": [
+          "pols_if",
+          "premiums",
+          "claims_death",
+          "claims_lapse",
+          "withdrawals",
+          "expenses",
+          "premium_taxes",
+          "net_loan_cf",
+          "net_cf"
+        ],
+        "phases": 152,
+        "dense_phases": 0,
+        "max_delay": 0,
+        "rings": 59,
+        "lowered_prefixes": [],
+        "report": {
+          "file": "_mx_prepared_loop.pyx",
+          "sha256": "f85253e9c4a6b846ef114c26fe7138c25b167b9e566c9833ad56fef41f7fe16e",
+          "status": "ACYCLIC",
+          "entries": {
+            "totals": [
+              {
+                "name": "run_projection",
+                "target": "project",
+                "line": 3616
+              }
+            ],
+            "shipped": [
+              {
+                "name": "run_projection",
+                "target": "project",
+                "line": 3635
+              }
+            ]
+          },
+          "projection_loops": [
+            {
+              "line": 2810,
+              "kind": "ForInStatNode",
+              "variable": "_mx_loop_c0",
+              "reachable_phases": 152
+            }
+          ],
+          "phases_in_loops": 152,
+          "native_functions": 329,
+          "reachable_functions": 329,
+          "unreachable": [],
+          "reachable_edges": 460,
+          "reachable_pure": 22,
+          "reachable_keyed": 10,
+          "external_leaves": [
+            "divc_d_",
+            "f2i",
+            "fabs",
+            "floordiv_i_",
+            "ix_",
+            "max_d",
+            "max_i",
+            "min_d",
+            "min_i",
+            "mod_i_",
+            "pow_d_",
+            "range"
+          ],
+          "recursive_components": [],
+          "issues": []
+        },
+        "reads": {
+          "intervals": 428,
+          "same_tick_intervals": 343,
+          "direct_read_sites": 433,
+          "direct_offsets_checked": 433,
+          "max_read_age": 12,
+          "status": "PASS"
+        },
+        "isl_clock": true,
+        "contract": {
+          "recorded_plan": true,
+          "snapshot_sha256": "4a1e1a9bb879b9f2f173f75505892343cac2cc0c8fbdc9ebf401932ae909797b",
+          "replay": false
+        },
+        "status": "ACYCLIC"
+      }
+    },
+    "MYGA_US_SEC": {
+      "loop": {
+        "mode": "fixed",
+        "scheduler": null,
+        "plan_sha256": "9a09afec72839f04a5ad0c435fd4d4998ec2aa486064ead0ff00eb60b282d072",
+        "quantities": [
+          "pols_if",
+          "premiums",
+          "withdrawals",
+          "claims_death",
+          "claims_lapse",
+          "claims_annuitization",
+          "claims_maturity",
+          "commissions",
+          "expenses",
+          "premium_taxes",
+          "net_cf"
+        ],
+        "phases": 79,
+        "dense_phases": 0,
+        "max_delay": 0,
+        "rings": 12,
+        "lowered_prefixes": [],
+        "report": {
+          "file": "_mx_prepared_loop.pyx",
+          "sha256": "6b8df1ba8efb463883835ecbf58289694c3e7e7250977f65009d5ae87ac8bbfa",
+          "status": "ACYCLIC",
+          "entries": {
+            "totals": [
+              {
+                "name": "run_projection",
+                "target": "project",
+                "line": 2104
+              }
+            ],
+            "shipped": [
+              {
+                "name": "run_projection",
+                "target": "project",
+                "line": 2123
+              }
+            ]
+          },
+          "projection_loops": [
+            {
+              "line": 1631,
+              "kind": "ForInStatNode",
+              "variable": "tick",
+              "reachable_phases": 79
+            }
+          ],
+          "phases_in_loops": 79,
+          "native_functions": 180,
+          "reachable_functions": 180,
+          "unreachable": [],
+          "reachable_edges": 213,
+          "reachable_pure": 22,
+          "reachable_keyed": 4,
+          "external_leaves": [
+            "divc_d_",
+            "floordiv_i_",
+            "ix_",
+            "max_d",
+            "max_i",
+            "min_d",
+            "min_i",
+            "mod_i_",
+            "pow_d_",
+            "range"
+          ],
+          "recursive_components": [],
+          "issues": []
+        },
+        "contract": {
+          "recorded_plan": false
+        },
+        "status": "ACYCLIC"
+      },
+      "isl": {
+        "mode": "fixed",
+        "scheduler": "isl",
+        "plan_sha256": "48edacc751b0fbbe516388919e0d8738faa7e92d6a000be8d75362f9df4abed2",
+        "quantities": [
+          "pols_if",
+          "premiums",
+          "withdrawals",
+          "claims_death",
+          "claims_lapse",
+          "claims_annuitization",
+          "claims_maturity",
+          "commissions",
+          "expenses",
+          "premium_taxes",
+          "net_cf"
+        ],
+        "phases": 79,
+        "dense_phases": 0,
+        "max_delay": 0,
+        "rings": 12,
+        "lowered_prefixes": [],
+        "report": {
+          "file": "_mx_prepared_loop.pyx",
+          "sha256": "342e90baaf4928f484e146801d57be5884d49b93d5578605e87101952d99c9fd",
+          "status": "ACYCLIC",
+          "entries": {
+            "totals": [
+              {
+                "name": "run_projection",
+                "target": "project",
+                "line": 2124
+              }
+            ],
+            "shipped": [
+              {
+                "name": "run_projection",
+                "target": "project",
+                "line": 2143
+              }
+            ]
+          },
+          "projection_loops": [
+            {
+              "line": 1482,
+              "kind": "ForInStatNode",
+              "variable": "_mx_loop_c0",
+              "reachable_phases": 79
+            }
+          ],
+          "phases_in_loops": 79,
+          "native_functions": 179,
+          "reachable_functions": 179,
+          "unreachable": [],
+          "reachable_edges": 212,
+          "reachable_pure": 22,
+          "reachable_keyed": 4,
+          "external_leaves": [
+            "divc_d_",
+            "floordiv_i_",
+            "ix_",
+            "max_d",
+            "max_i",
+            "min_d",
+            "min_i",
+            "mod_i_",
+            "pow_d_",
+            "range"
+          ],
+          "recursive_components": [],
+          "issues": []
+        },
+        "reads": {
+          "intervals": 187,
+          "same_tick_intervals": 173,
+          "direct_read_sites": 187,
+          "direct_offsets_checked": 187,
+          "max_read_age": 13,
+          "status": "PASS"
+        },
+        "isl_clock": true,
+        "contract": {
+          "recorded_plan": false
+        },
+        "status": "ACYCLIC"
+      }
+    },
+    "PA_UK_SEC": {
+      "loop": {
+        "mode": "fixed",
+        "scheduler": null,
+        "plan_sha256": "36701c0ec1149e8829f88e105999bd8ec70b5b1512795ab496779d1cb90372f8",
+        "quantities": [
+          "pols_if",
+          "annuity_payments",
+          "claims_vp",
+          "claims_prop",
+          "expenses",
+          "liability_cf",
+          "net_cf"
+        ],
+        "phases": 22,
+        "dense_phases": 0,
+        "max_delay": 1,
+        "rings": 9,
+        "lowered_prefixes": [],
+        "report": {
+          "file": "_mx_prepared_loop.pyx",
+          "sha256": "56c02a1d7d7ea3f4ca85d84b8a00b8c232830f17a916a9e0db452330fca383b9",
+          "status": "CYCLIC",
+          "entries": {
+            "totals": [
+              {
+                "name": "run_projection",
+                "target": "project",
+                "line": 2164
+              }
+            ],
+            "shipped": [
+              {
+                "name": "run_projection",
+                "target": "project",
+                "line": 2183
+              }
+            ]
+          },
+          "projection_loops": [
+            {
+              "line": 1754,
+              "kind": "ForInStatNode",
+              "variable": "tick",
+              "reachable_phases": 22
+            },
+            {
+              "line": 1759,
+              "kind": "ForInStatNode",
+              "variable": "tick",
+              "reachable_phases": 22
+            },
+            {
+              "line": 1764,
+              "kind": "ForInStatNode",
+              "variable": "tick",
+              "reachable_phases": 22
+            }
+          ],
+          "phases_in_loops": 22,
+          "native_functions": 161,
+          "reachable_functions": 159,
+          "unreachable": [
+            "cached_mort_rate_mth_1",
+            "cached_mort_rate_mth_2"
+          ],
+          "reachable_edges": 271,
+          "reachable_pure": 27,
+          "reachable_keyed": 15,
+          "external_leaves": [
+            "divc_d_",
+            "floordiv_i_",
+            "ix_",
+            "max",
+            "max_d",
+            "max_i",
+            "memset",
+            "min_d",
+            "mod_i_",
+            "pow_d_",
+            "range"
+          ],
+          "recursive_components": [
+            {
+              "functions": [
+                "call_keyed_annual_income",
+                "call_keyed_annual_income_refusal",
+                "memo_call_keyed_annual_income"
+              ],
+              "reachable": true,
+              "path": [
+                "project",
+                "boundary",
+                "phase_claims_PROP",
+                "memo_call_keyed_annual_income",
+                "call_keyed_annual_income"
+              ],
+              "example": [
+                {
+                  "caller": "call_keyed_annual_income",
+                  "callee": "call_keyed_annual_income_refusal",
+                  "lines": [
+                    1276
+                  ]
+                },
+                {
+                  "caller": "call_keyed_annual_income_refusal",
+                  "callee": "memo_call_keyed_annual_income",
+                  "lines": [
+                    1371,
+                    1380
+                  ]
+                },
+                {
+                  "caller": "memo_call_keyed_annual_income",
+                  "callee": "call_keyed_annual_income",
+                  "lines": [
+                    1282,
+                    1285
+                  ]
+                }
+              ]
+            },
+            {
+              "functions": [
+                "call_keyed_rpi_peak",
+                "memo_call_keyed_rpi_peak"
+              ],
+              "reachable": true,
+              "path": [
+                "project",
+                "boundary",
+                "phase_claims_PROP",
+                "memo_call_keyed_annual_income",
+                "call_keyed_annual_income",
+                "memo_call_keyed_rpi_peak"
+              ],
+              "example": [
+                {
+                  "caller": "memo_call_keyed_rpi_peak",
+                  "callee": "call_keyed_rpi_peak",
+                  "lines": [
+                    1403,
+                    1406
+                  ]
+                },
+                {
+                  "caller": "call_keyed_rpi_peak",
+                  "callee": "memo_call_keyed_rpi_peak",
+                  "lines": [
+                    1398
+                  ]
+                }
+              ]
+            }
+          ],
+          "issues": []
+        },
+        "contract": {
+          "recorded_plan": false
+        },
+        "status": "CYCLIC"
+      },
+      "isl": {
+        "mode": "fixed",
+        "scheduler": "isl",
+        "plan_sha256": "cd46eda95b12db53b66fb82aa2f0fc26cbb237c9da63bfece8a091d6892017ad",
+        "quantities": [
+          "pols_if",
+          "annuity_payments",
+          "claims_vp",
+          "claims_prop",
+          "expenses",
+          "liability_cf",
+          "net_cf"
+        ],
+        "phases": 22,
+        "dense_phases": 0,
+        "max_delay": 1,
+        "rings": 9,
+        "lowered_prefixes": [
+          "rpi_peak",
+          "annual_income"
+        ],
+        "report": {
+          "file": "_mx_prepared_loop.pyx",
+          "sha256": "d81c3727a45cbf095966de1cf36c02635ba1e1c00c314f17188b645363d70ab1",
+          "status": "ACYCLIC",
+          "entries": {
+            "totals": [
+              {
+                "name": "run_projection",
+                "target": "project",
+                "line": 2155
+              }
+            ],
+            "shipped": [
+              {
+                "name": "run_projection",
+                "target": "project",
+                "line": 2174
+              }
+            ]
+          },
+          "projection_loops": [
+            {
+              "line": 1692,
+              "kind": "ForInStatNode",
+              "variable": "_mx_loop_c0",
+              "reachable_phases": 22
+            }
+          ],
+          "phases_in_loops": 22,
+          "native_functions": 163,
+          "reachable_functions": 160,
+          "unreachable": [
+            "cached_mort_rate_mth_1",
+            "cached_mort_rate_mth_2",
+            "call_keyed_annual_income_refusal"
+          ],
+          "reachable_edges": 262,
+          "reachable_pure": 27,
+          "reachable_keyed": 20,
+          "external_leaves": [
+            "divc_d_",
+            "floordiv_i_",
+            "ix_",
+            "max_d",
+            "max_i",
+            "memset",
+            "min_d",
+            "mod_i_",
+            "pow_d_",
+            "range"
+          ],
+          "recursive_components": [],
+          "issues": []
+        },
+        "reads": {
+          "intervals": 46,
+          "same_tick_intervals": 36,
+          "direct_read_sites": 45,
+          "direct_offsets_checked": 41,
+          "max_read_age": 12,
+          "status": "PASS"
+        },
+        "isl_clock": true,
+        "contract": {
+          "recorded_plan": false
+        },
+        "status": "ACYCLIC"
+      }
+    },
+    "RILA_US_SEC": {
+      "loop": {
+        "mode": "fixed",
+        "scheduler": null,
+        "plan_sha256": "7d5ed6867afcf4bf25b35028c68420308a877056385b2a73092a4e2013d249aa",
+        "quantities": [
+          "pols_if",
+          "premiums",
+          "withdrawals",
+          "claims_death",
+          "claims_lapse",
+          "claims_maturity",
+          "expenses",
+          "premium_taxes",
+          "net_cf"
+        ],
+        "phases": 74,
+        "dense_phases": 0,
+        "max_delay": 0,
+        "rings": 11,
+        "lowered_prefixes": [],
+        "report": {
+          "file": "_mx_prepared_loop.pyx",
+          "sha256": "5f539b6c3c239249865ec1719474b21cd85c9c6789c7f2c64bd9f327036acc7c",
+          "status": "ACYCLIC",
+          "entries": {
+            "totals": [
+              {
+                "name": "run_projection",
+                "target": "project",
+                "line": 3377
+              }
+            ],
+            "shipped": [
+              {
+                "name": "run_projection",
+                "target": "project",
+                "line": 3396
+              }
+            ]
+          },
+          "projection_loops": [
+            {
+              "line": 2833,
+              "kind": "ForInStatNode",
+              "variable": "tick",
+              "reachable_phases": 74
+            }
+          ],
+          "phases_in_loops": 74,
+          "native_functions": 262,
+          "reachable_functions": 256,
+          "unreachable": [
+            "cached_cap_solved_at_start",
+            "cached_market_state_DIV_YIELD",
+            "cached_market_state_IMPL_VOL",
+            "cached_market_state_INDEX_LEVEL",
+            "cached_market_state_MVR",
+            "cached_market_state_RISK_FREE"
+          ],
+          "reachable_edges": 411,
+          "reachable_pure": 53,
+          "reachable_keyed": 7,
+          "external_leaves": [
+            "abs_i",
+            "divc_d_",
+            "erf",
+            "exp",
+            "fabs",
+            "floordiv_i_",
+            "ix_",
+            "log",
+            "max_d",
+            "max_i",
+            "min_d",
+            "mod_i_",
+            "pow_d_",
+            "range",
+            "sqrt"
+          ],
+          "recursive_components": [],
+          "issues": []
+        },
+        "contract": {
+          "recorded_plan": true,
+          "snapshot_sha256": "0e8bb015e9aac20c3b9cfe174ee00598ed257571f4dcdfcf6b31fb264f3ac96b",
+          "replay": true
+        },
+        "status": "ACYCLIC"
+      },
+      "isl": {
+        "mode": "fixed",
+        "scheduler": "isl",
+        "plan_sha256": "c296a89c0ad4727836bacbf05805467b9748c6ca824c5fa557f61ab8843ef161",
+        "quantities": [
+          "pols_if",
+          "premiums",
+          "withdrawals",
+          "claims_death",
+          "claims_lapse",
+          "claims_maturity",
+          "expenses",
+          "premium_taxes",
+          "net_cf"
+        ],
+        "phases": 60,
+        "dense_phases": 0,
+        "max_delay": 0,
+        "rings": 8,
+        "lowered_prefixes": [],
+        "report": {
+          "file": "_mx_prepared_loop.pyx",
+          "sha256": "2ebb21c21f55198e4f40058eab1e99dc264c02909e826be9cc9ff12afc8a3904",
+          "status": "ACYCLIC",
+          "entries": {
+            "totals": [
+              {
+                "name": "run_projection",
+                "target": "project",
+                "line": 3558
+              }
+            ],
+            "shipped": [
+              {
+                "name": "run_projection",
+                "target": "project",
+                "line": 3577
+              }
+            ]
+          },
+          "projection_loops": [
+            {
+              "line": 2911,
+              "kind": "ForInStatNode",
+              "variable": "_mx_loop_c0",
+              "reachable_phases": 60
+            }
+          ],
+          "phases_in_loops": 60,
+          "native_functions": 286,
+          "reachable_functions": 280,
+          "unreachable": [
+            "cached_cap_solved_at_start",
+            "cached_market_state_DIV_YIELD",
+            "cached_market_state_IMPL_VOL",
+            "cached_market_state_INDEX_LEVEL",
+            "cached_market_state_MVR",
+            "cached_market_state_RISK_FREE"
+          ],
+          "reachable_edges": 496,
+          "reachable_pure": 64,
+          "reachable_keyed": 7,
+          "external_leaves": [
+            "abs_i",
+            "divc_d_",
+            "erf",
+            "exp",
+            "fabs",
+            "floordiv_i_",
+            "ix_",
+            "log",
+            "max_d",
+            "max_i",
+            "min_d",
+            "mod_i_",
+            "pow_d_",
+            "range",
+            "sqrt"
+          ],
+          "recursive_components": [],
+          "issues": []
+        },
+        "reads": {
+          "intervals": 101,
+          "same_tick_intervals": 91,
+          "direct_read_sites": 109,
+          "direct_offsets_checked": 108,
+          "max_read_age": 11,
+          "status": "PASS"
+        },
+        "isl_clock": true,
+        "contract": {
+          "recorded_plan": true,
+          "snapshot_sha256": "0e8bb015e9aac20c3b9cfe174ee00598ed257571f4dcdfcf6b31fb264f3ac96b",
+          "replay": false
+        },
+        "status": "ACYCLIC"
+      }
+    },
+    "SPIA_US_SEC": {
+      "loop": {
+        "mode": "fixed",
+        "scheduler": null,
+        "plan_sha256": "e94e35a5446ed4507c486aa17cf90db260556ed4c3034349420290515d19c657",
+        "quantities": [
+          "pols_if",
+          "annuity_payments",
+          "claims",
+          "commutations",
+          "expenses",
+          "liability_cf",
+          "net_cf"
+        ],
+        "phases": 19,
+        "dense_phases": 0,
+        "max_delay": 1,
+        "rings": 9,
+        "lowered_prefixes": [],
+        "report": {
+          "file": "_mx_prepared_loop.pyx",
+          "sha256": "62d649c083c279e29451b3f07587a4fd0beb94b53339eb2554cd50a15f1bd6db",
+          "status": "CYCLIC",
+          "entries": {
+            "totals": [
+              {
+                "name": "run_projection",
+                "target": "project",
+                "line": 2013
+              }
+            ],
+            "shipped": [
+              {
+                "name": "run_projection",
+                "target": "project",
+                "line": 2032
+              }
+            ]
+          },
+          "projection_loops": [
+            {
+              "line": 1575,
+              "kind": "ForInStatNode",
+              "variable": "tick",
+              "reachable_phases": 19
+            },
+            {
+              "line": 1580,
+              "kind": "ForInStatNode",
+              "variable": "tick",
+              "reachable_phases": 19
+            },
+            {
+              "line": 1585,
+              "kind": "ForInStatNode",
+              "variable": "tick",
+              "reachable_phases": 19
+            }
+          ],
+          "phases_in_loops": 19,
+          "native_functions": 160,
+          "reachable_functions": 158,
+          "unreachable": [
+            "cached_mort_rate_mth_1",
+            "cached_mort_rate_mth_2"
+          ],
+          "reachable_edges": 265,
+          "reachable_pure": 26,
+          "reachable_keyed": 13,
+          "external_leaves": [
+            "divc_d_",
+            "floordiv_i_",
+            "ix_",
+            "max",
+            "max_d",
+            "max_i",
+            "memset",
+            "min_d",
+            "min_i",
+            "mod_i_",
+            "pow_d_",
+            "range"
+          ],
+          "recursive_components": [
+            {
+              "functions": [
+                "call_keyed_annual_income",
+                "memo_call_keyed_annual_income"
+              ],
+              "reachable": true,
+              "path": [
+                "project",
+                "boundary",
+                "phase_commute_amount",
+                "memo_call_keyed_annuity_pp_sched_pm",
+                "call_keyed_annuity_pp_sched_pm",
+                "memo_call_keyed_annual_income",
+                "call_keyed_annual_income"
+              ],
+              "example": [
+                {
+                  "caller": "call_keyed_annual_income",
+                  "callee": "memo_call_keyed_annual_income",
+                  "lines": [
+                    1251
+                  ]
+                },
+                {
+                  "caller": "memo_call_keyed_annual_income",
+                  "callee": "call_keyed_annual_income",
+                  "lines": [
+                    1256,
+                    1259
+                  ]
+                }
+              ]
+            },
+            {
+              "functions": [
+                "call_keyed_cum_annuity_pp",
+                "memo_call_keyed_cum_annuity_pp"
+              ],
+              "reachable": true,
+              "path": [
+                "project",
+                "boundary",
+                "phase_annuity_pp_paid",
+                "cached_annuity_pp",
+                "call_pure_annuity_pp",
+                "memo_call_keyed_cum_annuity_pp"
+              ],
+              "example": [
+                {
+                  "caller": "memo_call_keyed_cum_annuity_pp",
+                  "callee": "call_keyed_cum_annuity_pp",
+                  "lines": [
+                    1212,
+                    1215
+                  ]
+                },
+                {
+                  "caller": "call_keyed_cum_annuity_pp",
+                  "callee": "memo_call_keyed_cum_annuity_pp",
+                  "lines": [
+                    1207
+                  ]
+                }
+              ]
+            }
+          ],
+          "issues": []
+        },
+        "contract": {
+          "recorded_plan": false
+        },
+        "status": "CYCLIC"
+      },
+      "isl": {
+        "mode": "fixed",
+        "scheduler": "isl",
+        "plan_sha256": "05c8defd8bfc4a015b3c2ca60f71230ada7fc83a7d736177ecc60f3a5e56c089",
+        "quantities": [
+          "pols_if",
+          "annuity_payments",
+          "claims",
+          "commutations",
+          "expenses",
+          "liability_cf",
+          "net_cf"
+        ],
+        "phases": 19,
+        "dense_phases": 0,
+        "max_delay": 1,
+        "rings": 9,
+        "lowered_prefixes": [
+          "annual_income",
+          "cum_annuity_pp"
+        ],
+        "report": {
+          "file": "_mx_prepared_loop.pyx",
+          "sha256": "c88688eeadf0deb2748214e3c852cf96dae3a8b86138fcbc00c33a6a50992277",
+          "status": "ACYCLIC",
+          "entries": {
+            "totals": [
+              {
+                "name": "run_projection",
+                "target": "project",
+                "line": 1958
+              }
+            ],
+            "shipped": [
+              {
+                "name": "run_projection",
+                "target": "project",
+                "line": 1977
+              }
+            ]
+          },
+          "projection_loops": [
+            {
+              "line": 1480,
+              "kind": "ForInStatNode",
+              "variable": "_mx_loop_c0",
+              "reachable_phases": 19
+            }
+          ],
+          "phases_in_loops": 19,
+          "native_functions": 160,
+          "reachable_functions": 158,
+          "unreachable": [
+            "cached_mort_rate_mth_1",
+            "cached_mort_rate_mth_2"
+          ],
+          "reachable_edges": 250,
+          "reachable_pure": 26,
+          "reachable_keyed": 17,
+          "external_leaves": [
+            "divc_d_",
+            "floordiv_i_",
+            "ix_",
+            "max_d",
+            "max_i",
+            "memset",
+            "min_d",
+            "min_i",
+            "mod_i_",
+            "pow_d_",
+            "range"
+          ],
+          "recursive_components": [],
+          "issues": []
+        },
+        "reads": {
+          "intervals": 29,
+          "same_tick_intervals": 20,
+          "direct_read_sites": 29,
+          "direct_offsets_checked": 27,
+          "max_read_age": 1,
+          "status": "PASS"
+        },
+        "isl_clock": true,
+        "contract": {
+          "recorded_plan": false
+        },
+        "status": "ACYCLIC"
+      }
+    },
+    "Term_UK_SEC": {
+      "loop": {
+        "mode": "fixed",
+        "scheduler": null,
+        "plan_sha256": "d8507fe0d51dd228167f854d646e14b283c032034f0927dfeb93306446f28f9e",
+        "quantities": [
+          "pols_if",
+          "premiums",
+          "claims_death",
+          "claims_fib",
+          "claims_lapse",
+          "claim_expenses",
+          "expenses",
+          "commissions",
+          "net_cf"
+        ],
+        "phases": 34,
+        "dense_phases": 0,
+        "max_delay": 0,
+        "rings": 10,
+        "lowered_prefixes": [],
+        "report": {
+          "file": "_mx_prepared_loop.pyx",
+          "sha256": "51b625df686e41e23c3e815aba0d0152464e7a03b80d4c3d41da93176d02f9a5",
+          "status": "ACYCLIC",
+          "entries": {
+            "totals": [
+              {
+                "name": "run_projection",
+                "target": "project",
+                "line": 1334
+              }
+            ],
+            "shipped": [
+              {
+                "name": "run_projection",
+                "target": "project",
+                "line": 1353
+              }
+            ]
+          },
+          "projection_loops": [
+            {
+              "line": 1004,
+              "kind": "ForInStatNode",
+              "variable": "tick",
+              "reachable_phases": 34
+            }
+          ],
+          "phases_in_loops": 34,
+          "native_functions": 115,
+          "reachable_functions": 115,
+          "unreachable": [],
+          "reachable_edges": 142,
+          "reachable_pure": 14,
+          "reachable_keyed": 5,
+          "external_leaves": [
+            "divc_d_",
+            "floordiv_i_",
+            "ix_",
+            "max_d",
+            "max_i",
+            "min_d",
+            "min_i",
+            "mod_i_",
+            "pow_d_",
+            "range"
+          ],
+          "recursive_components": [],
+          "issues": []
+        },
+        "contract": {
+          "recorded_plan": false
+        },
+        "status": "ACYCLIC"
+      },
+      "isl": {
+        "mode": "fixed",
+        "scheduler": "isl",
+        "plan_sha256": "56efbf61d19a687754a610a965d92e45d30b160fcc069bde67476a3caff43951",
+        "quantities": [
+          "pols_if",
+          "premiums",
+          "claims_death",
+          "claims_fib",
+          "claims_lapse",
+          "claim_expenses",
+          "expenses",
+          "commissions",
+          "net_cf"
+        ],
+        "phases": 34,
+        "dense_phases": 0,
+        "max_delay": 0,
+        "rings": 10,
+        "lowered_prefixes": [],
+        "report": {
+          "file": "_mx_prepared_loop.pyx",
+          "sha256": "9abb9c4d1ad6382061c06a659736ae2bc1a231cd5ca3eafba38d4bc7c8d13b66",
+          "status": "ACYCLIC",
+          "entries": {
+            "totals": [
+              {
+                "name": "run_projection",
+                "target": "project",
+                "line": 1345
+              }
+            ],
+            "shipped": [
+              {
+                "name": "run_projection",
+                "target": "project",
+                "line": 1364
+              }
+            ]
+          },
+          "projection_loops": [
+            {
+              "line": 940,
+              "kind": "ForInStatNode",
+              "variable": "_mx_loop_c0",
+              "reachable_phases": 34
+            }
+          ],
+          "phases_in_loops": 34,
+          "native_functions": 114,
+          "reachable_functions": 114,
+          "unreachable": [],
+          "reachable_edges": 141,
+          "reachable_pure": 14,
+          "reachable_keyed": 5,
+          "external_leaves": [
+            "divc_d_",
+            "floordiv_i_",
+            "ix_",
+            "max_d",
+            "max_i",
+            "min_d",
+            "min_i",
+            "mod_i_",
+            "pow_d_",
+            "range"
+          ],
+          "recursive_components": [],
+          "issues": []
+        },
+        "reads": {
+          "intervals": 65,
+          "same_tick_intervals": 49,
+          "direct_read_sites": 67,
+          "direct_offsets_checked": 66,
+          "max_read_age": 7,
+          "status": "PASS"
+        },
+        "isl_clock": true,
+        "contract": {
+          "recorded_plan": false
+        },
+        "status": "ACYCLIC"
+      }
+    },
+    "Term_US_SEC": {
+      "loop": {
+        "mode": "fixed",
+        "scheduler": null,
+        "plan_sha256": "da32dff53726882c84d14fd89f212d5677092d703e0d5cac77fddd519987628f",
+        "quantities": [
+          "pols_if",
+          "premiums",
+          "claims",
+          "commissions",
+          "expenses",
+          "premium_taxes",
+          "conv_credits",
+          "net_cf"
+        ],
+        "phases": 28,
+        "dense_phases": 0,
+        "max_delay": 0,
+        "rings": 4,
+        "lowered_prefixes": [],
+        "report": {
+          "file": "_mx_prepared_loop.pyx",
+          "sha256": "21aabb079b8a8bdc2e4e3e4b3e3233b8e6e1685766642e3a9c8cca954b55f698",
+          "status": "ACYCLIC",
+          "entries": {
+            "totals": [
+              {
+                "name": "run_projection",
+                "target": "project",
+                "line": 796
+              }
+            ],
+            "shipped": [
+              {
+                "name": "run_projection",
+                "target": "project",
+                "line": 815
+              }
+            ]
+          },
+          "projection_loops": [
+            {
+              "line": 591,
+              "kind": "ForInStatNode",
+              "variable": "tick",
+              "reachable_phases": 28
+            }
+          ],
+          "phases_in_loops": 28,
+          "native_functions": 76,
+          "reachable_functions": 73,
+          "unreachable": [
+            "bind_input_mort_rate_mth",
+            "bind_inputs",
+            "cached_mort_rate_mth"
+          ],
+          "reachable_edges": 79,
+          "reachable_pure": 8,
+          "reachable_keyed": 3,
+          "external_leaves": [
+            "divc_d_",
+            "floordiv_i_",
+            "ix_",
+            "max_d",
+            "max_i",
+            "min_d",
+            "mod_i_",
+            "pow_d_",
+            "range"
+          ],
+          "recursive_components": [],
+          "issues": []
+        },
+        "contract": {
+          "recorded_plan": true,
+          "snapshot_sha256": "dbe9d7890344bbf7b5922a36f74d5d99d39c0e464be9e1e5832191a8a1a6d23c",
+          "replay": true
+        },
+        "status": "ACYCLIC"
+      },
+      "isl": {
+        "mode": "fixed",
+        "scheduler": "isl",
+        "plan_sha256": "a7dbde923fe229ff90fe9875c6ba07c51f99a2f25a145cdffe365073c6d3d35a",
+        "quantities": [
+          "pols_if",
+          "premiums",
+          "claims",
+          "commissions",
+          "expenses",
+          "premium_taxes",
+          "conv_credits",
+          "net_cf"
+        ],
+        "phases": 23,
+        "dense_phases": 0,
+        "max_delay": 0,
+        "rings": 3,
+        "lowered_prefixes": [],
+        "report": {
+          "file": "_mx_prepared_loop.pyx",
+          "sha256": "5ecec28d294a67fbaa35c85d674c80e77b962ce588fb087702956af8e76e1318",
+          "status": "ACYCLIC",
+          "entries": {
+            "totals": [
+              {
+                "name": "run_projection",
+                "target": "project",
+                "line": 807
+              }
+            ],
+            "shipped": [
+              {
+                "name": "run_projection",
+                "target": "project",
+                "line": 826
+              }
+            ]
+          },
+          "projection_loops": [
+            {
+              "line": 556,
+              "kind": "ForInStatNode",
+              "variable": "_mx_loop_c0",
+              "reachable_phases": 23
+            }
+          ],
+          "phases_in_loops": 23,
+          "native_functions": 76,
+          "reachable_functions": 72,
+          "unreachable": [
+            "bind_input_mort_rate_mth",
+            "bind_inputs",
+            "cached_lapse_rate_mth",
+            "cached_mort_rate_mth"
+          ],
+          "reachable_edges": 86,
+          "reachable_pure": 13,
+          "reachable_keyed": 3,
+          "external_leaves": [
+            "divc_d_",
+            "floordiv_i_",
+            "ix_",
+            "max_d",
+            "max_i",
+            "min_d",
+            "mod_i_",
+            "pow_d_",
+            "range"
+          ],
+          "recursive_components": [],
+          "issues": []
+        },
+        "reads": {
+          "intervals": 41,
+          "same_tick_intervals": 38,
+          "direct_read_sites": 42,
+          "direct_offsets_checked": 42,
+          "max_read_age": 1,
+          "status": "PASS"
+        },
+        "isl_clock": true,
+        "contract": {
+          "recorded_plan": true,
+          "snapshot_sha256": "dbe9d7890344bbf7b5922a36f74d5d99d39c0e464be9e1e5832191a8a1a6d23c",
+          "replay": false
+        },
+        "status": "ACYCLIC"
+      }
+    },
+    "ULB_UK_SEC": {
+      "loop": {
+        "mode": "fixed",
+        "scheduler": null,
+        "plan_sha256": "59707d4414ef36049cd828bf145201f54b5e8ca91a76d512b337ad52e902c92c",
+        "quantities": [
+          "pols_if",
+          "av_pp",
+          "amc_charges",
+          "gmdb_charges",
+          "further_costs",
+          "tax_provisions",
+          "withdrawals",
+          "claims_death",
+          "claims_surrender",
+          "unit_releases",
+          "death_strain",
+          "expenses",
+          "net_cf"
+        ],
+        "phases": 39,
+        "dense_phases": 0,
+        "max_delay": 0,
+        "rings": 9,
+        "lowered_prefixes": [],
+        "report": {
+          "file": "_mx_prepared_loop.pyx",
+          "sha256": "2eb1d7195a080f0da012a76d13fe8a1f174336e74aee37c8074ed5273a5e7891",
+          "status": "ACYCLIC",
+          "entries": {
+            "totals": [
+              {
+                "name": "run_projection",
+                "target": "project",
+                "line": 1101
+              }
+            ],
+            "shipped": [
+              {
+                "name": "run_projection",
+                "target": "project",
+                "line": 1120
+              }
+            ]
+          },
+          "projection_loops": [
+            {
+              "line": 853,
+              "kind": "ForInStatNode",
+              "variable": "tick",
+              "reachable_phases": 39
+            }
+          ],
+          "phases_in_loops": 39,
+          "native_functions": 106,
+          "reachable_functions": 101,
+          "unreachable": [
+            "bind_input_mort_rate_mth",
+            "bind_input_surr_rate_mth",
+            "bind_inputs",
+            "cached_mort_rate_mth",
+            "cached_surr_rate_mth"
+          ],
+          "reachable_edges": 118,
+          "reachable_pure": 14,
+          "reachable_keyed": 3,
+          "external_leaves": [
+            "floordiv_i_",
+            "ix_",
+            "max_d",
+            "max_i",
+            "memcpy",
+            "min_d",
+            "min_i",
+            "mod_i_",
+            "pow_d_",
+            "range"
+          ],
+          "recursive_components": [],
+          "issues": []
+        },
+        "scan": {
+          "file": "_mx_prepared_scan.pyx",
+          "sha256": "b01eec069a9aae13500dc094d156782f7aff5a3635c805deefe7472c3105141f",
+          "status": "ACYCLIC",
+          "entries": {
+            "first_at_or_below": [
+              {
+                "name": "interior",
+                "target": "interior",
+                "line": 764
+              },
+              {
+                "name": "initialize",
+                "target": "initialize",
+                "line": 759
+              }
+            ]
+          },
+          "projection_loops": [
+            {
+              "line": 758,
+              "kind": "ForInStatNode",
+              "variable": "nd",
+              "reachable_phases": 19
+            },
+            {
+              "line": 761,
+              "kind": "ForInStatNode",
+              "variable": "tick",
+              "reachable_phases": 19
+            }
+          ],
+          "phases_in_loops": 19,
+          "native_functions": 61,
+          "reachable_functions": 58,
+          "unreachable": [
+            "decisions_interior",
+            "project",
+            "report_interior"
+          ],
+          "reachable_edges": 60,
+          "reachable_pure": 6,
+          "reachable_keyed": 2,
+          "external_leaves": [
+            "floordiv_i_",
+            "ix_",
+            "max_d",
+            "max_i",
+            "min_d",
+            "min_i",
+            "mod_i_",
+            "pow_d_",
+            "range"
+          ],
+          "recursive_components": [],
+          "issues": []
+        },
+        "contract": {
+          "recorded_plan": false
+        },
+        "status": "ACYCLIC"
+      },
+      "isl": {
+        "mode": "fixed",
+        "scheduler": "isl",
+        "plan_sha256": "78317c1fc2486edb0cd89a47cda005d7d5318f44e25ebaa13747f9445f15ed1a",
+        "quantities": [
+          "pols_if",
+          "av_pp",
+          "amc_charges",
+          "gmdb_charges",
+          "further_costs",
+          "tax_provisions",
+          "withdrawals",
+          "claims_death",
+          "claims_surrender",
+          "unit_releases",
+          "death_strain",
+          "expenses",
+          "net_cf"
+        ],
+        "phases": 39,
+        "dense_phases": 0,
+        "max_delay": 0,
+        "rings": 9,
+        "lowered_prefixes": [],
+        "report": {
+          "file": "_mx_prepared_loop.pyx",
+          "sha256": "4d89e7a3238239b3e1ea5f67c559a0aa83f65237ee0373b1ec6385b4ba468548",
+          "status": "ACYCLIC",
+          "entries": {
+            "totals": [
+              {
+                "name": "run_projection",
+                "target": "project",
+                "line": 1116
+              }
+            ],
+            "shipped": [
+              {
+                "name": "run_projection",
+                "target": "project",
+                "line": 1135
+              }
+            ]
+          },
+          "projection_loops": [
+            {
+              "line": 786,
+              "kind": "ForInStatNode",
+              "variable": "_mx_loop_c0",
+              "reachable_phases": 39
+            }
+          ],
+          "phases_in_loops": 39,
+          "native_functions": 105,
+          "reachable_functions": 100,
+          "unreachable": [
+            "bind_input_mort_rate_mth",
+            "bind_input_surr_rate_mth",
+            "bind_inputs",
+            "cached_mort_rate_mth",
+            "cached_surr_rate_mth"
+          ],
+          "reachable_edges": 117,
+          "reachable_pure": 14,
+          "reachable_keyed": 3,
+          "external_leaves": [
+            "floordiv_i_",
+            "ix_",
+            "max_d",
+            "max_i",
+            "memcpy",
+            "min_d",
+            "min_i",
+            "mod_i_",
+            "pow_d_",
+            "range"
+          ],
+          "recursive_components": [],
+          "issues": []
+        },
+        "scan": {
+          "file": "_mx_prepared_scan.pyx",
+          "sha256": "17a8c5459623722010a24a3199162e7a3b092d9e2a691cad368f645bdb9ed7e4",
+          "status": "ACYCLIC",
+          "entries": {
+            "first_at_or_below": [
+              {
+                "name": "interior",
+                "target": "interior",
+                "line": 771
+              },
+              {
+                "name": "initialize",
+                "target": "initialize",
+                "line": 766
+              }
+            ]
+          },
+          "projection_loops": [
+            {
+              "line": 765,
+              "kind": "ForInStatNode",
+              "variable": "nd",
+              "reachable_phases": 19
+            },
+            {
+              "line": 768,
+              "kind": "ForInStatNode",
+              "variable": "tick",
+              "reachable_phases": 19
+            }
+          ],
+          "phases_in_loops": 19,
+          "native_functions": 61,
+          "reachable_functions": 58,
+          "unreachable": [
+            "decisions_boundary",
+            "project",
+            "report_boundary"
+          ],
+          "reachable_edges": 60,
+          "reachable_pure": 6,
+          "reachable_keyed": 2,
+          "external_leaves": [
+            "floordiv_i_",
+            "ix_",
+            "max_d",
+            "max_i",
+            "min_d",
+            "min_i",
+            "mod_i_",
+            "pow_d_",
+            "range"
+          ],
+          "recursive_components": [],
+          "issues": []
+        },
+        "reads": {
+          "intervals": 98,
+          "same_tick_intervals": 85,
+          "direct_read_sites": 94,
+          "direct_offsets_checked": 94,
+          "max_read_age": 12,
+          "status": "PASS"
+        },
+        "isl_clock": true,
+        "contract": {
+          "recorded_plan": false
+        },
+        "status": "ACYCLIC"
+      }
+    },
+    "ULSG_US_SEC": {
+      "loop": {
+        "mode": "fixed",
+        "scheduler": null,
+        "plan_sha256": "0d5b8b4020cff1b042b84a2609a5f17a79e63ec34795c7be34a7aa1bee517e95",
+        "quantities": [
+          "pols_if",
+          "premiums",
+          "claims_death",
+          "claims_lapse",
+          "claims_rop",
+          "withdrawals",
+          "expenses",
+          "premium_taxes",
+          "net_cf"
+        ],
+        "phases": 89,
+        "dense_phases": 0,
+        "max_delay": 0,
+        "rings": 24,
+        "lowered_prefixes": [],
+        "report": {
+          "file": "_mx_prepared_loop.pyx",
+          "sha256": "892b91ecf0d4ed03d997557f1005cbd6ebd67b304f629b8b971bf3723598edc0",
+          "status": "ACYCLIC",
+          "entries": {
+            "totals": [
+              {
+                "name": "run_projection",
+                "target": "project",
+                "line": 1843
+              }
+            ],
+            "shipped": [
+              {
+                "name": "run_projection",
+                "target": "project",
+                "line": 1862
+              }
+            ]
+          },
+          "projection_loops": [
+            {
+              "line": 1447,
+              "kind": "ForInStatNode",
+              "variable": "tick",
+              "reachable_phases": 89
+            }
+          ],
+          "phases_in_loops": 89,
+          "native_functions": 171,
+          "reachable_functions": 171,
+          "unreachable": [],
+          "reachable_edges": 175,
+          "reachable_pure": 0,
+          "reachable_keyed": 7,
+          "external_leaves": [
+            "divc_d_",
+            "fabs",
+            "floordiv_i_",
+            "ix_",
+            "max_d",
+            "max_i",
+            "min_d",
+            "min_i",
+            "mod_i_",
+            "pow_d_",
+            "range",
+            "round_n_"
+          ],
+          "recursive_components": [],
+          "issues": []
+        },
+        "contract": {
+          "recorded_plan": false
+        },
+        "status": "ACYCLIC"
+      },
+      "isl": {
+        "mode": "fixed",
+        "scheduler": "isl",
+        "plan_sha256": "fb72191b4b3abfc389990b36fb0be5eef0227d36d58d471e44b9384c23c31914",
+        "quantities": [
+          "pols_if",
+          "premiums",
+          "claims_death",
+          "claims_lapse",
+          "claims_rop",
+          "withdrawals",
+          "expenses",
+          "premium_taxes",
+          "net_cf"
+        ],
+        "phases": 89,
+        "dense_phases": 0,
+        "max_delay": 0,
+        "rings": 24,
+        "lowered_prefixes": [],
+        "report": {
+          "file": "_mx_prepared_loop.pyx",
+          "sha256": "d101e7f80e50590e5c1f5a88e2a8f065bea5484d68bdb1c433b48c4aad3cbfc1",
+          "status": "ACYCLIC",
+          "entries": {
+            "totals": [
+              {
+                "name": "run_projection",
+                "target": "project",
+                "line": 1863
+              }
+            ],
+            "shipped": [
+              {
+                "name": "run_projection",
+                "target": "project",
+                "line": 1882
+              }
+            ]
+          },
+          "projection_loops": [
+            {
+              "line": 1266,
+              "kind": "ForInStatNode",
+              "variable": "_mx_loop_c0",
+              "reachable_phases": 89
+            }
+          ],
+          "phases_in_loops": 89,
+          "native_functions": 170,
+          "reachable_functions": 170,
+          "unreachable": [],
+          "reachable_edges": 174,
+          "reachable_pure": 0,
+          "reachable_keyed": 7,
+          "external_leaves": [
+            "divc_d_",
+            "fabs",
+            "floordiv_i_",
+            "ix_",
+            "max_d",
+            "max_i",
+            "min_d",
+            "min_i",
+            "mod_i_",
+            "pow_d_",
+            "range",
+            "round_n_"
+          ],
+          "recursive_components": [],
+          "issues": []
+        },
+        "reads": {
+          "intervals": 208,
+          "same_tick_intervals": 181,
+          "direct_read_sites": 216,
+          "direct_offsets_checked": 215,
+          "max_read_age": 23,
+          "status": "PASS"
+        },
+        "isl_clock": true,
+        "contract": {
+          "recorded_plan": false
+        },
+        "status": "ACYCLIC"
+      }
+    },
+    "UL_US_SEC": {
+      "loop": {
+        "mode": "fixed",
+        "scheduler": null,
+        "plan_sha256": "51de30ff23d4f050470e7972f402955d52ba1d4bb9efe85f8b378a7018ffbe96",
+        "quantities": [
+          "pols_if",
+          "premiums",
+          "claims_death",
+          "claims_lapse",
+          "withdrawals",
+          "expenses",
+          "premium_taxes",
+          "net_cf"
+        ],
+        "phases": 66,
+        "dense_phases": 0,
+        "max_delay": 0,
+        "rings": 15,
+        "lowered_prefixes": [],
+        "report": {
+          "file": "_mx_prepared_loop.pyx",
+          "sha256": "7bee78987a2d6bb2dcaeda76edf35af968f78d786fbb4b87190b362c4c92422d",
+          "status": "ACYCLIC",
+          "entries": {
+            "totals": [
+              {
+                "name": "run_projection",
+                "target": "project",
+                "line": 1399
+              }
+            ],
+            "shipped": [
+              {
+                "name": "run_projection",
+                "target": "project",
+                "line": 1418
+              }
+            ]
+          },
+          "projection_loops": [
+            {
+              "line": 1075,
+              "kind": "ForInStatNode",
+              "variable": "tick",
+              "reachable_phases": 66
+            }
+          ],
+          "phases_in_loops": 66,
+          "native_functions": 131,
+          "reachable_functions": 131,
+          "unreachable": [],
+          "reachable_edges": 134,
+          "reachable_pure": 0,
+          "reachable_keyed": 5,
+          "external_leaves": [
+            "divc_d_",
+            "f2i",
+            "floordiv_i_",
+            "ix_",
+            "max_d",
+            "max_i",
+            "min_d",
+            "min_i",
+            "mod_i_",
+            "pow_d_",
+            "range"
+          ],
+          "recursive_components": [],
+          "issues": []
+        },
+        "contract": {
+          "recorded_plan": false
+        },
+        "status": "ACYCLIC"
+      },
+      "isl": {
+        "mode": "fixed",
+        "scheduler": "isl",
+        "plan_sha256": "4dd56b2f65052b0fc53800e314580f0a76f55594794187e9b6e507a3ae4af13b",
+        "quantities": [
+          "pols_if",
+          "premiums",
+          "claims_death",
+          "claims_lapse",
+          "withdrawals",
+          "expenses",
+          "premium_taxes",
+          "net_cf"
+        ],
+        "phases": 66,
+        "dense_phases": 0,
+        "max_delay": 0,
+        "rings": 15,
+        "lowered_prefixes": [],
+        "report": {
+          "file": "_mx_prepared_loop.pyx",
+          "sha256": "862910276c64c0bf1419a3d0fd0d9c658e563b67a16dfd51f4ec99b0ba44367f",
+          "status": "ACYCLIC",
+          "entries": {
+            "totals": [
+              {
+                "name": "run_projection",
+                "target": "project",
+                "line": 1410
+              }
+            ],
+            "shipped": [
+              {
+                "name": "run_projection",
+                "target": "project",
+                "line": 1429
+              }
+            ]
+          },
+          "projection_loops": [
+            {
+              "line": 940,
+              "kind": "ForInStatNode",
+              "variable": "_mx_loop_c0",
+              "reachable_phases": 66
+            }
+          ],
+          "phases_in_loops": 66,
+          "native_functions": 130,
+          "reachable_functions": 130,
+          "unreachable": [],
+          "reachable_edges": 133,
+          "reachable_pure": 0,
+          "reachable_keyed": 5,
+          "external_leaves": [
+            "divc_d_",
+            "f2i",
+            "floordiv_i_",
+            "ix_",
+            "max_d",
+            "max_i",
+            "min_d",
+            "min_i",
+            "mod_i_",
+            "pow_d_",
+            "range"
+          ],
+          "recursive_components": [],
+          "issues": []
+        },
+        "reads": {
+          "intervals": 144,
+          "same_tick_intervals": 126,
+          "direct_read_sites": 151,
+          "direct_offsets_checked": 151,
+          "max_read_age": 1,
+          "status": "PASS"
+        },
+        "isl_clock": true,
+        "contract": {
+          "recorded_plan": false
+        },
+        "status": "ACYCLIC"
+      }
+    },
+    "VA_US_SEC": {
+      "loop": {
+        "mode": "fixed",
+        "scheduler": null,
+        "plan_sha256": "d4fe28c6823cdc8f3eaf5604bab331be35b42aa41599e85e3ec4e9b10f102c92",
+        "quantities": [
+          "pols_if",
+          "premiums",
+          "asset_charges",
+          "fees_glwb",
+          "fees_gmdb",
+          "maint_fees",
+          "withdrawals",
+          "glwb_payments",
+          "claims_death",
+          "claims_lapse",
+          "claims_maturity",
+          "expenses",
+          "commissions",
+          "premium_taxes",
+          "net_cf"
+        ],
+        "phases": 145,
+        "dense_phases": 0,
+        "max_delay": 11,
+        "rings": 50,
+        "lowered_prefixes": [],
+        "report": {
+          "file": "_mx_prepared_loop.pyx",
+          "sha256": "cbdd1403a5557976733832d8f250ee97e73e156fdf3097f5d29edbd3f37aa853",
+          "status": "ACYCLIC",
+          "entries": {
+            "totals": [
+              {
+                "name": "run_projection",
+                "target": "project",
+                "line": 3994
+              }
+            ],
+            "shipped": [
+              {
+                "name": "run_projection",
+                "target": "project",
+                "line": 4013
+              }
+            ]
+          },
+          "projection_loops": [
+            {
+              "line": 3387,
+              "kind": "ForInStatNode",
+              "variable": "tick",
+              "reachable_phases": 145
+            }
+          ],
+          "phases_in_loops": 145,
+          "native_functions": 276,
+          "reachable_functions": 275,
+          "unreachable": [
+            "cached_scenario_rate_VIX_SQ"
+          ],
+          "reachable_edges": 356,
+          "reachable_pure": 6,
+          "reachable_keyed": 11,
+          "external_leaves": [
+            "divc_d_",
+            "fabs",
+            "floordiv_d_",
+            "floordiv_i_",
+            "ix_",
+            "max_d",
+            "max_i",
+            "min_d",
+            "min_i",
+            "mod_i_",
+            "pow_d_",
+            "range"
+          ],
+          "recursive_components": [],
+          "issues": []
+        },
+        "contract": {
+          "recorded_plan": false
+        },
+        "status": "ACYCLIC"
+      },
+      "isl": {
+        "mode": "fixed",
+        "scheduler": "isl",
+        "plan_sha256": "218e5a5ffbcbc688d2de2b1eb1c00e81e0dd241f27f1d1e6524521ef905e236c",
+        "quantities": [
+          "pols_if",
+          "premiums",
+          "asset_charges",
+          "fees_glwb",
+          "fees_gmdb",
+          "maint_fees",
+          "withdrawals",
+          "glwb_payments",
+          "claims_death",
+          "claims_lapse",
+          "claims_maturity",
+          "expenses",
+          "commissions",
+          "premium_taxes",
+          "net_cf"
+        ],
+        "phases": 145,
+        "dense_phases": 0,
+        "max_delay": 11,
+        "rings": 50,
+        "lowered_prefixes": [],
+        "report": {
+          "file": "_mx_prepared_loop.pyx",
+          "sha256": "c3e42576fe1832d4c56d50b10be4ce67130592a45cdfce2ace1170d141d2f6f4",
+          "status": "ACYCLIC",
+          "entries": {
+            "totals": [
+              {
+                "name": "run_projection",
+                "target": "project",
+                "line": 3761
+              }
+            ],
+            "shipped": [
+              {
+                "name": "run_projection",
+                "target": "project",
+                "line": 3780
+              }
+            ]
+          },
+          "projection_loops": [
+            {
+              "line": 2610,
+              "kind": "ForInStatNode",
+              "variable": "_mx_loop_c0",
+              "reachable_phases": 145
+            }
+          ],
+          "phases_in_loops": 145,
+          "native_functions": 275,
+          "reachable_functions": 274,
+          "unreachable": [
+            "cached_scenario_rate_VIX_SQ"
+          ],
+          "reachable_edges": 355,
+          "reachable_pure": 6,
+          "reachable_keyed": 11,
+          "external_leaves": [
+            "divc_d_",
+            "fabs",
+            "floordiv_d_",
+            "floordiv_i_",
+            "ix_",
+            "max_d",
+            "max_i",
+            "min_d",
+            "min_i",
+            "mod_i_",
+            "pow_d_",
+            "range"
+          ],
+          "recursive_components": [],
+          "issues": []
+        },
+        "reads": {
+          "intervals": 489,
+          "same_tick_intervals": 388,
+          "direct_read_sites": 510,
+          "direct_offsets_checked": 505,
+          "max_read_age": 12,
+          "status": "PASS"
+        },
+        "isl_clock": true,
+        "contract": {
+          "recorded_plan": false
+        },
+        "status": "ACYCLIC"
+      }
+    },
+    "VUL_US_SEC": {
+      "loop": {
+        "mode": "fixed",
+        "scheduler": null,
+        "plan_sha256": "c4828f9354222facf0e85a48fe922b82246ac91d77468805089ff215ec5a7feb",
+        "quantities": [
+          "pols_if",
+          "premiums",
+          "claims_death",
+          "claims_lapse",
+          "withdrawals",
+          "expenses",
+          "premium_taxes",
+          "net_cf"
+        ],
+        "phases": 79,
+        "dense_phases": 0,
+        "max_delay": 0,
+        "rings": 18,
+        "lowered_prefixes": [],
+        "report": {
+          "file": "_mx_prepared_loop.pyx",
+          "sha256": "a7c3f0ef83d401198ab9b092ee02e48882d52300be40db2b459377da098eea5b",
+          "status": "ACYCLIC",
+          "entries": {
+            "totals": [
+              {
+                "name": "run_projection",
+                "target": "project",
+                "line": 1917
+              }
+            ],
+            "shipped": [
+              {
+                "name": "run_projection",
+                "target": "project",
+                "line": 1936
+              }
+            ]
+          },
+          "projection_loops": [
+            {
+              "line": 1524,
+              "kind": "ForInStatNode",
+              "variable": "tick",
+              "reachable_phases": 79
+            }
+          ],
+          "phases_in_loops": 79,
+          "native_functions": 194,
+          "reachable_functions": 194,
+          "unreachable": [],
+          "reachable_edges": 243,
+          "reachable_pure": 20,
+          "reachable_keyed": 9,
+          "external_leaves": [
+            "divc_d_",
+            "f2i",
+            "floordiv_i_",
+            "ix_",
+            "max_d",
+            "max_i",
+            "min_d",
+            "min_i",
+            "pow_d_",
+            "range"
+          ],
+          "recursive_components": [],
+          "issues": []
+        },
+        "contract": {
+          "recorded_plan": false
+        },
+        "status": "ACYCLIC"
+      },
+      "isl": {
+        "mode": "fixed",
+        "scheduler": "isl",
+        "plan_sha256": "75e37b717f76a721eed3376078401611044fd6e53725d44bde7c1a7a9af2e1b3",
+        "quantities": [
+          "pols_if",
+          "premiums",
+          "claims_death",
+          "claims_lapse",
+          "withdrawals",
+          "expenses",
+          "premium_taxes",
+          "net_cf"
+        ],
+        "phases": 79,
+        "dense_phases": 0,
+        "max_delay": 0,
+        "rings": 18,
+        "lowered_prefixes": [],
+        "report": {
+          "file": "_mx_prepared_loop.pyx",
+          "sha256": "25e7071431caaea65b42f6b787afe5b15b9c8aff7f6d4a656f78696da7a8e7a3",
+          "status": "ACYCLIC",
+          "entries": {
+            "totals": [
+              {
+                "name": "run_projection",
+                "target": "project",
+                "line": 1928
+              }
+            ],
+            "shipped": [
+              {
+                "name": "run_projection",
+                "target": "project",
+                "line": 1947
+              }
+            ]
+          },
+          "projection_loops": [
+            {
+              "line": 1371,
+              "kind": "ForInStatNode",
+              "variable": "_mx_loop_c0",
+              "reachable_phases": 79
+            }
+          ],
+          "phases_in_loops": 79,
+          "native_functions": 193,
+          "reachable_functions": 193,
+          "unreachable": [],
+          "reachable_edges": 242,
+          "reachable_pure": 20,
+          "reachable_keyed": 9,
+          "external_leaves": [
+            "divc_d_",
+            "f2i",
+            "floordiv_i_",
+            "ix_",
+            "max_d",
+            "max_i",
+            "min_d",
+            "min_i",
+            "pow_d_",
+            "range"
+          ],
+          "recursive_components": [],
+          "issues": []
+        },
+        "reads": {
+          "intervals": 166,
+          "same_tick_intervals": 143,
+          "direct_read_sites": 171,
+          "direct_offsets_checked": 171,
+          "max_read_age": 1,
+          "status": "PASS"
+        },
+        "isl_clock": true,
+        "contract": {
+          "recorded_plan": false
+        },
+        "status": "ACYCLIC"
+      }
+    },
+    "WOL_UK_SEC": {
+      "loop": {
+        "mode": "fixed",
+        "scheduler": null,
+        "plan_sha256": "23369a77d2700128e16f9676a2bf756dfeef889cefbd154be0d3cd04dbcea1c6",
+        "quantities": [
+          "pols_if",
+          "pols_pu",
+          "premiums",
+          "claims_death",
+          "claims_death_pu",
+          "claims_lapse",
+          "expenses",
+          "commissions",
+          "net_cf"
+        ],
+        "phases": 32,
+        "dense_phases": 0,
+        "max_delay": 0,
+        "rings": 7,
+        "lowered_prefixes": [],
+        "report": {
+          "file": "_mx_prepared_loop.pyx",
+          "sha256": "1c3adadcc304d20a3835b02802c9c985eb1019a4a919a563d628b18311fe216a",
+          "status": "ACYCLIC",
+          "entries": {
+            "totals": [
+              {
+                "name": "run_projection",
+                "target": "project",
+                "line": 1280
+              }
+            ],
+            "shipped": [
+              {
+                "name": "run_projection",
+                "target": "project",
+                "line": 1299
+              }
+            ]
+          },
+          "projection_loops": [
+            {
+              "line": 1036,
+              "kind": "ForInStatNode",
+              "variable": "tick",
+              "reachable_phases": 32
+            }
+          ],
+          "phases_in_loops": 32,
+          "native_functions": 108,
+          "reachable_functions": 107,
+          "unreachable": [
+            "cached_benefit_pp_PAID_UP"
+          ],
+          "reachable_edges": 154,
+          "reachable_pure": 15,
+          "reachable_keyed": 4,
+          "external_leaves": [
+            "divc_d_",
+            "floordiv_i_",
+            "ix_",
+            "max_d",
+            "max_i",
+            "min_d",
+            "min_i",
+            "mod_i_",
+            "pow_d_",
+            "range"
+          ],
+          "recursive_components": [],
+          "issues": []
+        },
+        "contract": {
+          "recorded_plan": false
+        },
+        "status": "ACYCLIC"
+      },
+      "isl": {
+        "mode": "fixed",
+        "scheduler": "isl",
+        "plan_sha256": "306eca0e307ad65e15ab22972652550e140c75daf7eac575821fa92cce9559a3",
+        "quantities": [
+          "pols_if",
+          "pols_pu",
+          "premiums",
+          "claims_death",
+          "claims_death_pu",
+          "claims_lapse",
+          "expenses",
+          "commissions",
+          "net_cf"
+        ],
+        "phases": 32,
+        "dense_phases": 0,
+        "max_delay": 0,
+        "rings": 7,
+        "lowered_prefixes": [],
+        "report": {
+          "file": "_mx_prepared_loop.pyx",
+          "sha256": "d335f233c7d1cd0d59610e25ee24bc614a961fc67f3f19ff5ebaa2f70a3cf48a",
+          "status": "ACYCLIC",
+          "entries": {
+            "totals": [
+              {
+                "name": "run_projection",
+                "target": "project",
+                "line": 1292
+              }
+            ],
+            "shipped": [
+              {
+                "name": "run_projection",
+                "target": "project",
+                "line": 1311
+              }
+            ]
+          },
+          "projection_loops": [
+            {
+              "line": 985,
+              "kind": "ForInStatNode",
+              "variable": "_mx_loop_c0",
+              "reachable_phases": 32
+            }
+          ],
+          "phases_in_loops": 32,
+          "native_functions": 107,
+          "reachable_functions": 106,
+          "unreachable": [
+            "cached_benefit_pp_PAID_UP"
+          ],
+          "reachable_edges": 153,
+          "reachable_pure": 15,
+          "reachable_keyed": 4,
+          "external_leaves": [
+            "divc_d_",
+            "floordiv_i_",
+            "ix_",
+            "max_d",
+            "max_i",
+            "min_d",
+            "min_i",
+            "mod_i_",
+            "pow_d_",
+            "range"
+          ],
+          "recursive_components": [],
+          "issues": []
+        },
+        "reads": {
+          "intervals": 88,
+          "same_tick_intervals": 71,
+          "direct_read_sites": 83,
+          "direct_offsets_checked": 83,
+          "max_read_age": 12,
+          "status": "PASS"
+        },
+        "isl_clock": true,
+        "contract": {
+          "recorded_plan": false
+        },
+        "status": "ACYCLIC"
+      }
+    },
+    "WP_UK_SEC": {
+      "loop": {
+        "mode": "fixed",
+        "scheduler": null,
+        "plan_sha256": "a77e6457ac0ff74c2dd2fa4e46b02d9c8f2646b0a367f0275902e4121788bc77",
+        "quantities": [
+          "pols_if",
+          "asset_share",
+          "premiums",
+          "claims_death",
+          "claims_surrender",
+          "claims_maturity",
+          "withdrawals",
+          "expenses",
+          "shareholder_transfers",
+          "smoothing_cost",
+          "net_cf"
+        ],
+        "phases": 70,
+        "dense_phases": 0,
+        "max_delay": 0,
+        "rings": 9,
+        "lowered_prefixes": [],
+        "report": {
+          "file": "_mx_prepared_loop.pyx",
+          "sha256": "77e250ab967b857519a31bf2444ef8bbaeebccb78f10b2122a7433771ab9d747",
+          "status": "ACYCLIC",
+          "entries": {
+            "totals": [
+              {
+                "name": "run_projection",
+                "target": "project",
+                "line": 1955
+              }
+            ],
+            "shipped": [
+              {
+                "name": "run_projection",
+                "target": "project",
+                "line": 1974
+              }
+            ]
+          },
+          "projection_loops": [
+            {
+              "line": 1657,
+              "kind": "ForInStatNode",
+              "variable": "tick",
+              "reachable_phases": 70
+            }
+          ],
+          "phases_in_loops": 70,
+          "native_functions": 159,
+          "reachable_functions": 154,
+          "unreachable": [
+            "bind_input_mort_rate_mth",
+            "bind_input_premium_pp",
+            "bind_inputs",
+            "cached_mort_rate_mth",
+            "cached_premium_pp"
+          ],
+          "reachable_edges": 202,
+          "reachable_pure": 8,
+          "reachable_keyed": 8,
+          "external_leaves": [
+            "divc_d_",
+            "fabs",
+            "floordiv_i_",
+            "ix_",
+            "max_d",
+            "max_i",
+            "memcpy",
+            "min_d",
+            "min_i",
+            "mod_i_",
+            "pow_d_",
+            "range"
+          ],
+          "recursive_components": [],
+          "issues": []
+        },
+        "scan": {
+          "file": "_mx_prepared_scan.pyx",
+          "sha256": "6c303abd98ff1fb110cd8b81818f0f43c59db94ce655d05200fef7f0eb10862e",
+          "status": "ACYCLIC",
+          "entries": {
+            "first_at_or_below": [
+              {
+                "name": "interior",
+                "target": "interior",
+                "line": 923
+              },
+              {
+                "name": "initialize",
+                "target": "initialize",
+                "line": 918
+              }
+            ]
+          },
+          "projection_loops": [
+            {
+              "line": 917,
+              "kind": "ForInStatNode",
+              "variable": "nd",
+              "reachable_phases": 14
+            },
+            {
+              "line": 920,
+              "kind": "ForInStatNode",
+              "variable": "tick",
+              "reachable_phases": 14
+            }
+          ],
+          "phases_in_loops": 14,
+          "native_functions": 52,
+          "reachable_functions": 49,
+          "unreachable": [
+            "decisions_interior",
+            "project",
+            "report_interior"
+          ],
+          "reachable_edges": 61,
+          "reachable_pure": 3,
+          "reachable_keyed": 3,
+          "external_leaves": [
+            "divc_d_",
+            "floordiv_i_",
+            "max_d",
+            "max_i",
+            "min_d",
+            "min_i",
+            "mod_i_",
+            "pow_d_",
+            "range"
+          ],
+          "recursive_components": [],
+          "issues": []
+        },
+        "contract": {
+          "recorded_plan": false
+        },
+        "status": "ACYCLIC"
+      },
+      "isl": {
+        "mode": "fixed",
+        "scheduler": "isl",
+        "plan_sha256": "34b43c5c674c4b0072311bbbf125ee8908090ede02ef5dc4027274ac8786827b",
+        "quantities": [
+          "pols_if",
+          "asset_share",
+          "premiums",
+          "claims_death",
+          "claims_surrender",
+          "claims_maturity",
+          "withdrawals",
+          "expenses",
+          "shareholder_transfers",
+          "smoothing_cost",
+          "net_cf"
+        ],
+        "phases": 70,
+        "dense_phases": 0,
+        "max_delay": 0,
+        "rings": 9,
+        "lowered_prefixes": [],
+        "report": {
+          "file": "_mx_prepared_loop.pyx",
+          "sha256": "768faa42464f0f58d098280e40ead1b57ca9b283de4a7d67d4d13a92165ccd8d",
+          "status": "ACYCLIC",
+          "entries": {
+            "totals": [
+              {
+                "name": "run_projection",
+                "target": "project",
+                "line": 1970
+              }
+            ],
+            "shipped": [
+              {
+                "name": "run_projection",
+                "target": "project",
+                "line": 1989
+              }
+            ]
+          },
+          "projection_loops": [
+            {
+              "line": 1543,
+              "kind": "ForInStatNode",
+              "variable": "_mx_loop_c0",
+              "reachable_phases": 70
+            }
+          ],
+          "phases_in_loops": 70,
+          "native_functions": 158,
+          "reachable_functions": 153,
+          "unreachable": [
+            "bind_input_mort_rate_mth",
+            "bind_input_premium_pp",
+            "bind_inputs",
+            "cached_mort_rate_mth",
+            "cached_premium_pp"
+          ],
+          "reachable_edges": 201,
+          "reachable_pure": 8,
+          "reachable_keyed": 8,
+          "external_leaves": [
+            "divc_d_",
+            "fabs",
+            "floordiv_i_",
+            "ix_",
+            "max_d",
+            "max_i",
+            "memcpy",
+            "min_d",
+            "min_i",
+            "mod_i_",
+            "pow_d_",
+            "range"
+          ],
+          "recursive_components": [],
+          "issues": []
+        },
+        "scan": {
+          "file": "_mx_prepared_scan.pyx",
+          "sha256": "d6730dbccb192f155665aef828eb3d1263387b63ec37e1995f188885efd4331c",
+          "status": "ACYCLIC",
+          "entries": {
+            "first_at_or_below": [
+              {
+                "name": "interior",
+                "target": "interior",
+                "line": 931
+              },
+              {
+                "name": "initialize",
+                "target": "initialize",
+                "line": 926
+              }
+            ]
+          },
+          "projection_loops": [
+            {
+              "line": 925,
+              "kind": "ForInStatNode",
+              "variable": "nd",
+              "reachable_phases": 14
+            },
+            {
+              "line": 928,
+              "kind": "ForInStatNode",
+              "variable": "tick",
+              "reachable_phases": 14
+            }
+          ],
+          "phases_in_loops": 14,
+          "native_functions": 52,
+          "reachable_functions": 49,
+          "unreachable": [
+            "decisions_boundary",
+            "project",
+            "report_boundary"
+          ],
+          "reachable_edges": 61,
+          "reachable_pure": 3,
+          "reachable_keyed": 3,
+          "external_leaves": [
+            "divc_d_",
+            "floordiv_i_",
+            "max_d",
+            "max_i",
+            "min_d",
+            "min_i",
+            "mod_i_",
+            "pow_d_",
+            "range"
+          ],
+          "recursive_components": [],
+          "issues": []
+        },
+        "reads": {
+          "intervals": 214,
+          "same_tick_intervals": 184,
+          "direct_read_sites": 207,
+          "direct_offsets_checked": 207,
+          "max_read_age": 12,
+          "status": "PASS"
+        },
+        "isl_clock": true,
+        "contract": {
+          "recorded_plan": false
+        },
+        "status": "ACYCLIC"
+      }
+    },
+    "WholeLife_US_SEC": {
+      "loop": {
+        "mode": "fixed",
+        "scheduler": null,
+        "plan_sha256": "60ca54d9425977e6c5118ce1859d30a74dfa9aada2d9121d6b7aaf62f5737cb9",
+        "quantities": [
+          "pols_if",
+          "premiums",
+          "rider_premiums",
+          "expenses",
+          "premium_taxes",
+          "claims_death",
+          "claims_lapse",
+          "claims_maturity",
+          "div_cash_paid",
+          "loan_draws",
+          "net_cf",
+          "liability_cf"
+        ],
+        "phases": 69,
+        "dense_phases": 0,
+        "max_delay": 0,
+        "rings": 9,
+        "lowered_prefixes": [],
+        "report": {
+          "file": "_mx_prepared_loop.pyx",
+          "sha256": "5ff66541f08c430cef10ed4106918d61b590415678e02ea2973dd2afed233df5",
+          "status": "ACYCLIC",
+          "entries": {
+            "totals": [
+              {
+                "name": "run_projection",
+                "target": "project",
+                "line": 1490
+              }
+            ],
+            "shipped": [
+              {
+                "name": "run_projection",
+                "target": "project",
+                "line": 1509
+              }
+            ]
+          },
+          "projection_loops": [
+            {
+              "line": 1122,
+              "kind": "ForInStatNode",
+              "variable": "tick",
+              "reachable_phases": 69
+            }
+          ],
+          "phases_in_loops": 69,
+          "native_functions": 138,
+          "reachable_functions": 138,
+          "unreachable": [],
+          "reachable_edges": 166,
+          "reachable_pure": 16,
+          "reachable_keyed": 3,
+          "external_leaves": [
+            "divc_d_",
+            "floordiv_i_",
+            "ix_",
+            "max_d",
+            "max_i",
+            "min_d",
+            "min_i",
+            "mod_i_",
+            "pow_d_",
+            "range",
+            "round_n_"
+          ],
+          "recursive_components": [],
+          "issues": []
+        },
+        "contract": {
+          "recorded_plan": false
+        },
+        "status": "ACYCLIC"
+      },
+      "isl": {
+        "mode": "fixed",
+        "scheduler": "isl",
+        "plan_sha256": "242f08631297a0cbd88b9b669e718fdf007730f7b9ffedba5344ccf21f5e716b",
+        "quantities": [
+          "pols_if",
+          "premiums",
+          "rider_premiums",
+          "expenses",
+          "premium_taxes",
+          "claims_death",
+          "claims_lapse",
+          "claims_maturity",
+          "div_cash_paid",
+          "loan_draws",
+          "net_cf",
+          "liability_cf"
+        ],
+        "phases": 69,
+        "dense_phases": 0,
+        "max_delay": 0,
+        "rings": 9,
+        "lowered_prefixes": [],
+        "report": {
+          "file": "_mx_prepared_loop.pyx",
+          "sha256": "7534e2a1e5008be88a758710940bb136e16e5e95c8162f6ff3ac28291e7d9861",
+          "status": "ACYCLIC",
+          "entries": {
+            "totals": [
+              {
+                "name": "run_projection",
+                "target": "project",
+                "line": 1508
+              }
+            ],
+            "shipped": [
+              {
+                "name": "run_projection",
+                "target": "project",
+                "line": 1527
+              }
+            ]
+          },
+          "projection_loops": [
+            {
+              "line": 994,
+              "kind": "ForInStatNode",
+              "variable": "_mx_loop_c0",
+              "reachable_phases": 69
+            }
+          ],
+          "phases_in_loops": 69,
+          "native_functions": 137,
+          "reachable_functions": 137,
+          "unreachable": [],
+          "reachable_edges": 165,
+          "reachable_pure": 16,
+          "reachable_keyed": 3,
+          "external_leaves": [
+            "divc_d_",
+            "floordiv_i_",
+            "ix_",
+            "max_d",
+            "max_i",
+            "min_d",
+            "min_i",
+            "mod_i_",
+            "pow_d_",
+            "range",
+            "round_n_"
+          ],
+          "recursive_components": [],
+          "issues": []
+        },
+        "reads": {
+          "intervals": 167,
+          "same_tick_intervals": 152,
+          "direct_read_sites": 171,
+          "direct_offsets_checked": 169,
+          "max_read_age": 12,
+          "status": "PASS"
+        },
+        "isl_clock": true,
+        "contract": {
+          "recorded_plan": false
+        },
+        "status": "ACYCLIC"
+      }
+    }
+  }
+}
