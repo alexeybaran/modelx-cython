@@ -757,7 +757,7 @@ class Reads:
                         raise self.error(node, "A stateful operation must have a single call site")
                     self.graph.effect_sites[name] = self.cell, domain
                 args = [self.expr(arg, domain, locals_) for arg in node.args]
-                return f"self.{ident}({', '.join(args)})"
+                return f"_operation_value(self.{ident}({', '.join(args)}), {name!r}, {spec['type']!r})"
             name = self.input_name(node.func)
             if name is not None and not node.args and not self.graph.inputs[name].bounds:
                 return self.index(node, self.graph.inputs[name], [], domain, locals_)

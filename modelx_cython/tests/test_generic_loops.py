@@ -271,6 +271,18 @@ np.testing.assert_array_equal(empty_book['portfolio'], np.zeros(mx_model.Data.N)
 np.testing.assert_array_equal(empty_book['binding'], np.zeros(mx_model.Data.N, dtype=np.int64))
 report.close()
 assert not any(report.memory_stats().values())
+mx_model.Data.make_trade = lambda: (lambda t: "invalid")
+failure = PreparedReport(mx_model)
+try:
+    failure.run()
+except TypeError as exc:
+    assert "must return a f64 scalar" in str(exc)
+else:
+    raise AssertionError("an invalid operation result was accepted")
+mx_model.Data.make_trade = make_trade
+failure.rebind()
+np.testing.assert_array_equal(failure.run()['inventory'], first['inventory'])
+failure.close()
 """
     subprocess.run([sys.executable, "-c", script], check=True, cwd=tmp_path)
 

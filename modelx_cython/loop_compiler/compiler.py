@@ -221,7 +221,8 @@ from threading import RLock
 import numpy as np
 
 from modelx_cython.loop_compiler.runtime import (
-    bind as _bind, bind_value as _bind_value, parameter as _parameter, resolve as _resolve, selection as _selection, size as _size,
+    bind as _bind, bind_value as _bind_value, operation_value as _operation_value,
+    parameter as _parameter, resolve as _resolve, selection as _selection, size as _size,
 )
 
 """ + self.workspace() + "\n\n" + f"_PLAN = {json.dumps(self.plan, sort_keys=True)!r}\n" + """

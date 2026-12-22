@@ -62,6 +62,20 @@ def bind_value(value, source, shape, dtype, limits=None):
     return snapshot
 
 
+def operation_value(value, name, kind):
+    """Validate the scalar result promised by a declared runtime operation."""
+    if kind == "bool" and isinstance(value, (bool, np.bool_)):
+        return bool(value)
+    if kind == "i64" and isinstance(value, (int, np.integer)) and not isinstance(value, (bool, np.bool_)):
+        result = operator.index(value)
+        if not -2**63 <= result < 2**63:
+            raise OverflowError(f"Operation {name!r} result exceeds int64")
+        return result
+    if kind == "f64" and isinstance(value, (int, float, np.integer, np.floating)):
+        return float(value)
+    raise TypeError(f"Operation {name!r} must return a {kind} scalar")
+
+
 def selection(value, extent, start=0):
     if not start <= value < extent:
         raise IndexError(f"Output index {value} is outside {start} <= index < {extent}")
