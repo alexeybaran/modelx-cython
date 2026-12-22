@@ -257,6 +257,18 @@ mx_model.Data.S = saved_S
 report.rebind()
 assert (report.run()['portfolio'][1:] > first['portfolio'][1:]).all()
 np.testing.assert_array_equal(first['portfolio'], expected['portfolio'])
+from types import SimpleNamespace
+data_only = SimpleNamespace(Data=mx_model.Data)
+detached = PreparedReport(data_only)
+for name, value in report.run().items():
+    np.testing.assert_array_equal(detached.run()[name], value)
+detached.close()
+mx_model.Data.P = 0
+report.rebind()
+empty_book = report.run()
+assert empty_book['valuation'].shape == (0, mx_model.Data.D, mx_model.Data.S)
+np.testing.assert_array_equal(empty_book['portfolio'], np.zeros(mx_model.Data.N))
+np.testing.assert_array_equal(empty_book['binding'], np.zeros(mx_model.Data.N, dtype=np.int64))
 report.close()
 assert not any(report.memory_stats().values())
 """
