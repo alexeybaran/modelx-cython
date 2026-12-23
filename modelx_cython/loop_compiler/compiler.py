@@ -10,6 +10,7 @@ from textwrap import indent
 from modelx_cython._isl import LOOP_PREFIX, iterators, render
 
 from .frontend import Frontend
+from .ir import Cell
 from .scheduling import schedule
 from .symbolic import extent
 
@@ -51,24 +52,40 @@ class Emitter:
     def params(self, text):
         return re.sub(r"\b_n[0-9]+\b", lambda m: "self." + m[0], text)
 
+    def storage_type(self, cell):
+        if cell.name in self.graph.object_cells:
+            return "object", "object"
+        return _TYPES[cell.dtype]
+
+    def result_type(self, cell):
+        return self.storage_type(cell)[0]
+
     def accessor(self, tensor, slots=None):
-        ctype, _ = _TYPES[tensor.dtype]
-        if tensor.dtype == "bool":
-            ctype = "bint"
+        is_cell = isinstance(tensor, Cell)
+        ctype = self.result_type(tensor) if is_cell else _TYPES[tensor.dtype][0]
+        if tensor.dtype == "bool" and ctype != "object":
+            ctype = "bint" if is_cell else "object"
         args = [f"i{i}" for i in range(len(tensor.bounds))]
         signature = ", ".join(["self"] + [f"Py_ssize_t {arg}" for arg in args])
-        offset = self.params(tensor.offset(args, slots))
-        return f"    cdef {ctype} _read_{tensor.identifier}({signature}) except *:\n        return self._value_{tensor.identifier}[{offset}]"
+        if is_cell and tensor.name in self.graph.deferred:
+            value = f"self._eval_{tensor.identifier}({', '.join(args)})"
+        else:
+            offset = self.params(tensor.offset(args, slots))
+            value = f"self._value_{tensor.identifier}[{offset}]"
+            if tensor.dtype == "bool" and not is_cell:
+                value = f"_boolean_scalar({value})"
+        return f"    cdef {ctype} _read_{tensor.identifier}({signature}) except *:\n        return {value}"
 
     def operation(self, call):
         cell = self.by_id[call["name"]]
         args = call["args"]
-        kind, _ = _TYPES[cell.dtype]
+        kind = self.result_type(cell)
         result = f"_result_{kind.replace(' ', '_')}"
         ident = cell.identifier
         yield f"{result} = self._eval_{ident}({', '.join(args)})"
-        address = self.params(cell.offset(args, self.slots[ident]))
-        yield f"self._value_{ident}[{address}] = {result}"
+        if cell.name not in self.graph.deferred:
+            address = self.params(cell.offset(args, self.slots[ident]))
+            yield f"self._value_{ident}[{address}] = {result}"
         for out in self.graph.outputs:
             if out.cell is not cell:
                 continue
@@ -82,10 +99,12 @@ class Emitter:
                 offset = f"({offset} * {self.params(bound)} + ({value}))"
             if checks:
                 yield f"if {' and '.join(checks)}:"
-            yield ("    " if checks else "") + f"{key}[{offset}] = {result}"
+            value = f"bool({result})" if out.cell.dtype == "bool" and kind == "object" else result
+            yield ("    " if checks else "") + f"{key}[{offset}] = {value}"
 
     def workspace(self):
         graph = self.graph
+        stored = [cell for cell in self.cells if cell.name not in graph.deferred]
         lines = ["cdef class _Workspace:", "    cdef public object input_bytes, workspace_bytes, cache_bytes"]
         if self.reusable:
             lines += ["    cdef bint _cached", "    cdef dict _cached_outputs"]
@@ -98,10 +117,12 @@ class Emitter:
                      for name, spec in graph.operations.values() if spec.get("factory"))
         lines.extend(f"    cdef object _default_{tensor.identifier}"
                      for tensor in self.trial_inputs.values())
-        for tensor in self.inputs + self.cells:
+        for tensor in self.inputs:
             kind, _ = _TYPES[tensor.dtype]
-            modifier = "const " if tensor in self.inputs else ""
-            lines.append(f"    cdef {modifier}{kind}[::1] _value_{tensor.identifier}")
+            lines.append(f"    cdef const {kind}[::1] _value_{tensor.identifier}")
+        for cell in stored:
+            kind, _ = self.storage_type(cell)
+            lines.append(f"    cdef {kind}[::1] _value_{cell.identifier}")
         lines.append("    def __init__(self, model):")
         init = ["self.input_bytes = 0", "self.workspace_bytes = 0", "self.cache_bytes = 0"]
         if self.reusable:
@@ -111,10 +132,11 @@ class Emitter:
         for condition in graph.preconditions:
             init += [f"if not ({self.params(condition)}):",
                      f"    raise ValueError({('Report parameter constraint failed: ' + condition)!r})"]
-        for cell in self.cells:
+        for cell in stored:
             shape = self.params(_tuple(cell.allocation_widths(self.slots[cell.identifier])))
             init.append(f"_length_{cell.identifier} = _size({shape})")
-            itemsize = 1 if cell.dtype == "bool" else 8
+            kind, _ = self.storage_type(cell)
+            itemsize = "np.dtype(object).itemsize" if kind == "object" else (1 if cell.dtype == "bool" else 8)
             init.append(f"self.workspace_bytes += {itemsize} * _length_{cell.identifier}")
         reserved_cache = []
         for out in self.cached_outputs:
@@ -132,13 +154,14 @@ class Emitter:
             _, dtype = _TYPES[tensor.dtype]
             shape = self.params(_tuple(tensor.bounds))
             limits = self.input_ranges.get(tensor.identifier)
-            init.append(f"owner = _bind(model, {tensor.source!r}, {shape}, {dtype!r}, {limits!r})")
+            init.append(f"owner = _bind(model, {tensor.source!r}, {shape}, {dtype!r}, {limits!r}, "
+                        f"boolean_provenance={tensor.dtype == 'bool'})")
             init.append(f"self._value_{tensor.identifier} = owner")
             init.append("self.input_bytes += owner.nbytes")
             if tensor in self.trial_inputs.values():
                 init.append(f"self._default_{tensor.identifier} = owner")
-        for cell in self.cells:
-            _, dtype = _TYPES[cell.dtype]
+        for cell in stored:
+            _, dtype = self.storage_type(cell)
             init.append(f"owner = np.empty(_length_{cell.identifier}, dtype={dtype!r})")
             init.append(f"self._value_{cell.identifier} = owner")
         for out in graph.outputs:
@@ -153,13 +176,13 @@ class Emitter:
         for tensor in self.inputs:
             lines.append(self.accessor(tensor))
         for cell in self.cells:
-            lines.append(self.accessor(cell, self.slots[cell.identifier]))
-            kind, _ = _TYPES[cell.dtype]
+            lines.append(self.accessor(cell, self.slots.get(cell.identifier)))
+            kind = self.result_type(cell)
             args = ", ".join(["self"] + [f"Py_ssize_t v_{arg}" for arg in cell.args])
             lines.append(f"    cdef {kind} _eval_{cell.identifier}({args}) except *:")
             locals_ = [f"cdef object v_{name}" for name in sorted(cell.locals)]
             native = cell.native or ["return 0"]
-            if cell.dtype == "bool":
+            if cell.dtype == "bool" and kind != "object":
                 native = [line.replace("return ", "return bool(", 1) + ")"
                           if line.lstrip().startswith("return ") else line for line in native]
             lines.append(_interior(locals_ + native, 2))
@@ -174,7 +197,8 @@ class Emitter:
             _, dtype = _TYPES[tensor.dtype]
             limits = self.input_ranges.get(ident)
             begin.extend([f"if {name!r} in trial:",
-                          f"    self._value_{ident} = _bind_value(trial[{name!r}], {name!r}, (), {dtype!r}, {limits!r})"])
+                          f"    self._value_{ident} = _bind_value(trial[{name!r}], {name!r}, (), {dtype!r}, {limits!r}, "
+                          f"boolean_provenance={tensor.dtype == 'bool'})"])
             cleanup.append(f"self._value_{ident} = self._default_{ident}")
         for name, spec in graph.operations.values():
             if spec.get("factory"):
@@ -197,6 +221,8 @@ class Emitter:
         run = [f"cdef Py_ssize_t {iterator}" for iterator in sorted(iterator_names)]
         run.extend(f"cdef Py_ssize_t {LOOP_PREFIX}{symbol}" for symbol in graph.symbols.values())
         run.extend(f"cdef {kind} _result_{kind.replace(' ', '_')}" for kind, _ in _TYPES.values())
+        if graph.object_cells:
+            run.append("cdef object _result_object")
         run.extend(f"{LOOP_PREFIX}{symbol} = self.{symbol}" for symbol in graph.symbols.values())
         returns = []
         for out in graph.outputs:
@@ -235,7 +261,8 @@ from threading import RLock
 import numpy as np
 
 from modelx_cython.loop_compiler.runtime import (
-    bind as _bind, bind_value as _bind_value, check_workspace_budget as _check_workspace_budget,
+    bind as _bind, bind_value as _bind_value, boolean_scalar as _boolean_scalar,
+    check_workspace_budget as _check_workspace_budget,
     operation_instance as _operation_instance, operation_value as _operation_value,
     parameter as _parameter, resolve as _resolve, selection as _selection, size as _size,
 )
@@ -306,7 +333,7 @@ def stage_generic_report(model_path, units, options):
                 statements={cell.identifier: cell.name for cell in graph.cells.values()},
                 sources={cell.identifier: cell.location for cell in graph.cells.values()},
                 source_sha256={unit.fqname: hashlib.sha256(unit.source.encode()).hexdigest() for unit in units},
-                accesses=graph.accesses,
+                accesses=graph.accesses, object_cells=sorted(graph.object_cells),
                 outputs=[dict(name=out.name, cell=out.cell.name, at=out.at) for out in graph.outputs],
                 inputs={name: dict(source=tensor.source, type=tensor.dtype, shape=tensor.bounds,
                                    range=graph.input_ranges.get(name), trial=name in graph.trial_inputs)

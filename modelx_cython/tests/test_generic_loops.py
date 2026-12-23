@@ -354,11 +354,14 @@ def test_runtime_guard_does_not_speculate_a_failing_cell(tmp_path):
         space.new_cells("amount", "def amount(t): return part(t) if allow else 0.0")
         model.export(tmp_path / "Conditional")
     export = tmp_path / "Conditional"
-    with pytest.raises(CompileError, match="runtime guard may skip"):
-        stage_generic_report(export, _units(export), dict(
-            axes={"t": 6}, outputs={"v": "Projection.amount"},
-            inputs={"allow": {"source": "Projection.allow", "type": "bool"}},
-        ))
+    stage_generic_report(export, _units(export), dict(
+        axes={"t": 6}, outputs={"v": "Projection.amount"},
+        inputs={"allow": {"source": "Projection.allow", "type": "bool"}},
+    ))
+    plan = json.loads((export / "_mx_prepared_plan.json").read_text())
+    assert plan["deferred"] == ["Projection.part"]
+    assert set(plan["storage"]) == {key for key, name in plan["statements"].items()
+                                    if name == "Projection.amount"}
 
 
 @pytest.mark.parametrize("reducer, seed", [("min", "5.0"), ("max", "0.0"), ("or", "False"), ("and", "True")])

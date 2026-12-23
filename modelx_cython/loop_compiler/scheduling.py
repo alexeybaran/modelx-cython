@@ -82,15 +82,18 @@ def _storage(graph, cells, order, deps, retained):
 
 
 def schedule(graph):
-    cells = list(graph.cells.values())
+    cells = [cell for cell in graph.cells.values() if cell.name not in graph.unscheduled]
     domain = _union(graph, (cell.domain for cell in cells))
+    stored_cells = [cell for cell in cells if cell.name not in graph.deferred]
+    materialized = _union(graph, (cell.domain for cell in stored_cells))
+    edges = graph.edges.intersect_domain(materialized).intersect_range(materialized)
     requested = _union(graph, (out.domain for out in graph.outputs))
-    program = Program(domain, graph.edges)
+    program = Program(domain, edges)
     try:
         # Keep the complete dependency graph for audit but schedule only the
         # exact (possibly conservative with respect to runtime guards) closure.
         active = program.demand(requested)
-        deps = graph.edges.intersect_domain(active).intersect_range(active)
+        deps = edges.intersect_domain(active).intersect_range(active)
         sliced = Program(active, deps)
         order = sliced.schedule()
         tie = _coordinate_map(graph, cells, lambda cell: ", ".join(
@@ -116,10 +119,10 @@ def schedule(graph):
                 return int(value) if value.isdecimal() else 64
             return sum(_product(min(estimate(slot), estimate(width))
                                 for slot, width in zip(sizes[cell.identifier], cell.widths))
-                       for cell in cells)
+                       for cell in stored_cells)
 
         invariant, retained = graph.trial_invariants()
-        slots, order = min(((_storage(graph, cells, candidate, deps, retained), candidate)
+        slots, order = min(((_storage(graph, stored_cells, candidate, deps, retained), candidate)
                             for candidate in candidates), key=score)
         control = sliced.lower(order=order, context=graph.context)
         trial_control = None
@@ -135,7 +138,8 @@ def schedule(graph):
         raise CompileError(f"ISL scheduling failed for {names}: {exc}") from exc
     return dict(domain=str(active), dependencies=str(deps), order=str(order),
                 control=control, storage=slots, trial_control=trial_control,
-                trial_invariants=sorted(invariant), trial_retained=sorted(retained))
+                trial_invariants=sorted(invariant), trial_retained=sorted(retained),
+                deferred=sorted(graph.deferred))
 
 
 def _product(values):

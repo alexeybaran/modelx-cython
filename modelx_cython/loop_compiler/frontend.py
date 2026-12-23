@@ -100,6 +100,7 @@ class Frontend:
         self.synthetic = {}
         self.spaces = {}
         self.space_refs = {}
+        self.relative_refs = set()
         self.space_defaults = {}
         for unit in units:
             *package, module = unit.fqname.split(".")
@@ -121,15 +122,22 @@ class Frontend:
                     enter = next((fn for fn in stmt.body if isinstance(fn, ast.FunctionDef)
                                   and fn.name == "__call__"), None)
                     self.space_defaults[scope] = tuple(enter.args.defaults) if enter is not None else ()
-                    ref_init = next((fn for fn in stmt.body if isinstance(fn, ast.FunctionDef)
-                                     and fn.name == "_mx_assign_refs"), None)
-                    if ref_init is not None:
-                        for assignment in ref_init.body:
-                            if isinstance(assignment, ast.Assign) and len(assignment.targets) == 1:
-                                target = _attribute_path(assignment.targets[0])
-                                value = _attribute_path(assignment.value)
-                                if len(target) == 2 and target[0] == "self" and value[:2] == ["self", "_model"]:
-                                    self.space_refs[scope, target[1]] = tuple(value[2:])
+                    for fn in stmt.body:
+                        if not isinstance(fn, ast.FunctionDef) or fn.name not in (
+                                "_mx_assign_refs", "_mx_copy_refs"):
+                            continue
+                        for assignment in fn.body:
+                            if not isinstance(assignment, ast.Assign) or len(assignment.targets) != 1:
+                                continue
+                            target = _attribute_path(assignment.targets[0])
+                            if len(target) != 2 or target[0] != "self":
+                                continue
+                            key = scope, target[1]
+                            if fn.name == "_mx_assign_refs":
+                                if _attribute_path(assignment.value)[:1] == ["self"]:
+                                    self.space_refs[key] = assignment.value
+                            elif isinstance(assignment.value, ast.IfExp):
+                                self.relative_refs.add(key)
                     self.formulas.update({
                         ".".join(scope + (fn.name[len(FORMULA_PREF):],)): (scope, fn)
                         for fn in stmt.body
@@ -171,9 +179,23 @@ class Frontend:
                     raise CompileError(f"{name}: partition_by requires mutable state and distinct axes")
             spec["type"] = self.dtype(spec.get("type", "f64"))
             self.operations[name] = (f"_operation{i}", spec)
+        self.cell_inputs = self.canonical_bindings(self.inputs)
+        self.cell_operations = self.canonical_bindings(self.operations)
+        conflicts = self.cell_inputs.keys() & self.cell_operations.keys()
+        if conflicts:
+            raise CompileError(f"Cells bound as both input and operation: {', '.join(sorted(conflicts))}")
+        for name, key in self.cell_inputs.items():
+            if not self.inputs[key].bounds:
+                _, formula = self.formulas[name]
+                if len(_arguments(formula.args)) != 1:
+                    raise CompileError(f"{name}: a scalar binding requires a Cell with no explicit arguments")
         self.effect_sites = {}
         self.edges = isl.UnionMap(self.prefix + "{}", self.ctx)
         self.accesses = []
+        self.producers = {}
+        self.boolean_readers = set()
+        self.boolean_arithmetic_risks = set()
+        self.operation_cells = set()
         self.runtime_cells = set()
         self.optional_accesses = []
         self.may_fail = set()
@@ -181,7 +203,7 @@ class Frontend:
         self.outputs = []
         for name, spec in options.get("outputs", {}).items():
             spec = {"cell": spec} if isinstance(spec, str) else spec
-            cell = self.cell(spec["cell"])
+            cell = self.cell(self.qualified_member(spec["cell"]))
             at = spec.get("at", {})
             if set(at) - set(cell.args):
                 raise CompileError(f"Unknown output coordinates for {cell.name}")
@@ -200,7 +222,36 @@ class Frontend:
             if not missing.is_empty():
                 raise analyzer.error(cell.formula, "Formula may return without a numeric result")
         self.add_effect_order()
-        self.check_speculation()
+        self.object_cells = self.dependents(self.boolean_readers)
+        self.may_fail.update(self.object_cells & self.boolean_arithmetic_risks)
+        self.defer_speculative_reads()
+
+    def qualified_member(self, name):
+        parts = name.split(".")
+        if not all(part.isidentifier() for part in parts):
+            return name
+        node = ast.Name(id="self")
+        for part in parts:
+            node = ast.Attribute(value=node, attr=part)
+        target, _ = self.member_reference(node, ((), [], False))
+        return target if target in self.formulas else name
+
+    def canonical_bindings(self, bindings):
+        result = {}
+        # Qualified declarations take precedence over shared short names.
+        for key in bindings:
+            if "." not in key:
+                continue
+            target = self.qualified_member(key)
+            if target in self.formulas:
+                if target in result:
+                    raise CompileError(f"{target}: multiple qualified bindings for one Cell")
+                result[target] = key
+        for name in self.formulas:
+            short = name.rsplit(".", 1)[-1]
+            if short in bindings:
+                result.setdefault(name, short)
+        return result
 
     def domain(self, identifier, bounds, extra=None, starts=None):
         dims = [f"x{i}" for i in range(len(bounds))]
@@ -221,6 +272,90 @@ class Frontend:
     def scope_args(self, scope):
         return tuple(arg for i in range(len(scope)) for arg in self.spaces[scope[:i + 1]])
 
+    def scope_context(self, scope):
+        args = [ast.Name(id=arg) for arg in self.scope_args(scope)]
+        return scope, args, bool(self.spaces.get(scope))
+
+    def reference_context(self, owner, key):
+        scope, args, _ = owner
+        # The export initializes references on templates. Relative copies
+        # preserve coordinates shared by the owner and the target subtree.
+        args = args if key in self.relative_refs else []
+        return scope, args, bool(self.spaces.get(scope)) and len(args) == len(self.scope_args(scope))
+
+    def space_reference(self, node, base, aliases=frozenset(), template=False):
+        """Resolve a Space expression with its bound ItemSpace arguments."""
+        if isinstance(node, ast.Name) and node.id == "self":
+            return base
+        if isinstance(node, ast.Attribute):
+            scope, args, item = self.space_reference(node.value, base, aliases, template)
+            if node.attr == "_space":
+                return scope, args, item
+            if node.attr == "_model":
+                return (), [], False
+            if node.attr == "_parent":
+                if item and not template:
+                    return scope, args[:len(self.scope_args(scope[:-1]))], False
+                scope = scope[:-1]
+                args = args[:len(self.scope_args(scope))]
+                return scope, args, bool(self.spaces.get(scope)) and len(args) == len(self.scope_args(scope))
+            child = scope + (node.attr,)
+            if child in self.spaces:
+                return child, args, False
+            key = scope, node.attr
+            target = self.space_refs.get(key)
+            if target is not None and key not in aliases:
+                context = self.reference_context((scope, args, item), key)
+                return self.space_reference(target, context, aliases | {key}, template=True)
+        if isinstance(node, (ast.Subscript, ast.Call)):
+            receiver = node.value if isinstance(node, ast.Subscript) else node.func
+            scope, args, item = self.space_reference(receiver, base, aliases, template)
+            if isinstance(node, ast.Subscript):
+                index = node.slice
+                values = index.elts if isinstance(index, ast.Tuple) else [index]
+            else:
+                if node.keywords:
+                    raise CompileError("Keyword ItemSpace arguments are unsupported")
+                values = node.args
+            if item or scope not in self.spaces or len(args) != len(self.scope_args(scope[:-1])):
+                raise CompileError("Invalid nested ItemSpace reference")
+            values = self.fill_defaults(values, len(self.spaces[scope]), self.space_defaults[scope])
+            return scope, args + values, True
+        raise CompileError("Could not resolve exported Space")
+
+    @staticmethod
+    def fill_defaults(values, count, defaults):
+        missing = count - len(values)
+        if missing < 0 or missing > len(defaults):
+            raise CompileError("Arguments do not match exported parameters")
+        suffix = defaults[-missing:] if missing else ()
+        for arg in suffix:
+            try:
+                valid = type(ast.literal_eval(arg)) is int
+            except (TypeError, ValueError):
+                valid = False
+            if not valid:
+                raise CompileError("Only integer defaults are supported")
+        return list(values) + list(suffix)
+
+    def member_reference(self, node, base, aliases=frozenset(), template=False):
+        """Resolve a direct or aliased member to its exported identity."""
+        if not isinstance(node, ast.Attribute):
+            return None, []
+        try:
+            owner = self.space_reference(node.value, base, aliases, template)
+        except CompileError:
+            return None, []
+        scope, args, _ = owner
+        key = scope, node.attr
+        target = self.space_refs.get(key)
+        if target is not None and key not in aliases:
+            resolved, coordinates = self.member_reference(
+                target, self.reference_context(owner, key), aliases | {key}, template=True)
+            if resolved is not None:
+                return resolved, coordinates
+        return ".".join(scope + (node.attr,)), args
+
     def axis_bounds(self, spec):
         if not isinstance(spec, dict):
             return "0", extent(spec, self.symbols)
@@ -236,6 +371,7 @@ class Frontend:
         """Infer scalar result types for source expressions with a fixed kind."""
         bindings = dict.fromkeys(args, "i64")
         bindings.update(dict.fromkeys(self.parameters, "i64"))
+        base = self.scope_context(scope)
 
         def common_type(kinds):
             if len(kinds) == 1:
@@ -260,8 +396,14 @@ class Frontend:
                                                                      ast.FloorDiv, ast.Mod)):
                 left, right = terminal(node.left), terminal(node.right)
                 return "i64" if {left, right} <= {"i64", "bool"} else None
-            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
-                return {"int": "i64", "float": "f64", "bool": "bool"}.get(node.func.id)
+            if isinstance(node, ast.Call):
+                if isinstance(node.func, ast.Name):
+                    return {"int": "i64", "float": "f64", "bool": "bool"}.get(node.func.id)
+                name, _ = self.member_reference(node.func, base)
+                if name in self.cell_inputs:
+                    return self.inputs[self.cell_inputs[name]].dtype
+                if name in self.cell_operations:
+                    return self.operations[self.cell_operations[name]][1]["type"]
             leaf = node
             while isinstance(leaf, ast.Subscript) and not (
                     isinstance(leaf.slice, ast.Constant) and isinstance(leaf.slice.value, str)):
@@ -272,7 +414,8 @@ class Frontend:
                     return bindings[path[1]]
                 qualified = ".".join(scope + tuple(path[1:]))
                 name = ".".join(path[1:])
-                source = self.inputs.get(qualified, self.inputs.get(name))
+                canonical, _ = self.member_reference(leaf, base)
+                source = self.inputs.get(canonical, self.inputs.get(qualified, self.inputs.get(name)))
                 if source is not None:
                     return source.dtype
             return None
@@ -287,6 +430,16 @@ class Frontend:
             raise CompileError(f"Exported Cell {name!r} could not be resolved")
         scope, formula = self.formulas[name]
         explicit = _arguments(formula.args)[1:]
+        override = self.cell_inputs.get(name)
+        operation = self.cell_operations.get(name)
+        if override is not None and self.inputs[override].bounds:
+            raise CompileError(f"{name}: read the bound array through an indexed formula")
+        if override is not None or operation is not None:
+            # Selected outputs use the same binding as references in formulas.
+            formula = deepcopy(formula)
+            call = f"self.{name.rsplit('.', 1)[-1]}({', '.join(explicit)})"
+            formula.body = [ast.copy_location(ast.parse(f"return {call}").body[0], formula.body[0])]
+            ast.fix_missing_locations(formula)
         args = self.scope_args(scope) + explicit
         if len(set(args)) != len(args) or set(args) & self.parameters.keys():
             raise CompileError(f"{name}: ambiguous inherited parameter")
@@ -300,7 +453,13 @@ class Frontend:
         extents = [self.axis_bounds(spec) for spec in specs]
         starts, bounds = map(tuple, zip(*extents)) if extents else ((), ())
         identifier = f"S{len(self.cells)}"
-        kind = self.dtype(self.options.get("types", {}).get(name, self.result_type(formula, scope, args)))
+        if override is not None:
+            inferred = self.inputs[override].dtype
+        elif operation is not None:
+            inferred = self.operations[operation][1]["type"]
+        else:
+            inferred = self.result_type(formula, scope, args)
+        kind = self.dtype(self.options.get("types", {}).get(name, inferred))
         domain = self.domain(identifier, bounds, starts=starts)
         result = Cell(identifier, bounds, kind, domain,
                       name, args, scope, formula, f"{'.'.join(scope)}:{formula.lineno}", starts)
@@ -426,44 +585,68 @@ class Frontend:
         cell.formula.body = [replacement]
 
     def record(self, reader, producer, relation, node):
+        if relation.is_empty():
+            return
         if isinstance(producer, Cell):
             self.edges = self.edges.add_map(relation.reverse())
-        elif any(producer is self.inputs[name] for name in self.trial_inputs):
-            self.runtime_cells.add(reader.name)
+            self.producers.setdefault(reader.name, set()).add(producer.name)
+        else:
+            if producer.dtype == "bool":
+                self.boolean_readers.add(reader.name)
+            if any(producer is self.inputs[name] for name in self.trial_inputs):
+                self.runtime_cells.add(reader.name)
         self.accesses.append({
             "reader": reader.name, "source": producer.name if isinstance(producer, Cell) else producer.source,
             "line": node.lineno, "relation": str(relation),
         })
 
+    def dependents(self, roots):
+        closure = set(roots)
+        while True:
+            readers = {reader for reader, sources in self.producers.items() if sources & closure}
+            if readers <= closure:
+                return closure
+            closure.update(readers)
+
     def trial_invariants(self):
         if not self.trial_inputs or self.trial_cache == "recompute":
             return set(), set()
-        # A reference to a trial input or any callback makes a statement
-        # run-dependent. Propagate that dependence through qualified reads.
-        variable = set(self.runtime_cells)
-        cell_edges = [(read["source"], read["reader"]) for read in self.accesses
-                      if read["source"] in self.cells]
-        while True:
-            dependent = {reader for source, reader in cell_edges if source in variable}
-            if dependent <= variable:
-                break
-            variable.update(dependent)
-        invariant = self.cells.keys() - variable if variable else set()
-        retained = {source for source, reader in cell_edges if source in invariant and reader in variable}
+        variable = self.dependents(self.runtime_cells)
+        invariant = self.cells.keys() - variable - self.deferred if variable else set()
+        retained = {source for reader in variable for source in self.producers.get(reader, ()) if source in invariant}
         return invariant, retained
 
-    def check_speculation(self):
-        # A runtime guard or gather may leave some producers unevaluated.
-        # Scheduling the entire envelope must not introduce failures or effects.
-        changed = True
-        while changed:
-            previous = len(self.may_fail)
-            self.may_fail.update(access["reader"] for access in self.accesses
-                                 if access["source"] in self.may_fail)
-            changed = previous != len(self.may_fail)
+    def defer_speculative_reads(self):
+        # The schedule can materialize safe producer envelopes. A potentially
+        # failing read needs its original runtime index or branch condition.
+        may_fail = self.dependents(self.may_fail)
+        self.deferred = set()
+        outputs = {output.cell.name for output in self.outputs}
+        visiting = set()
+
+        def defer(name):
+            if name in self.deferred:
+                return
+            if name in self.operation_cells:
+                raise CompileError(f"{name} invokes an external operation")
+            if name in visiting:
+                raise CompileError(f"{name} has a recursive dependency")
+            visiting.add(name)
+            for source in sorted(self.producers.get(name, ())):
+                defer(source)
+            visiting.remove(name)
+            self.deferred.add(name)
+
         for reader, source, line, reason in self.optional_accesses:
-            if source in self.may_fail:
-                raise CompileError(f"{reader}:{line}: {reason} may skip a potentially failing read of {source}")
+            if source in may_fail:
+                try:
+                    defer(source)
+                except CompileError as exc:
+                    raise CompileError(f"{reader}:{line}: {reason} may skip a potentially failing read "
+                                       f"of {source}. Deferred evaluation is unavailable because {exc}") from exc
+        # A deferred output still gets evaluated by the output schedule. The
+        # other deferred Cells have no scheduled instances or workspace slots.
+        self.unscheduled = self.deferred - outputs
 
     def add_effect_order(self):
         # One statement owns each mutable resource. Chaining its consecutive
@@ -517,10 +700,11 @@ class Reads:
             return None
         # Use the same precedence as native lowering. An input may shadow a
         # zero-argument Cell and can differ at bind time or on a later trial.
-        if self.operation_name(node.func) or self.scalar_input_call(node):
+        name, _ = self.call_target(node.func)
+        if self.operation_name(node.func, name) or self.scalar_input_call(node, name):
             return None
-        name = ".".join(self.cell.scope + (node.func.attr,))
-        if name in self.inline or name not in self.graph.formulas:
+        if (name != ".".join(self.cell.scope + (node.func.attr,))
+                or name in self.inline or name not in self.graph.formulas):
             return None
         scope, callee = self.graph.formulas[name]
         args = _arguments(callee.args)[1:]
@@ -548,58 +732,6 @@ class Reads:
 
     def error(self, node, message):
         return CompileError(f"{self.cell.name}:{node.lineno}: {message}")
-
-    def scope(self, node):
-        """Return the template path and inherited argument expressions."""
-        if isinstance(node, ast.Name) and node.id == "self":
-            args = [ast.Name(id=arg) for arg in self.graph.scope_args(self.cell.scope)]
-            return self.cell.scope, args, bool(self.graph.spaces[self.cell.scope])
-        if isinstance(node, ast.Attribute):
-            scope, args, item = self.scope(node.value)
-            if node.attr == "_space":
-                return scope, args, item
-            if node.attr == "_model":
-                return (), [], False
-            if node.attr == "_parent":
-                if item:
-                    return scope, args, False
-                scope = scope[:-1]
-                count = len(self.graph.scope_args(scope))
-                return scope, args[:count], bool(self.graph.spaces.get(scope))
-            if scope + (node.attr,) in self.graph.spaces:
-                return scope + (node.attr,), args, False
-            target = self.graph.space_refs.get((scope, node.attr))
-            if target in self.graph.spaces:
-                return target, [], False
-        if isinstance(node, (ast.Subscript, ast.Call)):
-            base = node.value if isinstance(node, ast.Subscript) else node.func
-            scope, args, item = self.scope(base)
-            if isinstance(node, ast.Subscript):
-                index = node.slice
-                values = index.elts if isinstance(index, ast.Tuple) else [index]
-            else:
-                if node.keywords:
-                    raise self.error(node, "Keyword ItemSpace arguments are unsupported")
-                values = node.args
-            if item or scope not in self.graph.spaces:
-                raise self.error(node, "Invalid nested ItemSpace reference")
-            values = self.fill_defaults(node, values, len(self.graph.spaces[scope]),
-                                        self.graph.space_defaults[scope])
-            return scope, args + list(values), True
-        raise self.error(node, "Could not resolve exported Space")
-
-    def fill_defaults(self, node, values, count, defaults):
-        missing = count - len(values)
-        if missing < 0 or missing > len(defaults):
-            raise self.error(node, "Arguments do not match exported parameters")
-        suffix = defaults[-missing:] if missing else ()
-        for arg in suffix:
-            try:
-                if type(ast.literal_eval(arg)) is not int:
-                    raise ValueError
-            except ValueError as exc:
-                raise self.error(node, "Only integer defaults are supported") from exc
-        return list(values) + list(suffix)
 
     def index(self, node, source, args, domain, locals_):
         if len(args) != len(source.bounds):
@@ -646,7 +778,9 @@ class Reads:
         for candidate in (node, node.value if isinstance(node, ast.Subscript) else None):
             if candidate is not None:
                 if isinstance(candidate, ast.Call):
-                    name = None if self.operation_name(candidate.func) else self.scalar_input_call(candidate)
+                    target, _ = self.call_target(candidate.func)
+                    name = (None if self.operation_name(candidate.func, target)
+                            else self.scalar_input_call(candidate, target))
                 elif isinstance(candidate, ast.Name) and candidate.id in locals_:
                     name = None
                 else:
@@ -669,6 +803,13 @@ class Reads:
         return result
 
     def input_name(self, node):
+        if isinstance(node, ast.Call) and not node.args and not node.keywords:
+            node = node.func
+        target, _ = self.call_target(node)
+        if target in self.graph.cell_inputs:
+            return self.graph.cell_inputs[target]
+        if target in self.graph.inputs:
+            return target
         path = _binding_path(node)
         if path[:1] == ["self"] and len(path) > 1:
             scoped = ".".join(self.cell.scope + tuple(path[1:]))
@@ -678,14 +819,26 @@ class Reads:
         name = ".".join(path)
         return name if name in self.graph.inputs else None
 
-    def operation_name(self, func):
+    def call_target(self, func):
+        return self.graph.member_reference(func, self.graph.scope_context(self.cell.scope))
+
+    def operation_name(self, func, target):
+        if target in self.graph.cell_operations:
+            return self.graph.cell_operations[target]
+        if target in self.graph.operations:
+            return target
+        if target in self.graph.formulas:
+            return None
         path = _attribute_path(func)
         name = ".".join(path[1:]) if path[:1] == ["self"] else ""
         return name if name in self.graph.operations else None
 
-    def scalar_input_call(self, node):
-        name = self.input_name(node.func)
-        if name is not None and not node.args and not node.keywords and not self.graph.inputs[name].bounds:
+    def scalar_input_call(self, node, target):
+        if node.args or node.keywords:
+            return None
+        name = (self.graph.cell_inputs.get(target) if target in self.graph.formulas
+                else self.input_name(node.func))
+        if name is not None and not self.graph.inputs[name].bounds:
             return name
         return None
 
@@ -732,8 +885,9 @@ class Reads:
             if (isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Attribute)
                     and isinstance(node.slice, ast.Constant) and type(node.slice.value) is int):
                 call = node.value
-                scope, args, _ = self.scope(call.func.value)
-                name = ".".join(scope + (call.func.attr,))
+                name, args = self.call_target(call.func)
+                if name in self.graph.cell_inputs or self.operation_name(call.func, name):
+                    raise self.error(node, "A bound scalar Cell or operation cannot be a snapshot")
                 producer = self.graph.component(name, node.slice.value)
                 return self.index(node, producer, args + call.args, domain, locals_)
         if isinstance(node, ast.IfExp):
@@ -746,6 +900,8 @@ class Reads:
         if isinstance(node, ast.UnaryOp):
             tokens = {ast.Not: "not ", ast.UAdd: "+", ast.USub: "-"}
             if type(node.op) in tokens:
+                if isinstance(node.op, (ast.UAdd, ast.USub)):
+                    self.graph.boolean_arithmetic_risks.add(self.cell.name)
                 return f"({tokens[type(node.op)]}{self.expr(node.operand, domain, locals_)})"
         if isinstance(node, ast.BinOp):
             tokens = {ast.Add: "+", ast.Sub: "-", ast.Mult: "*", ast.Div: "/",
@@ -757,6 +913,8 @@ class Reads:
                 if isinstance(node.op, ast.Pow) or divisor is None or not domain.is_disjoint(
                         divisor.eq_set(self.integer.constant(0))):
                     self.graph.may_fail.add(self.cell.name)
+            if isinstance(node.op, ast.Sub):
+                self.graph.boolean_arithmetic_risks.add(self.cell.name)
             if isinstance(node.op, ast.Pow):
                 return f"((<object>({a})) ** (<object>({b})))"
             if type(node.op) in tokens:
@@ -799,11 +957,16 @@ class Reads:
                 # Using Python for these primitives preserves their edge-case semantics.
                 return f"{node.func.id}({', '.join(f'<object>({a})' for a in args)})"
         if isinstance(node.func, ast.Attribute):
-            name = self.operation_name(node.func)
+            target, args = self.call_target(node.func)
+            name = self.operation_name(node.func, target)
             if name is not None:
                 ident, spec = self.graph.operations[name]
                 self.graph.runtime_cells.add(self.cell.name)
+                self.graph.operation_cells.add(self.cell.name)
                 self.graph.may_fail.add(self.cell.name)
+                preserve_bool = spec["type"] == "bool"
+                if preserve_bool:
+                    self.graph.boolean_readers.add(self.cell.name)
                 if spec.get("writes") or spec.get("reads"):
                     if not domain.is_disjoint(self.optional):
                         raise self.error(node, "A runtime guard cannot conditionally mutate report state")
@@ -817,14 +980,22 @@ class Reads:
                         raise self.error(node, "Operation partitions must be Cell coordinates")
                     key = ", ".join(f"v_{axis}" for axis in spec["partition_by"])
                     operation = f"_operation_instance({operation}, self.{ident}_factory, ({key},), {name!r})"
-                return f"_operation_value({operation}({', '.join(args)}), {name!r}, {spec['type']!r})"
-            name = self.scalar_input_call(node)
+                return (f"_operation_value({operation}({', '.join(args)}), {name!r}, {spec['type']!r}, "
+                        f"boolean_provenance={preserve_bool})")
+            name = self.scalar_input_call(node, target)
             if name is not None:
                 return self.index(node, self.graph.inputs[name], [], domain, locals_)
-            scope, args, _ = self.scope(node.func.value)
-            producer = self.graph.cell(".".join(scope + (node.func.attr,)))
-            values = self.fill_defaults(node, node.args, len(producer.args) - len(args),
-                                        producer.formula.args.defaults)
+            if target is None:
+                raise self.error(node, "Could not resolve exported Space")
+            producer = self.graph.cell(target)
+            scope = producer.scope
+            if len(args) != len(self.graph.scope_args(scope)):
+                raise self.error(node, f"{target} requires its ItemSpace coordinates")
+            try:
+                values = self.graph.fill_defaults(node.args, len(producer.args) - len(args),
+                                                  producer.formula.args.defaults)
+            except CompileError as exc:
+                raise self.error(node, str(exc)) from exc
             return self.index(node, producer, args + values, domain, locals_)
         raise self.error(node, "Unsupported call in a prepared Cell")
 
