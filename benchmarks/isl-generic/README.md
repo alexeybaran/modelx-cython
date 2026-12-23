@@ -60,15 +60,17 @@ Report values are NumPy arrays in inherited ItemSpace parameter order followed b
 | `inputs` | Map formula references to data paths. Use a qualified key when different Spaces bind the same name differently. Array inputs have a declared shape. Field access such as `paths()["mortality"][t]` can bind to the key `paths.mortality`. |
 | `types` | Qualified Cell result types from `f64`, `i64` or `bool`. The compiler infers simple integer and Boolean results from source expressions and defaults other scalar Cells to `f64`. Input types use the same names. |
 | `outputs` | Map report names to qualified Cell paths or to a Cell with a map of fixed index selections. Name each requested snapshot separately, or express it as an indexed Cell. |
-| `operations` | Declare callable references with a `source` model path, optional `factory`, named `reads` and `writes`, and an `axis` for serialized state changes. |
+| `operations` | Declare callable references with a `source` model path, optional `factory`, named `reads` and `writes`, an ordering `axis` for state changes and optional `partition_by` coordinates. |
+| `trial_cache` | Choose `"retain"` (default) to reuse trial-independent results or `"recompute"` to rerun the report with a storage layout that can reuse those slots. |
+| `workspace_budget_bytes` | Optional nonnegative byte limit for projection buffers and cached output copies. Binding raises `MemoryError` before allocating report buffers if the plan exceeds this limit. Input snapshots, returned arrays and external operation state are outside the budget. |
 
-Dense arrays accept tuple subscripts or nested subscripts. Read-only binding copies and validates arrays once. An `i64` input can declare a closed `range`, such as `[1, 12]`. The binder verifies that every input value lies in that interval. The analyzer can use the interval for a conservative access such as `benefit(t - lag[t])`. The compiler proves that all possible producer coordinates are inside the domain. The execution uses the actual lag.
+Dense arrays accept tuple subscripts or nested subscripts. Read-only binding copies and validates arrays once. An `i64` input can declare a closed `range`, such as `[1, 12]`. The binder verifies that every input value lies in that interval. The analyzer can use the interval for a conservative access such as `benefit(t - lag[t])`. The compiler proves that all possible producer coordinates are inside the domain. The read uses the actual lag, and ISL schedules each potential producer. Compilation fails if this would speculatively run a calculation that can fail or call an external operation. Explicit input and operation overrides remain runtime values even when the export defines an integer helper of the same name.
 
 ### Trial inputs and operations
 
-Declare a scalar input with `"trial": True` to allow a funding solver to evaluate candidates with `report.run(trial={"opening_assets": amount})`. Prepared data buffers stay bound. The compiler identifies calculations independent of trial inputs and callbacks, retains their required results, and reuses them on later runs. Projection state and owned operation state are initialized for each run. A failed trial restores the default bindings.
+Declare a scalar input with `"trial": True` to allow a funding solver to evaluate candidates with `report.run(trial={"opening_assets": amount})`. Prepared data buffers stay bound. By default the compiler retains trial-independent results needed by later runs. This can require a full policy-by-time history when the first projection feeds a trial-dependent valuation. Set `"trial_cache": "recompute"` to let the scheduler reuse storage according to each run's dependences. The workspace still depends on the model's schedule and history requirements. A failed trial restores the default bindings. A failed rebind preserves the previous workspace.
 
-An external operation can be a Python function or a compiled callable. When `factory` is true, the bound function is called at the start of each report to create a fresh callable. A mutable operation needs a factory, one unconditional call site with a single ordered axis, and exclusive ownership of resources it writes. For example, a trading operation can own an opaque position book and return the scalar cash effect at each date. The contract assumes callbacks access the resources they declare. Use a host-level funding solver to supply candidate inputs and interpret trial results.
+An external operation can be a Python function or a compiled callable. A mutable operation needs a factory, one unconditional call site, one ordering axis and exclusive ownership of the resources it writes. For a single-axis operation the factory takes no arguments and runs once per report run. With `axis="t"` and `partition_by=["scenario", "book"]`, the factory receives the scenario and book coordinates in that order. Each active partition gets its own callable on first use in a run. ISL orders dates within a partition. Interleaving across partitions follows the report's dependencies. A partition declaration must cover every coordinate other than the ordering axis. Factories must create independent state and operation calls must respect the declared resources. Use a host-level funding solver to supply candidate inputs and interpret trial results.
 
 ## Verification and benchmark
 
@@ -76,11 +78,12 @@ Run the differential tests and the existing shared scheduler tests from the comp
 
 ```bash
 python -m pytest -q modelx_cython/tests/test_generic_loops.py \
+    modelx_cython/tests/test_generic_remediation.py \
     modelx_cython/tests/test_isl_program.py modelx_cython/tests/test_scalar_isl.py
 python benchmarks/isl-sec/verify_results.py
 ```
 
-The generic tests cover nested valuation, a forward projection followed by a backward PV, mutual recursion, monthly portfolio feedback, ordered reductions, bounded history, invalid dependencies, and adaptive trial reuse. The SEC command verifies the saved 19-product evidence. The SEC package also provides a separate native rebuild procedure.
+The generic tests cover nested valuation, a forward projection followed by a backward PV, mutual recursion, monthly portfolio feedback, ordered reductions, bounded history, invalid dependencies, trial memory limits and scenario-specific trading state. They include regression checks for signed cash flows, rebound valuation dates and speculative reads. The SEC command verifies the saved 19-product evidence. The SEC package also provides a separate native rebuild procedure.
 
 The benchmark builds an example through the standard CLI and tests a single generated binary at five horizon and policy-count combinations. It compares all values against an independent iterative reserve calculation. Each result records raw timings and separate input, projection workspace and output bytes.
 

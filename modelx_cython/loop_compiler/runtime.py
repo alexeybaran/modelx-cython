@@ -38,6 +38,12 @@ def size(shape):
     return result
 
 
+def check_workspace_budget(limit, required):
+    if limit is not None and required > limit:
+        raise MemoryError(f"Prepared report needs {required} bytes for workspace and cached outputs, "
+                          f"exceeding workspace_budget_bytes={limit}")
+
+
 def bind(model, source, shape, dtype, limits=None):
     return bind_value(resolve(model, source), source, shape, dtype, limits)
 
@@ -74,6 +80,16 @@ def operation_value(value, name, kind):
     if kind == "f64" and isinstance(value, (int, float, np.integer, np.floating)):
         return float(value)
     raise TypeError(f"Operation {name!r} must return a {kind} scalar")
+
+
+def operation_instance(instances, factory, key, name):
+    """Create one operation per active partition in the current report run."""
+    if key not in instances:
+        operation = factory(*key)
+        if not callable(operation):
+            raise TypeError(f"Operation factory {name!r} must return a callable for partition {key}")
+        instances[key] = operation
+    return instances[key]
 
 
 def selection(value, extent, start=0):

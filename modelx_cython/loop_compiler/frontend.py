@@ -55,6 +55,13 @@ class Frontend:
     def __init__(self, units, options):
         self.ctx = isl.Context()
         self.options = deepcopy(options)
+        self.trial_cache = options.get("trial_cache", "retain")
+        if self.trial_cache not in ("retain", "recompute"):
+            raise CompileError("trial_cache must be 'retain' or 'recompute'")
+        self.workspace_budget = options.get("workspace_budget_bytes")
+        if self.workspace_budget is not None and (
+                type(self.workspace_budget) is not int or self.workspace_budget < 0):
+            raise CompileError("workspace_budget_bytes must be a nonnegative integer")
         self.axes = options.get("axes", {})
         self.parameters = {
             _identifier(name): (f"_n{i}", value)
@@ -152,10 +159,16 @@ class Frontend:
         self.operations = {}
         for i, (name, specification) in enumerate(options.get("operations", {}).items()):
             spec = dict(specification)
-            if set(spec) - {"source", "reads", "writes", "axis", "type", "factory"}:
+            if set(spec) - {"source", "reads", "writes", "axis", "type", "factory", "partition_by"}:
                 raise CompileError(f"Unknown operation fields for {name}")
             if spec.get("writes") and not spec.get("factory"):
                 raise CompileError(f"Mutable operation {name!r} needs a factory for fresh state")
+            if "partition_by" in spec:
+                axes = spec["partition_by"]
+                if (not spec.get("writes") or not isinstance(axes, (list, tuple)) or not axes
+                        or any(not isinstance(axis, str) for axis in axes)
+                        or len(set(axes)) != len(axes)):
+                    raise CompileError(f"{name}: partition_by requires mutable state and distinct axes")
             spec["type"] = self.dtype(spec.get("type", "f64"))
             self.operations[name] = (f"_operation{i}", spec)
         self.effect_sites = {}
@@ -224,6 +237,13 @@ class Frontend:
         bindings = dict.fromkeys(args, "i64")
         bindings.update(dict.fromkeys(self.parameters, "i64"))
 
+        def common_type(kinds):
+            if len(kinds) == 1:
+                return next(iter(kinds))
+            if kinds and kinds <= {"bool", "i64"}:
+                return "i64"
+            return None
+
         def terminal(node):
             if isinstance(node, ast.Constant):
                 return {bool: "bool", int: "i64", float: "f64"}.get(type(node.value))
@@ -232,14 +252,14 @@ class Frontend:
             if isinstance(node, ast.Compare) or (isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not)):
                 return "bool"
             if isinstance(node, ast.IfExp):
-                left, right = terminal(node.body), terminal(node.orelse)
-                return left if left == right else None
+                return common_type({terminal(node.body), terminal(node.orelse)})
             if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
-                return terminal(node.operand)
+                kind = terminal(node.operand)
+                return "i64" if kind == "bool" else kind
             if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Sub, ast.Mult,
                                                                      ast.FloorDiv, ast.Mod)):
                 left, right = terminal(node.left), terminal(node.right)
-                return "i64" if left == right == "i64" else None
+                return "i64" if {left, right} <= {"i64", "bool"} else None
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
                 return {"int": "i64", "float": "f64", "bool": "bool"}.get(node.func.id)
             leaf = node
@@ -258,7 +278,7 @@ class Frontend:
             return None
 
         kinds = {terminal(stmt.value) for stmt in ast.walk(formula) if isinstance(stmt, ast.Return)}
-        return kinds.pop() if len(kinds) == 1 and None not in kinds else "f64"
+        return common_type(kinds) or "f64"
 
     def cell(self, name):
         if name in self.cells:
@@ -416,7 +436,7 @@ class Frontend:
         })
 
     def trial_invariants(self):
-        if not self.trial_inputs:
+        if not self.trial_inputs or self.trial_cache == "recompute":
             return set(), set()
         # A reference to a trial input or any callback makes a statement
         # run-dependent. Propagate that dependence through qualified reads.
@@ -433,25 +453,24 @@ class Frontend:
         return invariant, retained
 
     def check_speculation(self):
-        # A floating-point condition may block evaluation of another Cell.
-        # ISL can conservatively order its data, but cannot preserve a
-        # conditional exception or operation by computing that Cell early.
+        # A runtime guard or gather may leave some producers unevaluated.
+        # Scheduling the entire envelope must not introduce failures or effects.
         changed = True
         while changed:
             previous = len(self.may_fail)
             self.may_fail.update(access["reader"] for access in self.accesses
                                  if access["source"] in self.may_fail)
             changed = previous != len(self.may_fail)
-        for reader, source, line in self.optional_accesses:
+        for reader, source, line, reason in self.optional_accesses:
             if source in self.may_fail:
-                raise CompileError(f"{reader}:{line}: runtime guard may skip a potentially failing read of {source}")
+                raise CompileError(f"{reader}:{line}: {reason} may skip a potentially failing read of {source}")
 
     def add_effect_order(self):
         # One statement owns each mutable resource. Chaining its consecutive
         # instances keeps external mutations in the declared order.
         owners = {}
         for name, (cell, domain) in self.effect_sites.items():
-            ident, spec = self.operations[name]
+            _, spec = self.operations[name]
             reads, writes = set(spec.get("reads", ())), set(spec.get("writes", ()))
             for resource in reads | writes:
                 if resource in owners and (resource in writes or owners[resource]):
@@ -460,10 +479,18 @@ class Frontend:
             if not writes:
                 continue
             axis = spec.get("axis")
-            if axis not in cell.args or len(cell.args) != 1 or not domain.is_equal(cell.domain):
-                raise CompileError(f"{cell.name}: a mutable operation requires a complete single-axis domain")
+            partitions = set(spec.get("partition_by", ()))
+            if (axis not in cell.args or partitions != set(cell.args) - {axis}
+                    or not domain.is_equal(cell.domain)):
+                raise CompileError(f"{cell.name}: a mutable operation requires a complete domain "
+                                   "with an ordering axis and partition_by covering all other coordinates")
+            coordinates = [f"i{i}" for i in range(len(cell.args))]
+            predecessor = ", ".join(coordinates)
+            coordinates[cell.args.index(axis)] += " + 1"
+            successor = ", ".join(coordinates)
             relation = isl.Map(
-                self.prefix + f"{{ {cell.identifier}[i] -> {cell.identifier}[i + 1] }}", self.ctx)
+                self.prefix + f"{{ {cell.identifier}[{predecessor}] -> {cell.identifier}[{successor}] }}",
+                self.ctx)
             self.edges = self.edges.add_map(relation.intersect_domain(domain).intersect_range(domain))
 
 
@@ -487,6 +514,10 @@ class Reads:
     def affine_call(self, node, locals_):
         if (node.keywords or not isinstance(node.func, ast.Attribute)
                 or _attribute_path(node.func) != ["self", node.func.attr]):
+            return None
+        # Use the same precedence as native lowering. An input may shadow a
+        # zero-argument Cell and can differ at bind time or on a later trial.
+        if self.operation_name(node.func) or self.scalar_input_call(node):
             return None
         name = ".".join(self.cell.scope + (node.func.attr,))
         if name in self.inline or name not in self.graph.formulas:
@@ -596,8 +627,15 @@ class Reads:
         if not domain.is_subset(relation.domain()) or not relation.range().is_subset(source.domain):
             raise self.error(node, f"Access to {source.identifier} can leave its declared domain")
         self.graph.record(self.cell, source, relation, node)
-        if isinstance(source, Cell) and not domain.is_disjoint(self.optional):
-            self.graph.optional_accesses.append((self.cell.name, source.name, node.lineno))
+        if isinstance(source, Cell):
+            if not relation.is_single_valued():
+                reason = "runtime index"
+            elif not domain.is_disjoint(self.optional):
+                reason = "runtime guard"
+            else:
+                reason = None
+            if reason:
+                self.graph.optional_accesses.append((self.cell.name, source.name, node.lineno, reason))
         indices = [self.expr(arg, domain, locals_) for arg in args]
         return f"self._read_{source.identifier}({', '.join(indices)})"
 
@@ -607,7 +645,12 @@ class Reads:
             return exact, exact
         for candidate in (node, node.value if isinstance(node, ast.Subscript) else None):
             if candidate is not None:
-                name = self.input_name(candidate)
+                if isinstance(candidate, ast.Call):
+                    name = None if self.operation_name(candidate.func) else self.scalar_input_call(candidate)
+                elif isinstance(candidate, ast.Name) and candidate.id in locals_:
+                    name = None
+                else:
+                    name = self.input_name(candidate)
                 if name in self.graph.input_ranges:
                     return tuple(self.integer.constant(v) for v in self.graph.input_ranges[name])
         if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Sub)):
@@ -635,6 +678,17 @@ class Reads:
         name = ".".join(path)
         return name if name in self.graph.inputs else None
 
+    def operation_name(self, func):
+        path = _attribute_path(func)
+        name = ".".join(path[1:]) if path[:1] == ["self"] else ""
+        return name if name in self.graph.operations else None
+
+    def scalar_input_call(self, node):
+        name = self.input_name(node.func)
+        if name is not None and not node.args and not node.keywords and not self.graph.inputs[name].bounds:
+            return name
+        return None
+
     def under_guard(self, callback, nodes, domain, locals_, optional):
         previous = self.optional
         self.optional = previous.union(optional)
@@ -660,9 +714,10 @@ class Reads:
             path = path[1:]
         if len(path) == 1 and path[0] in self.graph.parameters:
             return "self." + self.graph.symbols[path[0]]
-        name = self.input_name(node)
-        if name is not None and not self.graph.inputs[name].bounds:
-            return self.index(node, self.graph.inputs[name], [], domain, locals_)
+        if not isinstance(node, ast.Call):
+            name = self.input_name(node)
+            if name is not None and not self.graph.inputs[name].bounds:
+                return self.index(node, self.graph.inputs[name], [], domain, locals_)
         if isinstance(node, ast.Subscript):
             base, args = node, []
             while isinstance(base, ast.Subscript):
@@ -744,9 +799,8 @@ class Reads:
                 # Using Python for these primitives preserves their edge-case semantics.
                 return f"{node.func.id}({', '.join(f'<object>({a})' for a in args)})"
         if isinstance(node.func, ast.Attribute):
-            path = _attribute_path(node.func)
-            name = ".".join(path[1:]) if path[:1] == ["self"] else ""
-            if name in self.graph.operations:
+            name = self.operation_name(node.func)
+            if name is not None:
                 ident, spec = self.graph.operations[name]
                 self.graph.runtime_cells.add(self.cell.name)
                 self.graph.may_fail.add(self.cell.name)
@@ -757,9 +811,15 @@ class Reads:
                         raise self.error(node, "A stateful operation must have a single call site")
                     self.graph.effect_sites[name] = self.cell, domain
                 args = [self.expr(arg, domain, locals_) for arg in node.args]
-                return f"_operation_value(self.{ident}({', '.join(args)}), {name!r}, {spec['type']!r})"
-            name = self.input_name(node.func)
-            if name is not None and not node.args and not self.graph.inputs[name].bounds:
+                operation = f"self.{ident}"
+                if spec.get("partition_by"):
+                    if not set(spec["partition_by"]) <= set(self.cell.args):
+                        raise self.error(node, "Operation partitions must be Cell coordinates")
+                    key = ", ".join(f"v_{axis}" for axis in spec["partition_by"])
+                    operation = f"_operation_instance({operation}, self.{ident}_factory, ({key},), {name!r})"
+                return f"_operation_value({operation}({', '.join(args)}), {name!r}, {spec['type']!r})"
+            name = self.scalar_input_call(node)
+            if name is not None:
                 return self.index(node, self.graph.inputs[name], [], domain, locals_)
             scope, args, _ = self.scope(node.func.value)
             producer = self.graph.cell(".".join(scope + (node.func.attr,)))

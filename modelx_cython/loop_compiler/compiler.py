@@ -53,6 +53,8 @@ class Emitter:
 
     def accessor(self, tensor, slots=None):
         ctype, _ = _TYPES[tensor.dtype]
+        if tensor.dtype == "bool":
+            ctype = "bint"
         args = [f"i{i}" for i in range(len(tensor.bounds))]
         signature = ", ".join(["self"] + [f"Py_ssize_t {arg}" for arg in args])
         offset = self.params(tensor.offset(args, slots))
@@ -109,6 +111,18 @@ class Emitter:
         for condition in graph.preconditions:
             init += [f"if not ({self.params(condition)}):",
                      f"    raise ValueError({('Report parameter constraint failed: ' + condition)!r})"]
+        for cell in self.cells:
+            shape = self.params(_tuple(cell.allocation_widths(self.slots[cell.identifier])))
+            init.append(f"_length_{cell.identifier} = _size({shape})")
+            itemsize = 1 if cell.dtype == "bool" else 8
+            init.append(f"self.workspace_bytes += {itemsize} * _length_{cell.identifier}")
+        reserved_cache = []
+        for out in self.cached_outputs:
+            shape = self.params(_tuple(self.shapes[self.output_ids[out.name]]))
+            itemsize = 1 if out.cell.dtype == "bool" else 8
+            reserved_cache.append(f"{itemsize} * _size({shape})")
+        required = " + ".join(["self.workspace_bytes"] + reserved_cache)
+        init.append(f"_check_workspace_budget({graph.workspace_budget!r}, {required})")
         for symbol, spec in graph.operations.values():
             binding = symbol + "_factory" if spec.get("factory") else symbol
             init.append(f"self.{binding} = _resolve(model, {spec['source']!r})")
@@ -125,11 +139,8 @@ class Emitter:
                 init.append(f"self._default_{tensor.identifier} = owner")
         for cell in self.cells:
             _, dtype = _TYPES[cell.dtype]
-            init.append(f"_size({self.params(_tuple(cell.widths))})")
-            shape = self.params(_tuple(cell.allocation_widths(self.slots[cell.identifier])))
-            init.append(f"owner = np.empty(_size({shape}), dtype={dtype!r})")
+            init.append(f"owner = np.empty(_length_{cell.identifier}, dtype={dtype!r})")
             init.append(f"self._value_{cell.identifier} = owner")
-            init.append("self.workspace_bytes += owner.nbytes")
         for out in graph.outputs:
             key = self.output_ids[out.name]
             selections = self.selections[key]
@@ -167,9 +178,12 @@ class Emitter:
             cleanup.append(f"self._value_{ident} = self._default_{ident}")
         for name, spec in graph.operations.values():
             if spec.get("factory"):
-                begin.extend([f"self.{name} = self.{name}_factory()",
-                              f"if not callable(self.{name}):",
-                              f"    raise TypeError('Operation factory {name} must return a callable')"])
+                if spec.get("partition_by"):
+                    begin.append(f"self.{name} = {{}}")
+                else:
+                    begin.extend([f"self.{name} = self.{name}_factory()",
+                                  f"if not callable(self.{name}):",
+                                  f"    raise TypeError('Operation factory {name} must return a callable')"])
                 cleanup.append(f"self.{name} = None")
         if cleanup:
             lines.append(_interior(["try:"] + ["    " + item for item in begin + ["return self._project()"]]
@@ -221,7 +235,8 @@ from threading import RLock
 import numpy as np
 
 from modelx_cython.loop_compiler.runtime import (
-    bind as _bind, bind_value as _bind_value, operation_value as _operation_value,
+    bind as _bind, bind_value as _bind_value, check_workspace_budget as _check_workspace_budget,
+    operation_instance as _operation_instance, operation_value as _operation_value,
     parameter as _parameter, resolve as _resolve, selection as _selection, size as _size,
 )
 
@@ -287,6 +302,7 @@ def stage_generic_report(model_path, units, options):
     graph = Frontend(units, options)
     plan = schedule(graph)
     plan.update(format="modelx-generic-loop", version=1, scheduler="isl",
+                trial_cache=graph.trial_cache, workspace_budget_bytes=graph.workspace_budget,
                 statements={cell.identifier: cell.name for cell in graph.cells.values()},
                 sources={cell.identifier: cell.location for cell in graph.cells.values()},
                 source_sha256={unit.fqname: hashlib.sha256(unit.source.encode()).hexdigest() for unit in units},
