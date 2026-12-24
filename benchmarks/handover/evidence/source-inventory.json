@@ -1,0 +1,15 @@
+{
+  "previous": {
+    "sha256": "bb69362c1c30b19125f51196bc8ea22da82113baa8371dede2289ecfeb7baf1a",
+    "files": 57,
+    "lines": 16043,
+    "bytes": 756625
+  },
+  "candidate": {
+    "sha256": "843d8e062e0d17fb7983bc6a634f87e36ba5b6aa957adee6d47b949c49773dc2",
+    "files": 57,
+    "lines": 15935,
+    "bytes": 753925
+  },
+  "line_change": -108
+}

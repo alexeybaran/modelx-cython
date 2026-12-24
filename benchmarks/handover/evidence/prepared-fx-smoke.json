@@ -1,0 +1,165 @@
+{
+  "product": "FXWholeLife_JP_SEC",
+  "kind": "ordinary",
+  "policies": 28,
+  "copies": 1,
+  "affinity": [
+    3
+  ],
+  "worker_sha256": "a74db08991f059d3bb6d78c4298589d5d3aa50096d3f7ccdae372680bb3684e7",
+  "runner_sha256": "f51e2a61fa9bd884fadbe809f8e33e33f99afbede6271e327819e4f43842ee09",
+  "book_path": "/workspace/scratch/architecture-finish/handoff-stage/inputs/FXWholeLife_JP_SEC/book",
+  "control_book": false,
+  "csv": {
+    "charge_table.csv": "f13baad084c9b6ef27665073e3c4fb6d68b4a89bb12d42cef8af7c91a3460d13",
+    "fx_path_sec.csv": "661e4d4c21874ccd38c570a632cab26aaf9b9aebb05892e0931ebbaf3a9c4bf3",
+    "fx_path_table.csv": "cbf278d9a892d347b554fae6e89147415bea94518b00cac90ee82c3a50ad50a6",
+    "lapse_table.csv": "044708557ddbb70e31694d1bb494ad81d3ceb5bbf1936c7666b294f74c42760d",
+    "model_point_table.csv": "ad54fcb074da18eda65fb7ad8eccdd4688b5ff096cc317ee25fa89477057f74c",
+    "model_point_table_sec.csv": "c5406f496ce40dedab6f1a02ae264ca26498e6755f6ce8b67514d11274010944",
+    "mort_table.csv": "b75520fdb248deda71c8ac3d0b9ea026ea540fea6843a5dcaaeefb201f71f586"
+  },
+  "report_builder": "columns = list(df.columns)\nblock = pd.DataFrame(total, columns=columns, index=pd.RangeIndex(len(total), name='t'))\nyears = pd.Index(block.index // 12 + 1, name='proj_year')\nannual = block.drop(columns='pols_if').groupby(years).sum()\nannual.insert(0, 'pols_if', block['pols_if'].groupby(years).first())",
+  "samples": [
+    {
+      "pair": 1,
+      "side": "upstream",
+      "max_rss_kib": 68240,
+      "csv_files": [
+        "charge_table.csv",
+        "fx_path_sec.csv",
+        "lapse_table.csv",
+        "model_point_table_sec.csv",
+        "mort_table.csv"
+      ],
+      "max_error": 0.0,
+      "report_sha256": [
+        "5fb7ef9fa69e70da9be01f9475d31aa51815001f9bbac1a8e5d8769bbb6c8443",
+        "9006226d99dbbc5b6c9fd19c978ad1e5d98857cd20b1c1c14d0671c2dc0b0e6f"
+      ],
+      "point_table_cpu_s": 0.15355558500000002,
+      "point_table_wall_s": 0.153572644,
+      "setup_cpu_s": 0.141336913,
+      "setup_wall_s": 0.141338303,
+      "projection_cpu_s": 0.40572685900000005,
+      "projection_wall_s": 0.40570745900000005,
+      "tables_cpu_s": 0.009847038,
+      "tables_wall_s": 0.009845081,
+      "total_cpu_s": 0.7104663950000001,
+      "total_wall_s": 0.7104634870000001
+    },
+    {
+      "pair": 1,
+      "side": "current",
+      "max_rss_kib": 68196,
+      "csv_files": [
+        "charge_table.csv",
+        "fx_path_sec.csv",
+        "lapse_table.csv",
+        "model_point_table_sec.csv",
+        "mort_table.csv"
+      ],
+      "max_error": 1.4901161193847656e-08,
+      "report_sha256": [
+        "475d26d8aa0ae24cb9eed5fc8878d40510f7b8b3bbe7054c0f1c233609d89b4f",
+        "dbaa00d25f1cf31e9b6841edb45463c85980a7adc00b67b60ca169e37c741bf7"
+      ],
+      "point_table_cpu_s": 0.122876867,
+      "point_table_wall_s": 0.12286964800000001,
+      "setup_cpu_s": 0.174372991,
+      "setup_wall_s": 0.174364831,
+      "projection_cpu_s": 0.009949796,
+      "projection_wall_s": 0.009948372,
+      "tables_cpu_s": 0.013350811,
+      "tables_wall_s": 0.013351597000000002,
+      "total_cpu_s": 0.320550465,
+      "total_wall_s": 0.320534448
+    }
+  ],
+  "cpu_quota_before": {
+    "cpu.max": [
+      "400000 100000"
+    ],
+    "cpu.stat": [
+      "usage_usec 10045340774",
+      "user_usec 9192794798",
+      "system_usec 852545976",
+      "nice_usec 24690993",
+      "nr_periods 33468",
+      "nr_throttled 20362",
+      "throttled_usec 1684026147",
+      "nr_bursts 0",
+      "burst_usec 0"
+    ]
+  },
+  "tolerance": {
+    "rtol": 1e-10,
+    "atol": 1e-06
+  },
+  "upstream": {
+    "side": "upstream",
+    "mode": "ordinary",
+    "binary": "e840e80c4b7f464d72906ed4063937e7c7badfd3586cecbf6d4ac48f15a573a0",
+    "scan_binary": null,
+    "columns": [
+      "pols_if",
+      "premiums",
+      "claims_death",
+      "claims_lapse",
+      "conversions",
+      "claim_expenses",
+      "expenses",
+      "commissions",
+      "net_cf",
+      "net_cf_jpy",
+      "fx_spread_jpy",
+      "av_pp",
+      "cv_pp"
+    ],
+    "months": 913,
+    "years": 77,
+    "monthly_values": 11869,
+    "annual_values": 1001
+  },
+  "current": {
+    "side": "current",
+    "mode": "prepared",
+    "binary": "983f3544dd67a832c27f058f119ecf48d06ad28de9616574a6203a7b6538c794",
+    "scan_binary": "860863e0fcd628aefeecbbc859f3fb9dabff854e7ffb192c5f91a7c7f314355b",
+    "columns": [
+      "pols_if",
+      "premiums",
+      "claims_death",
+      "claims_lapse",
+      "conversions",
+      "claim_expenses",
+      "expenses",
+      "commissions",
+      "net_cf",
+      "net_cf_jpy",
+      "fx_spread_jpy",
+      "av_pp",
+      "cv_pp"
+    ],
+    "months": 913,
+    "years": 77,
+    "monthly_values": 11869,
+    "annual_values": 1001
+  },
+  "cpu_quota_after": {
+    "cpu.max": [
+      "400000 100000"
+    ],
+    "cpu.stat": [
+      "usage_usec 10073591584",
+      "user_usec 9218752412",
+      "system_usec 854839171",
+      "nice_usec 25438586",
+      "nr_periods 33540",
+      "nr_throttled 20393",
+      "throttled_usec 1685197838",
+      "nr_bursts 0",
+      "burst_usec 0"
+    ]
+  }
+}

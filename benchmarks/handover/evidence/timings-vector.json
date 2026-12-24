@@ -1,0 +1,310 @@
+{
+  "affinity": [
+    4
+  ],
+  "worker": "ff1beee6983dd621d3109e9331d840b3cdcbe775a0c746baf81a0df93323549c",
+  "adapter": "581174a8fe8645995ec8345bf469817f5ca06fa16f912cd766934338ce7cc4ae",
+  "metadata": {
+    "previous": {
+      "reference": "17f1c2d41fe173057efbc999dfeeb8a7b6b2447b6799ac2bca23018074a86f71",
+      "runner": "f51e2a61fa9bd884fadbe809f8e33e33f99afbede6271e327819e4f43842ee09",
+      "report_builder": "columns = list(df.columns)\nblock = pd.DataFrame(total, columns=columns, index=pd.RangeIndex(len(total), name='t'))\nyears = pd.Index(block.index // 12 + 1, name='proj_year')\nannual = block.drop(columns='pols_if').groupby(years).sum()\nannual.insert(0, 'pols_if', block['pols_if'].groupby(years).first())",
+      "spec": "9d09997f0a65a734fef8a19c8ff982d492406da9d9c7abeb5f803cae83cb176e",
+      "build_log": "d7c51f75e319c7171aac6f3be613d66a37c7532b20147d31331f83983c970f2b",
+      "csv": {
+        "charge_table.csv": "f13baad084c9b6ef27665073e3c4fb6d68b4a89bb12d42cef8af7c91a3460d13",
+        "fx_path_sec.csv": "661e4d4c21874ccd38c570a632cab26aaf9b9aebb05892e0931ebbaf3a9c4bf3",
+        "fx_path_table.csv": "cbf278d9a892d347b554fae6e89147415bea94518b00cac90ee82c3a50ad50a6",
+        "lapse_table.csv": "044708557ddbb70e31694d1bb494ad81d3ceb5bbf1936c7666b294f74c42760d",
+        "model_point_table.csv": "346cb8a92b2004be4e2b03b6cb9424104fead260ecb55f8bd579e7d324d518ca",
+        "model_point_table_sec.csv": "2057ae1c3151fe88ed5d0cce4f60f6693d39789fc7b97c47f4e0b4838faf481f",
+        "mort_table.csv": "b75520fdb248deda71c8ac3d0b9ea026ea540fea6843a5dcaaeefb201f71f586"
+      },
+      "source": {
+        "_mx_classes.py": "9fc1ed78d24fada5d0a2eebbb3e2a4da7e8c6c1aad89f3f106cecd05b24419e6",
+        "_mx_prepared_loop.pyx": "501fdc28cb689167c4789f379113c0af6300e80bf8a3a063eaa0d473c139db23",
+        "_mx_prepared_loop.cpp": "3d80fb6fc95fae88092b60c4a075a54382ac7afd1180efb371b0f3724c31a454"
+      },
+      "binary": {
+        "_mx_prepared_loop.cpython-312-x86_64-linux-gnu.so": "ac93a997043b339d0c5ceece853d560afbb36da107f44456c6d766344cce85c7"
+      },
+      "policies": 9996,
+      "monthly_values": 11869,
+      "annual_values": 1001
+    },
+    "restored": {
+      "reference": "17f1c2d41fe173057efbc999dfeeb8a7b6b2447b6799ac2bca23018074a86f71",
+      "runner": "f51e2a61fa9bd884fadbe809f8e33e33f99afbede6271e327819e4f43842ee09",
+      "report_builder": "columns = list(df.columns)\nblock = pd.DataFrame(total, columns=columns, index=pd.RangeIndex(len(total), name='t'))\nyears = pd.Index(block.index // 12 + 1, name='proj_year')\nannual = block.drop(columns='pols_if').groupby(years).sum()\nannual.insert(0, 'pols_if', block['pols_if'].groupby(years).first())",
+      "spec": "f32d697cef064e4bbba1a5bffc50ac9eb3386f18045af4e85e0aa7e809123cc1",
+      "build_log": "064b429c98780d718d5d11a46fc1391466981c52fad6abbbfa33d60dc86308de",
+      "csv": {
+        "charge_table.csv": "f13baad084c9b6ef27665073e3c4fb6d68b4a89bb12d42cef8af7c91a3460d13",
+        "fx_path_sec.csv": "661e4d4c21874ccd38c570a632cab26aaf9b9aebb05892e0931ebbaf3a9c4bf3",
+        "fx_path_table.csv": "cbf278d9a892d347b554fae6e89147415bea94518b00cac90ee82c3a50ad50a6",
+        "lapse_table.csv": "044708557ddbb70e31694d1bb494ad81d3ceb5bbf1936c7666b294f74c42760d",
+        "model_point_table.csv": "346cb8a92b2004be4e2b03b6cb9424104fead260ecb55f8bd579e7d324d518ca",
+        "model_point_table_sec.csv": "2057ae1c3151fe88ed5d0cce4f60f6693d39789fc7b97c47f4e0b4838faf481f",
+        "mort_table.csv": "b75520fdb248deda71c8ac3d0b9ea026ea540fea6843a5dcaaeefb201f71f586"
+      },
+      "source": {
+        "_mx_classes.py": "e1a5df0d045f24d48dc6efeb6f6dd77a457b5cd17d480d3a665de1d9aff1d406",
+        "_mx_prepared_loop.pyx": "4a019345fa29e1072414ba55c278d95e7f5c151622c9072a620358cce4ff486f",
+        "_mx_prepared_loop.cpp": "e3ae54cdfdd6ba265f19cc22a90f6c528adf2965944ce7f3d97c7c77ae7f313d",
+        "_mx_prepared_scan.pyx": "904eb19fcca69520f9bd7b307541d5c7790bccb8b96692c2e05ab4861039ba36",
+        "_mx_prepared_scan.cpp": "d31a4c8f4c2ac794a47dccf88ef224103fd1789ac41f31b3ee7aceb290e64685"
+      },
+      "binary": {
+        "_mx_prepared_loop.cpython-312-x86_64-linux-gnu.so": "983f3544dd67a832c27f058f119ecf48d06ad28de9616574a6203a7b6538c794",
+        "_mx_prepared_scan.cpython-312-x86_64-linux-gnu.so": "860863e0fcd628aefeecbbc859f3fb9dabff854e7ffb192c5f91a7c7f314355b"
+      },
+      "policies": 9996,
+      "monthly_values": 11869,
+      "annual_values": 1001
+    }
+  },
+  "samples": [
+    {
+      "wall": 4.630614387000605,
+      "cpu": 3.5393634739999995,
+      "setup_wall": 2.3608460880004714,
+      "setup_cpu": 1.8781317309999994,
+      "policies": 9996,
+      "report_sha256": [
+        "5f95bf8a3fee5307f48d54a5b2cbd1d77a29a3bc81914a16632623547a38a553",
+        "b7ce667795ba43adc6e4fedefcb23296595f65545ee7a3abaa54d6e02c3adc95"
+      ],
+      "max_absolute_error": [
+        0.000392913818359375,
+        0.0003910064697265625
+      ],
+      "csv_opened": [
+        "charge_table.csv",
+        "fx_path_sec.csv",
+        "lapse_table.csv",
+        "model_point_table_sec.csv",
+        "mort_table.csv"
+      ],
+      "side": "previous",
+      "pair": 1
+    },
+    {
+      "wall": 4.603853509999681,
+      "cpu": 3.6555340650000003,
+      "setup_wall": 2.434300857999915,
+      "setup_cpu": 1.9404656229999997,
+      "policies": 9996,
+      "report_sha256": [
+        "5f95bf8a3fee5307f48d54a5b2cbd1d77a29a3bc81914a16632623547a38a553",
+        "b7ce667795ba43adc6e4fedefcb23296595f65545ee7a3abaa54d6e02c3adc95"
+      ],
+      "max_absolute_error": [
+        0.000392913818359375,
+        0.0003910064697265625
+      ],
+      "csv_opened": [
+        "charge_table.csv",
+        "fx_path_sec.csv",
+        "lapse_table.csv",
+        "model_point_table_sec.csv",
+        "mort_table.csv"
+      ],
+      "side": "restored",
+      "pair": 1
+    },
+    {
+      "wall": 3.3734819779992904,
+      "cpu": 2.5422662369999998,
+      "setup_wall": 1.5050908309995066,
+      "setup_cpu": 1.0959711690000002,
+      "policies": 9996,
+      "report_sha256": [
+        "5f95bf8a3fee5307f48d54a5b2cbd1d77a29a3bc81914a16632623547a38a553",
+        "b7ce667795ba43adc6e4fedefcb23296595f65545ee7a3abaa54d6e02c3adc95"
+      ],
+      "max_absolute_error": [
+        0.000392913818359375,
+        0.0003910064697265625
+      ],
+      "csv_opened": [
+        "charge_table.csv",
+        "fx_path_sec.csv",
+        "lapse_table.csv",
+        "model_point_table_sec.csv",
+        "mort_table.csv"
+      ],
+      "side": "restored",
+      "pair": 2
+    },
+    {
+      "wall": 3.8598517430000356,
+      "cpu": 2.456717049999999,
+      "setup_wall": 1.9774895740001739,
+      "setup_cpu": 1.0524734000000002,
+      "policies": 9996,
+      "report_sha256": [
+        "5f95bf8a3fee5307f48d54a5b2cbd1d77a29a3bc81914a16632623547a38a553",
+        "b7ce667795ba43adc6e4fedefcb23296595f65545ee7a3abaa54d6e02c3adc95"
+      ],
+      "max_absolute_error": [
+        0.000392913818359375,
+        0.0003910064697265625
+      ],
+      "csv_opened": [
+        "charge_table.csv",
+        "fx_path_sec.csv",
+        "lapse_table.csv",
+        "model_point_table_sec.csv",
+        "mort_table.csv"
+      ],
+      "side": "previous",
+      "pair": 2
+    },
+    {
+      "wall": 3.5556994810003744,
+      "cpu": 2.5944172089999995,
+      "setup_wall": 1.3429083809996882,
+      "setup_cpu": 1.0231224759999993,
+      "policies": 9996,
+      "report_sha256": [
+        "5f95bf8a3fee5307f48d54a5b2cbd1d77a29a3bc81914a16632623547a38a553",
+        "b7ce667795ba43adc6e4fedefcb23296595f65545ee7a3abaa54d6e02c3adc95"
+      ],
+      "max_absolute_error": [
+        0.000392913818359375,
+        0.0003910064697265625
+      ],
+      "csv_opened": [
+        "charge_table.csv",
+        "fx_path_sec.csv",
+        "lapse_table.csv",
+        "model_point_table_sec.csv",
+        "mort_table.csv"
+      ],
+      "side": "previous",
+      "pair": 3
+    },
+    {
+      "wall": 3.0210282190000726,
+      "cpu": 2.422355292999999,
+      "setup_wall": 1.1797052369993253,
+      "setup_cpu": 0.9349424629999987,
+      "policies": 9996,
+      "report_sha256": [
+        "5f95bf8a3fee5307f48d54a5b2cbd1d77a29a3bc81914a16632623547a38a553",
+        "b7ce667795ba43adc6e4fedefcb23296595f65545ee7a3abaa54d6e02c3adc95"
+      ],
+      "max_absolute_error": [
+        0.000392913818359375,
+        0.0003910064697265625
+      ],
+      "csv_opened": [
+        "charge_table.csv",
+        "fx_path_sec.csv",
+        "lapse_table.csv",
+        "model_point_table_sec.csv",
+        "mort_table.csv"
+      ],
+      "side": "restored",
+      "pair": 3
+    },
+    {
+      "wall": 2.791976534999776,
+      "cpu": 2.622101797000001,
+      "setup_wall": 1.1403098889995817,
+      "setup_cpu": 1.0753802120000007,
+      "policies": 9996,
+      "report_sha256": [
+        "5f95bf8a3fee5307f48d54a5b2cbd1d77a29a3bc81914a16632623547a38a553",
+        "b7ce667795ba43adc6e4fedefcb23296595f65545ee7a3abaa54d6e02c3adc95"
+      ],
+      "max_absolute_error": [
+        0.000392913818359375,
+        0.0003910064697265625
+      ],
+      "csv_opened": [
+        "charge_table.csv",
+        "fx_path_sec.csv",
+        "lapse_table.csv",
+        "model_point_table_sec.csv",
+        "mort_table.csv"
+      ],
+      "side": "restored",
+      "pair": 4
+    },
+    {
+      "wall": 4.707787477999773,
+      "cpu": 3.814596159999999,
+      "setup_wall": 2.30335968899999,
+      "setup_cpu": 1.8486191040000008,
+      "policies": 9996,
+      "report_sha256": [
+        "5f95bf8a3fee5307f48d54a5b2cbd1d77a29a3bc81914a16632623547a38a553",
+        "b7ce667795ba43adc6e4fedefcb23296595f65545ee7a3abaa54d6e02c3adc95"
+      ],
+      "max_absolute_error": [
+        0.000392913818359375,
+        0.0003910064697265625
+      ],
+      "csv_opened": [
+        "charge_table.csv",
+        "fx_path_sec.csv",
+        "lapse_table.csv",
+        "model_point_table_sec.csv",
+        "mort_table.csv"
+      ],
+      "side": "previous",
+      "pair": 4
+    },
+    {
+      "wall": 3.886714187000507,
+      "cpu": 2.9928003330000017,
+      "setup_wall": 1.5066850780003733,
+      "setup_cpu": 1.1956942030000022,
+      "policies": 9996,
+      "report_sha256": [
+        "5f95bf8a3fee5307f48d54a5b2cbd1d77a29a3bc81914a16632623547a38a553",
+        "b7ce667795ba43adc6e4fedefcb23296595f65545ee7a3abaa54d6e02c3adc95"
+      ],
+      "max_absolute_error": [
+        0.000392913818359375,
+        0.0003910064697265625
+      ],
+      "csv_opened": [
+        "charge_table.csv",
+        "fx_path_sec.csv",
+        "lapse_table.csv",
+        "model_point_table_sec.csv",
+        "mort_table.csv"
+      ],
+      "side": "previous",
+      "pair": 5
+    },
+    {
+      "wall": 6.271463820000463,
+      "cpu": 4.132798329000002,
+      "setup_wall": 3.27107424299993,
+      "setup_cpu": 1.9526972490000016,
+      "policies": 9996,
+      "report_sha256": [
+        "5f95bf8a3fee5307f48d54a5b2cbd1d77a29a3bc81914a16632623547a38a553",
+        "b7ce667795ba43adc6e4fedefcb23296595f65545ee7a3abaa54d6e02c3adc95"
+      ],
+      "max_absolute_error": [
+        0.000392913818359375,
+        0.0003910064697265625
+      ],
+      "csv_opened": [
+        "charge_table.csv",
+        "fx_path_sec.csv",
+        "lapse_table.csv",
+        "model_point_table_sec.csv",
+        "mort_table.csv"
+      ],
+      "side": "restored",
+      "pair": 5
+    }
+  ],
+  "cgroup_start": "usage_usec 7382858114\nuser_usec 6743679796\nsystem_usec 639178317\nnice_usec 0\nnr_periods 26540\nnr_throttled 17056\nthrottled_usec 1567663188\nnr_bursts 0\nburst_usec 0\n",
+  "cgroup_end": "usage_usec 7587642250\nuser_usec 6932202511\nsystem_usec 655439739\nnice_usec 0\nnr_periods 27052\nnr_throttled 17554\nthrottled_usec 1614777410\nnr_bursts 0\nburst_usec 0\n"
+}

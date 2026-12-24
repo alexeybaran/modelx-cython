@@ -1,0 +1,276 @@
+{
+  "before_median_seconds": 1.3413455399995655,
+  "after_median_seconds": 0.18618779900043592,
+  "prior_vs_candidate": 7.204261220126594,
+  "before_median_cpu_seconds": 0.23876002299999932,
+  "after_median_cpu_seconds": 0.03820020000000035,
+  "prior_vs_candidate_cpu": 6.250229658483389,
+  "paired_trials": [
+    {
+      "power-before": {
+        "seconds": 0.9269148690000293,
+        "cpu_seconds": 0.2247956680000005,
+        "native_power": [],
+        "boxed_power": [
+          {
+            "cell": "Market.pv",
+            "column": 19,
+            "line": 55
+          }
+        ],
+        "memory": {
+          "input_bytes": 4096,
+          "workspace_bytes": 16,
+          "cached_output_bytes": 0,
+          "output_bytes": 2949120
+        }
+      },
+      "power-final": {
+        "seconds": 0.19075659200007067,
+        "cpu_seconds": 0.05044796500000004,
+        "native_power": [
+          {
+            "cell": "Market.pv",
+            "column": 19,
+            "line": 55
+          }
+        ],
+        "boxed_power": [],
+        "memory": {
+          "input_bytes": 4096,
+          "workspace_bytes": 16,
+          "cached_output_bytes": 0,
+          "output_bytes": 2949120
+        }
+      }
+    },
+    {
+      "power-final": {
+        "seconds": 0.20589211899914517,
+        "cpu_seconds": 0.045531180000000226,
+        "native_power": [
+          {
+            "cell": "Market.pv",
+            "column": 19,
+            "line": 55
+          }
+        ],
+        "boxed_power": [],
+        "memory": {
+          "input_bytes": 4096,
+          "workspace_bytes": 16,
+          "cached_output_bytes": 0,
+          "output_bytes": 2949120
+        }
+      },
+      "power-before": {
+        "seconds": 1.6633169960005034,
+        "cpu_seconds": 0.2691833480000003,
+        "native_power": [],
+        "boxed_power": [
+          {
+            "cell": "Market.pv",
+            "column": 19,
+            "line": 55
+          }
+        ],
+        "memory": {
+          "input_bytes": 4096,
+          "workspace_bytes": 16,
+          "cached_output_bytes": 0,
+          "output_bytes": 2949120
+        }
+      }
+    },
+    {
+      "power-before": {
+        "seconds": 1.1147027719998732,
+        "cpu_seconds": 0.21667761399999907,
+        "native_power": [],
+        "boxed_power": [
+          {
+            "cell": "Market.pv",
+            "column": 19,
+            "line": 55
+          }
+        ],
+        "memory": {
+          "input_bytes": 4096,
+          "workspace_bytes": 16,
+          "cached_output_bytes": 0,
+          "output_bytes": 2949120
+        }
+      },
+      "power-final": {
+        "seconds": 0.15683631299998524,
+        "cpu_seconds": 0.03373049799999972,
+        "native_power": [
+          {
+            "cell": "Market.pv",
+            "column": 19,
+            "line": 55
+          }
+        ],
+        "boxed_power": [],
+        "memory": {
+          "input_bytes": 4096,
+          "workspace_bytes": 16,
+          "cached_output_bytes": 0,
+          "output_bytes": 2949120
+        }
+      }
+    },
+    {
+      "power-final": {
+        "seconds": 0.1998167559995636,
+        "cpu_seconds": 0.03820020000000035,
+        "native_power": [
+          {
+            "cell": "Market.pv",
+            "column": 19,
+            "line": 55
+          }
+        ],
+        "boxed_power": [],
+        "memory": {
+          "input_bytes": 4096,
+          "workspace_bytes": 16,
+          "cached_output_bytes": 0,
+          "output_bytes": 2949120
+        }
+      },
+      "power-before": {
+        "seconds": 1.7731376980000277,
+        "cpu_seconds": 0.3082478420000001,
+        "native_power": [],
+        "boxed_power": [
+          {
+            "cell": "Market.pv",
+            "column": 19,
+            "line": 55
+          }
+        ],
+        "memory": {
+          "input_bytes": 4096,
+          "workspace_bytes": 16,
+          "cached_output_bytes": 0,
+          "output_bytes": 2949120
+        }
+      }
+    },
+    {
+      "power-before": {
+        "seconds": 1.3756498310003735,
+        "cpu_seconds": 0.2368003260000009,
+        "native_power": [],
+        "boxed_power": [
+          {
+            "cell": "Market.pv",
+            "column": 19,
+            "line": 55
+          }
+        ],
+        "memory": {
+          "input_bytes": 4096,
+          "workspace_bytes": 16,
+          "cached_output_bytes": 0,
+          "output_bytes": 2949120
+        }
+      },
+      "power-final": {
+        "seconds": 0.15471714100021927,
+        "cpu_seconds": 0.02797743999999991,
+        "native_power": [
+          {
+            "cell": "Market.pv",
+            "column": 19,
+            "line": 55
+          }
+        ],
+        "boxed_power": [],
+        "memory": {
+          "input_bytes": 4096,
+          "workspace_bytes": 16,
+          "cached_output_bytes": 0,
+          "output_bytes": 2949120
+        }
+      }
+    },
+    {
+      "power-final": {
+        "seconds": 0.1751954849996764,
+        "cpu_seconds": 0.03524998699999937,
+        "native_power": [
+          {
+            "cell": "Market.pv",
+            "column": 19,
+            "line": 55
+          }
+        ],
+        "boxed_power": [],
+        "memory": {
+          "input_bytes": 4096,
+          "workspace_bytes": 16,
+          "cached_output_bytes": 0,
+          "output_bytes": 2949120
+        }
+      },
+      "power-before": {
+        "seconds": 1.2634709920002933,
+        "cpu_seconds": 0.23876002299999932,
+        "native_power": [],
+        "boxed_power": [
+          {
+            "cell": "Market.pv",
+            "column": 19,
+            "line": 55
+          }
+        ],
+        "memory": {
+          "input_bytes": 4096,
+          "workspace_bytes": 16,
+          "cached_output_bytes": 0,
+          "output_bytes": 2949120
+        }
+      }
+    },
+    {
+      "power-before": {
+        "seconds": 1.3413455399995655,
+        "cpu_seconds": 0.25228513099999894,
+        "native_power": [],
+        "boxed_power": [
+          {
+            "cell": "Market.pv",
+            "column": 19,
+            "line": 55
+          }
+        ],
+        "memory": {
+          "input_bytes": 4096,
+          "workspace_bytes": 16,
+          "cached_output_bytes": 0,
+          "output_bytes": 2949120
+        }
+      },
+      "power-final": {
+        "seconds": 0.18618779900043592,
+        "cpu_seconds": 0.03825044799999944,
+        "native_power": [
+          {
+            "cell": "Market.pv",
+            "column": 19,
+            "line": 55
+          }
+        ],
+        "boxed_power": [],
+        "memory": {
+          "input_bytes": 4096,
+          "workspace_bytes": 16,
+          "cached_output_bytes": 0,
+          "output_bytes": 2949120
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,150 @@
+{
+  "product": "CI_UK_SEC",
+  "kind": "ordinary",
+  "policies": 14,
+  "copies": 1,
+  "affinity": [
+    3
+  ],
+  "worker_sha256": "13b8ca0e9ad7367016585f84b921f5b118068c6c110ce890ad766885598c19d9",
+  "runner_sha256": "e6db3cad052e6982b90d33a10bae5b600ddfb383b2df360dbf46908040d3fca8",
+  "book_path": "/workspace/scratch/architecture-finish/handoff-stage/inputs/CI_UK_SEC/book",
+  "control_book": false,
+  "csv": {
+    "ci_rate_table.csv": "ee156f873e5389d977472bb7745e862fcfb0ee74bcdc427636a5a14fcdae68df",
+    "lapse_table.csv": "0021d000669dd279abd8a8218519e0f063a2288cbac4bc36ffdc09dcaed74dfb",
+    "model_point_table.csv": "0cb5dcfb183c240a367c419d3e9bfa4031363c1e96f4c1733bba92a4bff92a81",
+    "model_point_table_sec.csv": "74a7e9f6b9602e3b3f8b9df7251d49579285a0f376d13fe5bab6ab9595e477f3"
+  },
+  "report_builder": "columns = list(df.columns)\nblock = pd.DataFrame(total, columns=columns, index=pd.RangeIndex(len(total), name='t'))\nyears = pd.Index(block.index // 12 + 1, name='proj_year')\nannual = block.drop(columns='pols_if').groupby(years).sum()\nannual.insert(0, 'pols_if', block['pols_if'].groupby(years).first())",
+  "samples": [
+    {
+      "pair": 1,
+      "side": "current",
+      "max_rss_kib": 66444,
+      "csv_files": [
+        "ci_rate_table.csv",
+        "lapse_table.csv",
+        "model_point_table_sec.csv"
+      ],
+      "max_error": 9.094947017729282e-13,
+      "report_sha256": [
+        "528236dea20fc0d1b55d34273841686c9a43aa26cad971653c9c7c835941ef9e",
+        "434bdef50d6c26e4a67616fb00220f15203ec57987edbcde5855a0f8515f80aa"
+      ],
+      "point_table_cpu_s": 0.07876296,
+      "point_table_wall_s": 0.078758485,
+      "setup_cpu_s": 0.104190403,
+      "setup_wall_s": 0.104309025,
+      "projection_cpu_s": 0.006037717000000001,
+      "projection_wall_s": 0.006034313,
+      "tables_cpu_s": 0.009485405,
+      "tables_wall_s": 0.009491707,
+      "total_cpu_s": 0.198476485,
+      "total_wall_s": 0.19859353000000002
+    },
+    {
+      "pair": 1,
+      "side": "upstream",
+      "max_rss_kib": 61472,
+      "csv_files": [
+        "ci_rate_table.csv",
+        "lapse_table.csv",
+        "model_point_table_sec.csv"
+      ],
+      "max_error": 0.0,
+      "report_sha256": [
+        "2d1b0bee5877af49648049c84aa72b49f4a66609e0d18f8e22047ee7feadecd0",
+        "095ec6cd628f6c347cdd1187f0615b192598b793d22d9d565f59a08c72536027"
+      ],
+      "point_table_cpu_s": 0.06052841900000001,
+      "point_table_wall_s": 0.060658697000000004,
+      "setup_cpu_s": 0.003569542,
+      "setup_wall_s": 0.003598127,
+      "projection_cpu_s": 0.17384273,
+      "projection_wall_s": 0.17769831900000002,
+      "tables_cpu_s": 0.010311506,
+      "tables_wall_s": 0.010310386000000001,
+      "total_cpu_s": 0.248252197,
+      "total_wall_s": 0.252265529
+    }
+  ],
+  "cpu_quota_before": {
+    "cpu.max": [
+      "400000 100000"
+    ],
+    "cpu.stat": [
+      "usage_usec 9472686351",
+      "user_usec 8665727223",
+      "system_usec 806959127",
+      "nice_usec 9436732",
+      "nr_periods 32027",
+      "nr_throttled 19612",
+      "throttled_usec 1666912089",
+      "nr_bursts 0",
+      "burst_usec 0"
+    ]
+  },
+  "tolerance": {
+    "rtol": 1e-10,
+    "atol": 1e-06
+  },
+  "upstream": {
+    "side": "upstream",
+    "mode": "ordinary",
+    "binary": "b3cf32e19532ffcbf96a40ae5c558cfd198cbc9d4b229b4eb75c5ad4e26a345c",
+    "scan_binary": null,
+    "columns": [
+      "pols_if",
+      "premiums",
+      "claims_main",
+      "claims_ap",
+      "claims_child",
+      "claims_lapse",
+      "claim_expenses",
+      "expenses",
+      "net_cf"
+    ],
+    "months": 313,
+    "years": 27,
+    "monthly_values": 2817,
+    "annual_values": 243
+  },
+  "current": {
+    "side": "current",
+    "mode": "prepared",
+    "binary": "8261fa981ae528252434f0921ed731c9568e165080277d38ebe4ae445d4a12da",
+    "scan_binary": null,
+    "columns": [
+      "pols_if",
+      "premiums",
+      "claims_main",
+      "claims_ap",
+      "claims_child",
+      "claims_lapse",
+      "claim_expenses",
+      "expenses",
+      "net_cf"
+    ],
+    "months": 313,
+    "years": 27,
+    "monthly_values": 2817,
+    "annual_values": 243
+  },
+  "cpu_quota_after": {
+    "cpu.max": [
+      "400000 100000"
+    ],
+    "cpu.stat": [
+      "usage_usec 9493306032",
+      "user_usec 8684476679",
+      "system_usec 808829352",
+      "nice_usec 9561800",
+      "nr_periods 32079",
+      "nr_throttled 19637",
+      "throttled_usec 1667380171",
+      "nr_bursts 0",
+      "burst_usec 0"
+    ]
+  }
+}

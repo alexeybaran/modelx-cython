@@ -5,6 +5,9 @@ ordered report columns, stages fresh sources and plans, and checks the
 input files and ABI before the native build. The exported Python host
 remains available for other Cells.
 
+For current source revisions, portable timing and open qualification
+items, see the [compiler and SEC handover](../handover/README.md).
+
 * The companion lifelib checkout provides the 19 US and UK reports.
   Its `benchmarks/sec/reports.json` contains the input limits, execution
   options and two threshold queries. Run the following command from that

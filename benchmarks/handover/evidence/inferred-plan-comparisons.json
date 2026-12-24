@@ -1,0 +1,60 @@
+[
+  {
+    "product": "IP_UK_SEC",
+    "inferred": [
+      "pols_sick_dur"
+    ],
+    "plan_fields_changed": [
+      "inferred_dense_phases"
+    ],
+    "generated_sha256": {
+      "_mx_prepared_loop.pyx": [
+        "9e33f9232b568d6675e099f79f42d8f26bc6e75672312c3f4fa04c622bbda77a",
+        "9e33f9232b568d6675e099f79f42d8f26bc6e75672312c3f4fa04c622bbda77a"
+      ],
+      "_mx_loop_arithmetic.h": [
+        "53220768f0f6d8e150b3aaf3347accc1ffeb39a1b25fb4e8936f3e4254bc6637",
+        "53220768f0f6d8e150b3aaf3347accc1ffeb39a1b25fb4e8936f3e4254bc6637"
+      ],
+      "_mx_prepared_inputs.py": [
+        "258422212db38e3adc9e615b4bed735d1879055778490f45f02644393ebd673f",
+        "258422212db38e3adc9e615b4bed735d1879055778490f45f02644393ebd673f"
+      ]
+    }
+  },
+  {
+    "product": "WholeLife_JP_SEC",
+    "inferred": [
+      "pols_apl_exit_at",
+      "pols_apl_in",
+      "pols_if_apl"
+    ],
+    "plan_fields_changed": [
+      "inferred_dense_phases"
+    ],
+    "generated_sha256": {
+      "_mx_prepared_loop.pyx": [
+        "cb281d09efaa5cd504224fd4c2ce801e2ed11db7ee2f7e5d990c91873b609185",
+        "cb281d09efaa5cd504224fd4c2ce801e2ed11db7ee2f7e5d990c91873b609185"
+      ],
+      "_mx_loop_arithmetic.h": [
+        "53220768f0f6d8e150b3aaf3347accc1ffeb39a1b25fb4e8936f3e4254bc6637",
+        "53220768f0f6d8e150b3aaf3347accc1ffeb39a1b25fb4e8936f3e4254bc6637"
+      ],
+      "_mx_prepared_inputs.py": [
+        "258422212db38e3adc9e615b4bed735d1879055778490f45f02644393ebd673f",
+        "258422212db38e3adc9e615b4bed735d1879055778490f45f02644393ebd673f"
+      ]
+    }
+  },
+  {
+    "product": "Endowment_JP_SEC",
+    "replacement": "4464-byte automatic reuse",
+    "generated_sha256": {
+      "_mx_prepared_loop.pyx": [
+        "20eb5c857aed79d91b3632a7e0f6bc39e139f3f034ba16a5dadb5b6d6c5a27d3",
+        "20eb5c857aed79d91b3632a7e0f6bc39e139f3f034ba16a5dadb5b6d6c5a27d3"
+      ]
+    }
+  }
+]

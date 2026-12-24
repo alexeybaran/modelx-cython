@@ -1,0 +1,5 @@
+Term_UK_SEC reused 331.675
+PA_UK_SEC reused 497.811
+Term_JP_SEC reused 217.683
+Annuity_JP_SEC reused 322.096
+Medical_JP_SEC reused 473.229
