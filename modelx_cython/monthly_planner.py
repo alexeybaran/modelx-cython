@@ -1,76 +1,29 @@
-"""Adapt an exported model and its sample to the pinned monthly planner."""
+"""Adapt an exported model and its sample to the packaged monthly planner."""
 
 import ast
 from copy import deepcopy
-import hashlib
-import json
-import logging
 import math
 from pathlib import Path
-import subprocess
 import sys
-from tempfile import TemporaryDirectory
-
-import numpy as np
 
 from modelx_cython.consts import MX_SELF, SPACE_PARAMS
-
-
-_logger = logging.getLogger(__name__)
-
-
-# Identify the planner by the sources it loads, including uncommitted patches.
-_ISL_SOURCES = (
-    "authoring-trial/lower.py",
-    "authoring-trial/py/model.py",
-    "end-to-end-trial/py/compiler.py",
-    "end-to-end-trial/py/models.py",
-    "gpu-pilot/backends/cpp/gen.py",
-    "gpu-pilot/backends/cpp/pyrt.h",
-    "gpu-pilot/backends/reference/precision.py",
-    "gpu-pilot/looptool/__init__.py",
-    "gpu-pilot/looptool/absint.py",
-    "gpu-pilot/looptool/emit_cs.py",
-    "gpu-pilot/looptool/emit_cuda.py",
-    "gpu-pilot/looptool/emit_ilgpu.py",
-    "gpu-pilot/looptool/export_schedule.py",
-    "gpu-pilot/looptool/model.py",
-    "gpu-pilot/looptool/schedule.py",
-    "gpu-pilot/looptool/stable_forms.py",
-    "next/acceptance.py",
-    "next/regression.py",
-    "verified/derive.py",
-    "verified/experiment.py",
-    "verified/oracle.py",
-    "verified/strict/check.py",
-)
-_ISL_DIGEST = "05707f69cd4c0b018acd40381b586ac2d245568a6c7c8700a0769b186ac686ae"
-
-
-def _checkout(spec_dir, options):
-    study = (spec_dir / options["reference_checkout"]).resolve() / "devnotes/platform-study"
-    digest = hashlib.sha256()
-    for name in _ISL_SOURCES:
-        path = study / name
-        if not path.is_file():
-            raise ValueError(f"Missing monthly planner input {path}")
-        digest.update(path.read_text(encoding="utf-8").encode())
-    if digest.hexdigest() != _ISL_DIGEST:
-        raise ValueError(f"Expected the pinned ISL planner sources in {study}")
-    return study
+from .report_contract import THRESHOLD_OPERATORS
+from ._numeric import reference_key
 
 
 def _names(options, key, description):
     names = options.get(key, ())
     if not isinstance(names, (list, tuple)) or any(not isinstance(n, str) for n in names):
         raise ValueError(f"planner.{key} must list {description}")
+    if len(set(names)) != len(names):
+        raise ValueError(f"planner.{key} must list distinct names")
     return names
 
 
 def _instances(cells):
-    """Specialized instances retain the original formula and parameter names."""
+    """Specialized instances retain the original Cell names."""
     for cell in cells:
-        yield cell["formula"].partition("(")[0].removeprefix("def "), cell
+        yield cell["source"], cell
 
 
 class _Unbind(ast.NodeTransformer):
@@ -131,17 +84,9 @@ def _extract(nodes, roots, data_ref):
     return {name: formulas[name] for name in nodes if name in formulas}, data_names
 
 
-def _reference_value(value):
-    if type(value) is float:
-        return {"kind": "float", "value": value.hex()}
-    if type(value) in (bool, int):
-        return {"kind": type(value).__name__, "value": value}
-    if isinstance(value, tuple) and all(type(item) is int for item in value):
-        return {"kind": "inttuple", "value": value}
-    return None
-
-
 def _sample_inputs(data, names):
+    from ._numeric import is_series, monthly_array, scalar_origin
+
     metadata, attributes = {}, []
     for name in sorted(names):
         value = getattr(data, name)
@@ -149,7 +94,7 @@ def _sample_inputs(data, names):
             value = value()
         else:
             attributes.append(name)
-        array = np.asarray(value)
+        array = monthly_array(value, name)
         if array.dtype.kind in "biu":
             dtype = "int64"
         elif array.dtype.kind == "f":
@@ -160,6 +105,11 @@ def _sample_inputs(data, names):
             metadata[name] = {"kind": "scalar", "value": array.item()}
         else:
             metadata[name] = {"kind": "array", "dtype": dtype, "shape": list(array.shape)}
+        if array.dtype.kind == "b":
+            metadata[name]["boolean"] = True
+        if is_series(value):
+            metadata[name]["label_lookup"] = True
+        metadata[name]["scalar_origin"] = scalar_origin(value)
     return metadata, attributes
 
 
@@ -218,7 +168,7 @@ def _report(options):
     calls = {name: [call] if isinstance(call, str) else call for name, call in quantities.items()}
     names = list(calls)
     months = options.get("months")
-    if type(months) is not int or months <= 0 or not names:
+    if type(months) is not int or not 0 < months <= sys.maxsize or not names:
         raise ValueError("Monthly planner requires a positive horizon and at least one report quantity")
     if any(not isinstance(call, (tuple, list)) or not call or not isinstance(call[0], str)
            for call in calls.values()):
@@ -236,28 +186,23 @@ def _check_report_cells(results, formulas, axis, horizon):
             raise ValueError(f"Report quantity {quantity!r} must call a monthly Cell with its extra arguments")
 
 
-def create_plan(spec_dir, spec, unit, space_class, model):
-    """Plan a report from the authored Cells and the sampled Data space."""
-    options = spec["planner"]
-    if not isinstance(options, dict) or "reference_checkout" not in options:
-        raise ValueError("prepared_loop.planner requires a reference_checkout")
-    if "profile" in options:
-        raise ValueError("Apply model-specific formula changes before export and specify planner.months and planner.quantities")
-    if sys.version_info < (3, 9):
-        raise ValueError("The monthly planner needs Python 3.9 or later")
-    study = _checkout(spec_dir, options)
-    results = _report(options)
-    space = model._mx_spaces[spec["space"]]
-    params = getattr(sys.modules[type(space).__module__], f"{SPACE_PARAMS}_{spec['space']}", ())
-    if len(params) != 1:
-        raise ValueError("The monthly planner requires one item parameter")
-    data_ref = spec.get("data_ref", "data")
-    axis = options.get("axis", "t")
-    horizon = options.get("horizon_cell", "proj_len")
-    cls = unit.module_info.classes[space_class]
-    methods = unit.module_info.cell_formulas[space_class]
-    nodes = {name: methods[name] for name in cls.cells if name in methods}
-    _check_report_cells(results, nodes, axis, horizon)
+def make_plan(request):
+    from modelx_cython._monthly.planner import export_report
+    engine = request.get("engine", "isl")
+    if engine not in ("isl", "demand"):
+        raise ValueError(f"Unknown monthly planner engine {engine!r}")
+    try:
+        plan = export_report(request, fixed=engine == "isl")
+    except (ValueError, TypeError) as exc:
+        if engine == "isl":
+            raise ValueError(f"Fixed ISL report unavailable: {exc}") from exc
+        raise
+    if (plan.get("format"), plan.get("version")) != ("modelx-monthly", 1):
+        raise ValueError("Incompatible monthly plan version")
+    return plan
+
+
+def _bind_policy_cells(nodes, data_ref, parameter, options, horizon):
     bind_horizon = options.get('bind_horizon', False)
     if type(bind_horizon) is not bool:
         raise ValueError('planner.bind_horizon must be a Boolean')
@@ -270,30 +215,31 @@ def create_plan(spec_dir, spec, unit, space_class, model):
         bound_fields[field] = cell
         formula = deepcopy(nodes[cell])
         formula.body = ast.parse(
-            f'return {MX_SELF}.{data_ref}.{field}()[{MX_SELF}.{params[0]}]'
+            f'return {MX_SELF}.{data_ref}.{field}()[{MX_SELF}.{parameter}]'
         ).body
         nodes[cell] = formula
+    return bound_fields
+
+
+def _sized_monthly_domains(sizes_by_params, nodes, axis):
+    domains = {}
+    for cell, node in nodes.items():
+        names = tuple(p.arg for p in node.args.args[1:])
+        if (len(names) == 2 and names[0] == axis
+                and (sizes := sizes_by_params.get(names)) and sizes[1] > 0):
+            domains[cell] = dict(name=names[1], width=sizes[1])
+    return domains
+
+
+def _dense_phases(options, domains, nodes, axis, input_counts):
     dense_phases = {}
-    for name in _names(options, "dense_phases", "Cells with a dense integer key"):
-        names = tuple(p.arg for p in nodes[name].args.args[1:]) if name in nodes else ()
-        sizes = cls.cells_arg_sizes.get(names)
-        if len(names) != 2 or names[0] != axis or not sizes or sizes[1] < 1:
+    triangular = _names(options, "triangular_phases", "Cells keyed from zero to the current month")
+    for name in (*_names(options, "dense_phases", "Cells with a dense integer key"), *triangular):
+        if name not in domains:
             raise ValueError(f"Dense phase {name!r} requires a month and one sized integer key")
-        dense_phases[name] = dict(name=names[1], width=sizes[1])
-    script = Path(__file__).with_name("_reference_planner.py")
-    roots = [horizon, *(call[0] for call in results["calls"].values())]
-    first = options.get("start_cell")
-    if first is not None:
-        if not isinstance(first, str) or first not in nodes or len(nodes[first].args.args) != 1:
-            raise ValueError("start_cell must name a parameterless Cell")
-        roots.append(first)
-    formulas, data_names = _extract(nodes, roots, data_ref)
-    data = getattr(space, data_ref)
-    results["points"] = len(getattr(data, spec.get("row_count_cell", "model_point_table"))())
-    data_values, attributes = _sample_inputs(data, data_names - bound_fields.keys())
-    for field in bound_fields.keys() & data_names:
-        data_values[field] = dict(kind='array', dtype='int64', shape=[results['points']])
-    formulas, input_counts = _fold_input_counts(formulas, data_values, attributes, options.get('input_counts', ()))
+        dense_phases[name] = dict(domains[name])
+        if name in triangular:
+            dense_phases[name]["triangular"] = True
     # A two- or higher-dimensional Cell may have a dense first key plus
     # finite timing labels. Require a verified width from a bound Data input.
     axes = options.get("dense_input_axes", {})
@@ -305,32 +251,12 @@ def create_plan(spec_dir, spec, unit, space_class, model):
                 or input_counts[count] <= 0):
             raise ValueError(f"Invalid dense input axis for {name!r}")
         dense_phases[name] = dict(name=args[1].arg, width=input_counts[count])
-    refs, ref_specs, math_refs = {}, {}, []
-    for name in cls.refs:
-        if name in (data_ref, params[0]):
-            continue
-        value = getattr(space, name)
-        if value is math:
-            math_refs.append(name)
-        encoded = _reference_value(value)
-        if encoded is not None:
-            refs[name], ref_specs[name] = value, encoded
-    request = dict(study=str(study), space=spec["space"], item_param=params[0],
-                   time_param=axis, horizon_cell=horizon, start_cell=first, formulas=formulas, refs=ref_specs,
-                   data=data_values, results=results, math_refs=math_refs, dense_phases=dense_phases)
-    with TemporaryDirectory(prefix="mx2cy-monthly-") as work:
-        result = subprocess.run([sys.executable, "-I", str(script), work],
-                                input=json.dumps(request), capture_output=True, text=True)
-        if result.returncode:
-            raise ValueError(f"Monthly planner failed for {spec['space']}:\n{result.stderr.strip()}")
-        plan = json.loads((Path(work) / "schedule/model.json").read_text(encoding="utf-8"))
-    if plan.get("mode") == "demand":
-        if options.get("require_isl") or first is not None:
-            raise ValueError(f"Fixed ISL report unavailable: {plan.get('fallback_reason')}")
-        _logger.info("Planned %d runtime-keyed Cells for %s", len(plan["demand_cells"]), spec["space"])
-    else:
-        _logger.info("Planned %d monthly phases for %s", len(plan["month"]["cells"]), spec["space"])
-    arithmetic = study / "gpu-pilot/backends/cpp/pyrt.h"
+    if set(axes).intersection(triangular):
+        raise ValueError("Triangular keys cannot also have a bound dense input axis")
+    return dense_phases, triangular
+
+
+def _apply_reuse(plan, cls, nodes, options):
     memoized = _names(options, "memoized_keys", "Cells with dense integer keys")
     monthly = set(_names(options, "bind_monthly_inputs", "independent monthly Cells"))
     bound = set()
@@ -365,6 +291,157 @@ def create_plan(spec_dir, spec, unit, space_class, model):
             bound.add(source)
     if missing := keyed - bound:
         raise ValueError(f'Keyed inputs require a sized integer key: {", ".join(sorted(missing))}')
+    from modelx_cython._monthly.materialize import choose_reuse
+    choose_reuse(plan, cls.cells_arg_sizes, memoized, options.get("reuse_budget_bytes", 0))
+
+
+def _configure(plan, options, bound_fields, dense_phases, opening, budget, engine):
+    if engine == "demand":
+        from modelx_cython.demand_loops import DEFAULT_LIMITS
+        plan["demand_limits"] = dict(DEFAULT_LIMITS, **options.get("demand_limits", {}))
+        plan["errors"]["flags"].update(CYCLE=128, KEYS=65536, DEPTH=131072, RETRIES=262144, BYTES=524288)
+    if dense_phases:
+        scheduled = {source for source, cell in _instances(plan["month"]["cells"])
+                     if cell.get("dense")}
+        if missing := dense_phases.keys() - scheduled:
+            raise ValueError(f"Unused or unspecialized dense phases: {sorted(missing)}")
+    for option in ("binding_scope", "binding_budget_bytes", "fuse_reductions"):
+        if option in options:
+            plan[option] = options[option]
+    if opening:
+        plan["month"]["start"]["opening_months"] = opening
+    if budget is not None:
+        plan["workspace_budget_bytes"] = budget
+    for key in ("bound_override", *THRESHOLD_OPERATORS):
+        if key in options:
+            value = options[key]
+            if not isinstance(value, str) or engine != "isl":
+                raise ValueError(f"planner.{key} requires a name and the fixed ISL engine")
+            if key == "bound_override" and value not in bound_fields.values():
+                raise ValueError("planner.bound_override must name a bound policy Cell")
+            if key in THRESHOLD_OPERATORS and [q["name"] for q in plan["quantities"]] != [value]:
+                raise ValueError(f"planner.{key} must select the single requested quantity")
+            plan[key] = value
+
+
+def _describe(plan, report, results, engine, limit_source, parameter, bound_fields, spec, data_values):
+    if [q["name"] for q in plan["quantities"]] != list(report.columns):
+        raise ValueError(f"{report.output}: the plan changed the requested report columns")
+    shape = [results["points"], len(report.columns), results["T"]]
+    fields = plan["inputs"]["fields"]
+    input_bytes = sum(8 * math.prod(f["shape"]) for f in fields if f["role"] != "scalar")
+    description = report.describe()
+    for quantity in plan["quantities"]:
+        description["columns"][quantity["name"]]["root"] = quantity["cell"]
+    plan["report"] = dict(description, engine=engine, shape=shape, input_array_bytes=input_bytes,
+                          output_bytes=8 * math.prod(shape), capacity_source=limit_source,
+                          item_parameter=parameter, bound_policy_cells=list(bound_fields.values()),
+                          row_count_cell=spec.get("row_count_cell", "model_point_table"),
+                          input_fields=sorted(data_values))
+
+
+def create_plan(spec, unit, space_class, model):
+    """Plan a report from the authored Cells and the sampled Data space."""
+    if "output" in spec:
+        # Direct staging callers may pass a literal spec without using TransSpec.
+        from modelx_cython.config import _report_spec
+
+        spec = _report_spec(spec)
+    else:
+        from modelx_cython.report_contract import validate_report
+        validate_report(spec)
+    options = spec["planner"]
+    space = model._mx_spaces[spec["space"]]
+    params = getattr(sys.modules[type(space).__module__], f"{SPACE_PARAMS}_{spec['space']}", ())
+    if len(params) != 1:
+        raise ValueError("The monthly planner requires one item parameter")
+    data_ref = spec.get("data_ref", "data")
+    cls = unit.module_info.classes[space_class]
+    methods = unit.module_info.cell_formulas[space_class]
+    nodes = {name: methods[name] for name in cls.cells if name in methods}
+    report = None
+    if "output" in spec:
+        from modelx_cython.report_discovery import discover_report
+
+        report = discover_report(spec["output"], nodes, space, cls.refs, spec.get("columns"))
+        for key, value in (("axis", report.axis), ("horizon_cell", report.horizon)):
+            if key in options and options[key] != value:
+                raise ValueError(f"{report.output}: planner.{key} conflicts with {value!r}")
+        space_spec = unit.module_info.spec.get_spec(cls.fqname)
+        months, limit_source = report.month_limit(options, nodes, space_spec)
+        options = dict(options, axis=report.axis, horizon_cell=report.horizon, months=months,
+                       quantities=report.quantities(nodes, cls.refs))
+    results = _report(options)
+    axis = options.get("axis", "t")
+    horizon = options.get("horizon_cell", "proj_len")
+    _check_report_cells(results, nodes, axis, horizon)
+    bound_fields = _bind_policy_cells(nodes, data_ref, params[0], options, horizon)
+    roots = [horizon, *(call[0] for call in results["calls"].values())]
+    first = options.get("start_cell")
+    if first is not None:
+        if not isinstance(first, str) or first not in nodes or len(nodes[first].args.args) != 1:
+            raise ValueError("start_cell must name a parameterless Cell")
+        roots.append(first)
+    opening = options.get("opening_months", 0)
+    if type(opening) is not int or not 0 <= opening < 2**31 or (opening and first is None):
+        raise ValueError("opening_months requires a start_cell and a nonnegative integer limit")
+    budget = options.get("workspace_budget_bytes")
+    if budget is not None and (type(budget) is not int or budget < 0):
+        raise ValueError("workspace_budget_bytes must be a nonnegative integer")
+    formulas, data_names = _extract(nodes, roots, data_ref)
+    if report is not None:
+        for name in formulas:
+            if name in cls.cells and not cls.cells[name].has_formula_def:
+                raise ValueError(f"{report.output}: uncached Cell {name!r} cannot be shared by a scheduled report")
+    unused = set(bound_fields) - data_names
+    if unused:
+        names = sorted(bound_fields[name] for name in unused)
+        raise ValueError(f"Unused bound policy Cells outside the report: {names}")
+    data = getattr(space, data_ref)
+    results["points"] = len(getattr(data, spec.get("row_count_cell", "model_point_table"))())
+    data_values, attributes = _sample_inputs(data, data_names - bound_fields.keys())
+    for field in bound_fields.keys() & data_names:
+        data_values[field] = dict(kind='array', dtype='int64', shape=[results['points']])
+    formulas, input_counts = _fold_input_counts(formulas, data_values, attributes, options.get('input_counts', ()))
+    cache_domains = _sized_monthly_domains(cls.cells_arg_sizes, nodes, axis)
+    declared_domains = {name: domain for name, domain in
+                        _sized_monthly_domains(cls.declared_cells_arg_sizes, nodes, axis).items()
+                        if domain == cache_domains.get(name)}
+    dense_phases, triangular = _dense_phases(options, cache_domains, nodes, axis, input_counts)
+    refs, ref_specs, math_refs = {}, {}, []
+    for name in cls.refs:
+        if name in (data_ref, params[0]):
+            continue
+        value = getattr(space, name)
+        if value is math:
+            math_refs.append(name)
+        encoded = reference_key(value)
+        if encoded is not None:
+            refs[name] = encoded
+            ref_specs[name] = dict(kind=encoded[0], value=encoded[1])
+    request = dict(space=spec["space"], item_param=params[0],
+                   time_param=axis, horizon_cell=horizon, start_cell=first, formulas=formulas, refs=ref_specs,
+                   data=data_values, results=results, math_refs=math_refs, dense_phases=dense_phases,
+                   sized_monthly_domains=declared_domains)
+    limits = options.get("policy_bounds", {})
+    if not isinstance(limits, dict):
+        raise ValueError("planner.policy_bounds must map integer Cells to inclusive bounds")
+    request["policy_bounds"] = limits
+    request["capture_events"] = options.get("capture_events", False)
+    engine = options.get("engine", "isl")
+    if engine == "demand" and (first is not None or limits or triangular or budget is not None):
+        raise ValueError("start_cell and policy domain contracts require the ISL report engine")
+    request["engine"] = engine
+    try:
+        plan = make_plan(request)
+    except (ValueError, TypeError) as exc:
+        target = spec.get("output", spec["space"])
+        raise ValueError(f"Monthly planner failed for {target}: {exc}") from exc
+    _configure(plan, options, bound_fields, dense_phases, opening, budget, engine)
+    _apply_reuse(plan, cls, nodes, options)
+    if report is not None:
+        _describe(plan, report, results, engine, limit_source, params[0], bound_fields, spec, data_values)
+    arithmetic = Path(__file__).with_name("_monthly") / "pyrt.h"
     bind_math = plan.get("mode") == "demand" or plan.get("structured_control")
     return plan, dict(spec, refs=refs, attribute_inputs=attributes,
                       math_refs=math_refs if bind_math else (), input_counts=input_counts,

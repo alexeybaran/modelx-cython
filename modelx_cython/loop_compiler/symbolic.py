@@ -6,7 +6,7 @@ import ast
 import islpy as isl
 
 
-_COMPARISONS = {
+COMPARISONS = {
     ast.Eq: "eq_set", ast.NotEq: "ne_set", ast.Lt: "lt_set",
     ast.LtE: "le_set", ast.Gt: "gt_set", ast.GtE: "ge_set",
 }
@@ -19,6 +19,10 @@ class IntegerAnalysis:
         self.names = names
 
     def constant(self, value):
+        # Python parses the minimum signed integer as -(2**63). The positive
+        # magnitude must reach ISL exactly before applying the unary minus.
+        if not -(2**63) <= value < 2**63:
+            value = isl.Val.read_from_str(self.local.get_ctx(), str(value))
         return isl.Aff.val_on_domain(self.local, value).to_pw_aff()
 
     def affine(self, node, locals_):
@@ -84,7 +88,7 @@ class IntegerAnalysis:
                 continuing, stopped = (yes, no) if is_and else (no, yes)
                 finished = finished.union(stopped)
             return (continuing, finished) if is_and else (finished, continuing)
-        if isinstance(node, ast.Compare) and all(type(op) in _COMPARISONS for op in node.ops):
+        if isinstance(node, ast.Compare) and all(type(op) in COMPARISONS for op in node.ops):
             left = self.affine(node.left, locals_)
             yes, no = domain, empty
             for op, arg in zip(node.ops, node.comparators):
@@ -92,7 +96,7 @@ class IntegerAnalysis:
                 if left is None or right is None:
                     no = no.union(yes)
                 else:
-                    guard = getattr(left, _COMPARISONS[type(op)])(right)
+                    guard = getattr(left, COMPARISONS[type(op)])(right)
                     no = no.union(yes.subtract(guard))
                     yes = yes.intersect(guard)
                 left = right

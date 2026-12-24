@@ -182,7 +182,9 @@ def test_native_generic_report(tmp_path):
             "portfolio": np.array([assets.portfolio(t) for t in range(data.N)]),
             "actual": np.array([[outer[p].payment(t) for t in range(data.N)] for p in range(data.P)]),
         }
-        model.export(tmp_path / "GenericSample")
+        from modelx_cython.report_export import export_for_reports
+
+        export_for_reports(model, tmp_path / "GenericSample")
     np.savez(tmp_path / "expected.npz", **reference)
     (tmp_path / "spec.py").write_text(repr({"prepared_loop": {"planner": _options()}}))
     (tmp_path / "sample.py").write_text(
@@ -240,8 +242,12 @@ def reference_trial(amount):
             return False
     return True
 
+# The bisection works in integer ticks. Its valuation input is a float.
+with np.testing.assert_raises_regex(TypeError, 'trial_opening.*i64'):
+    report.run(trial={'trial_opening': 500})
+np.testing.assert_array_equal(report.run()['funding'], first['funding'])
 assert least_feasible(reference_trial) == least_feasible(
-    lambda amount: np.all(report.run(trial={'trial_opening': amount})['funding'] >= 0))
+    lambda amount: np.all(report.run(trial={'trial_opening': float(amount)})['funding'] >= 0))
 mx_model.Data.opening = 8.0
 np.testing.assert_array_equal(report.run()['portfolio'], first['portfolio'])
 saved_S = mx_model.Data.S

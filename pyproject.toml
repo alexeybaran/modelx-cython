@@ -12,19 +12,17 @@ keywords = [
     "actuary",
 ]
 dynamic = ["version"]
-requires-python = ">=3.8"
+requires-python = ">=3.10"
 authors = [
   { name = "Fumito Hamamura", email = "fumito.ham@gmail.com" },
 ]
 dependencies = [
-    "modelx",
     "libcst",
     "Cython>=3.2",
     "setuptools",
     "MonkeyType",
     "numpy",
     "islpy>=2024.2",
-    "networkx>=2.8",
 ]
 license = { text = "LGPLv3" }
 
@@ -52,8 +50,6 @@ classifiers=[
     # Specify the Python versions you support here. In particular, ensure
     # that you indicate whether you support Python 2, Python 3 or both.
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.8",
-    "Programming Language :: Python :: 3.9",
     "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
@@ -61,6 +57,12 @@ classifiers=[
     "Programming Language :: Python :: 3.14"
 ]
 
+
+[project.optional-dependencies]
+live = ["modelx>=0.33"]
+
+[tool.setuptools.package-data]
+"modelx_cython._monthly" = ["LICENSE.txt", "pyrt.h"]
 
 [project.urls]
 Homepage = "https://modelx.io"

@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 
 from modelx_cython.builder import (
+    ClassInfo,
     CombinedCellsInfo,
     CombinedRefInfo,
     MEMORYVIEW_FOR_EXTERNAL_ONLY_ARRAYS,
@@ -41,6 +42,25 @@ def test_rettype_without_verdict_keeps_memoryview():
 def test_rettype_safe_verdict_keeps_memoryview():
     cells = make_cells(usage=UsageVerdict(FQ, 1, True, True))
     assert cells.get_rettype_expr(c_style=True) == "const double[:]"
+
+
+@pytest.mark.parametrize("spec", [
+    {"cells_param_size": {"t": 12, ("t", "scenario"): (12, 4)}},
+    {"cells_params": {"t": {"size": 12}, ("t", "scenario"): {"size": (12, 4)}}},
+])
+def test_declared_cell_sizes_are_independent_of_sample_maxima(spec):
+    cls = ClassInfo.__new__(ClassInfo)
+    cls.name = "_c_Projection"
+    cls.module = types.SimpleNamespace(
+        fqname="Model._mx_classes",
+        spec=types.SimpleNamespace(get_spec=lambda fqname: spec),
+    )
+    cls._cells_max_args = {("t", "scenario"): (5, 6), ("t", "cohort"): (5, 9)}
+    cls._max_arg_cells = {("t", "scenario"): {"scenario": "cashflow"}}
+    assert cls.cells_arg_sizes == {
+        ("t",): (12,), ("t", "scenario"): (12, 7), ("t", "cohort"): (6, 10)
+    }
+    assert cls.declared_cells_arg_sizes == {("t",): (12,), ("t", "scenario"): (12, 4)}
 
 
 def test_rettype_unsafe_verdict_falls_back_to_object():
@@ -139,3 +159,106 @@ def test_ref_never_sampled_declares_object():
     assert ref.mx_class == ""
     assert not ref.is_relative
     assert ref.get_type_expr(c_style=True) == "object"
+
+
+# --------------------------------------------------------------------
+# Arrays used only outside the model
+
+
+def test_rettype_uncached_no_internal_uses_is_object():
+    """An uncached cells returned the array itself before it was typed;
+    with no compiled caller, it keeps doing so"""
+    cells = make_cells(usage=UsageVerdict(FQ, 1, True, False))
+    cells.has_formula_def = False
+    assert cells.get_rettype_expr(c_style=True) == "object"
+    # with element access inside the model, a memoryview as for a cached
+    cells.usage = UsageVerdict(FQ, 1, True, True)
+    assert cells.get_rettype_expr(c_style=True) == "const double[:]"
+    # and as the spec says
+    cells = make_cells(spec={"return_type": "memoryview"},
+                       usage=UsageVerdict(FQ, 1, True, False))
+    cells.has_formula_def = False
+    assert cells.get_rettype_expr(c_style=True) == "const double[:]"
+
+
+# --------------------------------------------------------------------
+# Defaults and rebinding that do not fit the traced types
+
+import libcst as cst
+
+from modelx_cython.builder import default_fits
+
+
+@pytest.mark.parametrize("default, ctype, fits", [
+    ("0", "long long", True), ("-1", "long long", True),
+    ("+0x10", "long long", True), ("(3)", "long long", True),
+    ("0.5", "long long", False), ("None", "long long", False),
+    ("True", "long long", False), ("'a'", "long long", False),
+    ("-1", "double", True), ("1.5e3", "double", True),
+    ("None", "double", False), ("1j", "double", False),
+    ("b'a'", "double", False), ("math.pi", "double", False),
+    ("True", "bint", True), ("0", "bint", False), ("None", "bint", False),
+    ("None", "str", True), ("'a' 'b'", "str", True),
+    ("b'a'", "str", False), ("f'{x}'", "str", False), ("0", "str", False),
+    ("None", "object", True), ("[1]", "object", True),
+])
+def test_default_fits(default, ctype, fits):
+    assert default_fits(cst.parse_expression(default), ctype) is fits
+
+
+def make_dflt_cells(arg_types, defaults, spec=None, has_formula_def=True,
+                    params=("t", "k")):
+    lx = LexicalCellsInfo(
+        "M._mx_classes", "_c_S", "foo", list(params), list(defaults),
+        {p: cst.parse_expression(d) for p, d in defaults.items()})
+    rt = types.SimpleNamespace(
+        ret_type=ReturnTypeInfo(float), arg_types=arg_types,
+        max_args={p: 3 for p, t in arg_types.items() if t is int})
+    cells = CombinedCellsInfo(None, lx, rt, spec or {})
+    cells.has_formula_def = has_formula_def
+    return cells
+
+
+def test_default_not_of_traced_type_is_object(caplog):
+    with caplog.at_level("INFO", logger="modelx_cython.builder"):
+        cells = make_dflt_cells({"t": int, "k": int}, {"k": "0.5"})
+    for formula in (False, True):
+        assert cells.get_argtype_expr("k", c_style=True, formula=formula) \
+            == "object"
+        assert cells.get_argtype_expr("t", c_style=True, formula=formula) \
+            == "long long"
+    assert not cells.is_arrayable()
+    assert ("parameter 'k' of M._mx_classes._c_S.foo is typed object rather "
+            "than long long: its default value 0.5 is not a long long "
+            "literal") in caplog.text
+
+
+def test_default_of_traced_type_is_kept():
+    cells = make_dflt_cells({"t": int, "k": float}, {"k": "1"})
+    assert cells.get_argtype_expr("k", c_style=True) == "double"
+    cells = make_dflt_cells({"t": int, "k": int}, {"k": "-2"})
+    assert cells.get_argtype_expr("k", c_style=True) == "long long"
+    assert cells.is_arrayable()
+
+
+def test_rebound_param_of_cached_cells_is_object_in_formula_only():
+    cells = make_dflt_cells({"t": int, "k": int}, {})
+    assert cells.is_arrayable()
+    cells.demote_rebound_param("t", "reason")
+    assert cells.get_argtype_expr("t", c_style=True, formula=True) == "object"
+    assert cells.get_argtype_expr("t", c_style=True) == "long long"
+    assert cells.is_arrayable()     # the cache keeps its C array
+
+
+def test_rebound_param_of_uncached_cells_is_object():
+    cells = make_dflt_cells({"t": int, "k": int}, {}, has_formula_def=False)
+    cells.demote_rebound_param("t", "reason")
+    for formula in (False, True):
+        assert cells.get_argtype_expr("t", c_style=True, formula=formula) \
+            == "object"
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.int32, np.uint64])
+def test_incompatible_buffer_width_keeps_numpy_object(dtype):
+    cells = make_cells(value_type=dtype, usage=UsageVerdict(FQ, 1, True, True))
+    assert cells.get_rettype_expr(c_style=True) == "object"

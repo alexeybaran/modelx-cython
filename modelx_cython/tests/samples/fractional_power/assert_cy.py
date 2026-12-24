@@ -41,9 +41,11 @@ assert space.mth_rate(0) == guar_rate()
 assert space.mth_rate(10) > guar_rate()
 
 # int_pow is 2 ** -t, whose operands are both C integers, so the rewrite
-# must leave it alone and it must still agree with Python.  Setting the
+# must keep Python dispatch for either sign. Setting the
 # cpow directive instead of rewriting would return 0.0 for every t >= 1.
 for t in range(11):
+    assert space.hits(t, 0.5) == (t == 1)
+    assert type(space.int_pow(t)) is type(2 ** -t)
     assert space.int_pow(t) == 2 ** -t, (t, space.int_pow(t))
 
 # uncached_rate has no _f_ method -- its public method is the formula

@@ -49,27 +49,28 @@ def kind():
     ("-x", KIND_FLOAT),
     ("(1 - x)", KIND_FLOAT),
     ("t ** 2", KIND_INT),
+    ("2 ** -t", KIND_UNKNOWN),
     ("x ** 2", KIND_FLOAT),
     # resolved through the model
-    ("self.rate(t)", KIND_FLOAT),
-    ("self.count(t)", KIND_INT),
-    ("1 + self.rate(t)", KIND_FLOAT),
-    ("self.rate_ref", KIND_FLOAT),
-    ("self.n_ref", KIND_INT),
+    ("_self.rate(t)", KIND_FLOAT),
+    ("_self.count(t)", KIND_INT),
+    ("1 + _self.rate(t)", KIND_FLOAT),
+    ("_self.rate_ref", KIND_FLOAT),
+    ("_self.n_ref", KIND_INT),
     # nothing is assumed about anything else
-    ("self.arr(t)", KIND_UNKNOWN),
-    ("self.table", KIND_UNKNOWN),
-    ("self.arr(t)[0]", KIND_UNKNOWN),
-    ("self.other.rate(t)", KIND_UNKNOWN),
+    ("_self.arr(t)", KIND_UNKNOWN),
+    ("_self.table", KIND_UNKNOWN),
+    ("_self.arr(t)[0]", KIND_UNKNOWN),
+    ("_self.other.rate(t)", KIND_UNKNOWN),
     ("local", KIND_UNKNOWN),
     ("len(y)", KIND_UNKNOWN),
-    ("self.np.exp(x)", KIND_UNKNOWN),
+    ("_self.np.exp(x)", KIND_UNKNOWN),
     ("x + local", KIND_UNKNOWN),
     # true division yields a float only for operands that are numbers at
     # all: an unknown operand must win over the Divide shortcut, or an
     # array divided by an int would count as a floating exponent
     ("local / 12", KIND_UNKNOWN),
-    ("self.arr(t) / 12", KIND_UNKNOWN),
+    ("_self.arr(t) / 12", KIND_UNKNOWN),
     ("t & 1", KIND_UNKNOWN),
     ('"s"', KIND_UNKNOWN),
 ])
@@ -95,7 +96,7 @@ class _FakeCells:
     """Stands in for CombinedCellsInfo: only the parameter types and the
     fqname are read by :func:`rewrite_powers`."""
 
-    fqname = CLS + "._f_target"
+    fqname = formula_fqname = CLS + "._f_target"
     params = ("t", "x")
 
     def has_args(self):
@@ -104,10 +105,12 @@ class _FakeCells:
     def has_typeinfo(self):
         return True
 
-    def get_argtype_expr(self, arg, c_style=False):
+    def get_argtype_expr(self, arg, c_style=False, formula=False):
         # the C-style spelling is what kind_of_type_expr matches, so a
         # caller that forgot c_style=True must not silently pass
         assert c_style, "powers must ask for the C-style type expression"
+        # the formula's types, which can differ from the public method's
+        assert formula, "powers must ask for the formula's types"
         return "long long" if arg == "t" else "double"
 
 
@@ -117,7 +120,7 @@ def _rewrite(body: str) -> str:
         refs_by_class={CLS: {}},
         spaces_by_class={CLS: {}},
     )
-    func = cst.parse_statement(f"def _f_target(self, t, x):\n    {body}\n")
+    func = cst.parse_statement(f"def _f_target(_self, t, x):\n    {body}\n")
     out = rewrite_powers(
         func, resolver,
         cells_kinds={RATE: KIND_FLOAT, ARR: KIND_UNKNOWN},
@@ -131,8 +134,8 @@ def _rewrite(body: str) -> str:
 @pytest.mark.parametrize("body", [
     # the shape from issue #49: without the rewrite Cython rejects this
     # with "complex types are unordered"
-    "return max((1 + self.rate(t)) ** (1 / 12) - 1, 0.003)",
-    "return 1 - (1 - self.rate(t)) ** (1 / 12)",
+    "return max((1 + _self.rate(t)) ** (1 / 12) - 1, 0.003)",
+    "return 1 - (1 - _self.rate(t)) ** (1 / 12)",
     "return x ** 0.5",
     "return x ** (t / 12)",
     "return 2 ** (1 / 12)",
@@ -143,16 +146,15 @@ def test_floating_exponent_is_rewritten(body):
 
 
 @pytest.mark.parametrize("body", [
-    # an integer exponent never reaches Cython's complex path, so it is
-    # left alone -- this is what keeps 2 ** -3 equal to 0.125
+    # Integer exponents keep the power operator, including after boxing.
     "return 2 ** -3",
     "return 2 ** -t",
     "return t ** 2",
     "return x ** 2",
     "return x ** t",
     # an operand with no sampled C type is never rewritten through
-    "return self.arr(t) ** 0.5",
-    "return self.arr(t)[0] ** 0.5",
+    "return _self.arr(t) ** 0.5",
+    "return _self.arr(t)[0] ** 0.5",
     "return local ** 0.5",
     "return x ** local",
     # a construct that binds names of its own can shadow a parameter, and
@@ -173,6 +175,12 @@ def test_left_alone(body):
     assert "**" in out
 
 
+def test_signed_power_through_locals_does_not_imply_integer_comparison():
+    out = _rewrite("base = 2\n    y = base ** -t\n    return y == x")
+    assert "cast(object, base) ** -t" in out
+    assert "_mx_compare" not in out
+
+
 def test_nested_powers_are_both_rewritten():
     out = _rewrite("return (x ** 0.5) ** (1 / 12)")
     assert out.count("_mx_sys._mx_pow(") == 2
@@ -181,7 +189,7 @@ def test_nested_powers_are_both_rewritten():
 
 def test_without_a_resolver_nothing_is_rewritten():
     func = cst.parse_statement(
-        "def _f_target(self, t, x):\n    return x ** 0.5\n")
+        "def _f_target(_self, t, x):\n    return x ** 0.5\n")
     out = rewrite_powers(func, None, {}, {}, CLS, _FakeCells())
     assert out is func
 
@@ -266,5 +274,113 @@ def test_kind_maps_feed_the_classifier():
                       {CLS: {}}),
         cells_kinds, ref_kinds, CLS, {},
     )
-    assert kind.kind(cst.parse_expression("self.rate(0)")) == KIND_FLOAT
-    assert kind.kind(cst.parse_expression("self.rate_ref")) == KIND_FLOAT
+    assert kind.kind(cst.parse_expression("_self.rate(0)")) == KIND_FLOAT
+    assert kind.kind(cst.parse_expression("_self.rate_ref")) == KIND_FLOAT
+
+
+# --------------------------------------------------------------------
+# Parameters a formula binds again
+
+import types
+
+from modelx_cython.builder import CombinedCellsInfo
+from modelx_cython.parser import LexicalCellsInfo, collect_param_rebinds
+from modelx_cython.powers import demote_rebound_params
+from modelx_cython.tracer import ReturnTypeInfo
+
+
+def make_rebound(body, arg_types, has_formula_def=True):
+    """Module infos with one cells ``target(t, x)`` whose formula is
+    ``body``, traced with ``arg_types``"""
+    params = list(arg_types)
+    src = f"def _f_target(_self, {', '.join(params)}):\n" + "".join(
+        "    " + line + "\n" for line in body.splitlines())
+    lx = LexicalCellsInfo("Model_nomx._mx_classes", "_c_Space1", "target",
+                          params)
+    rt = types.SimpleNamespace(ret_type=ReturnTypeInfo(float),
+                               arg_types=arg_types,
+                               max_args={p: 3 for p, t in arg_types.items()
+                                         if t is int})
+    cells = CombinedCellsInfo(None, lx, rt, {})
+    cells.has_formula_def = has_formula_def
+    cells.param_rebinds = collect_param_rebinds(cst.parse_statement(src),
+                                                params)
+    cls_info = types.SimpleNamespace(fqname=CLS, cells={"target": cells})
+    infos = {"Model_nomx._mx_classes": types.SimpleNamespace(
+        classes={"_c_Space1": cls_info})}
+    resolver = CellsResolver(cells_by_class={CLS: {"rate": RATE}},
+                             refs_by_class={CLS: {}},
+                             spaces_by_class={CLS: {}})
+    demote_rebound_params(infos, resolver, {RATE: KIND_FLOAT}, {CLS: {}})
+    return cells
+
+
+@pytest.mark.parametrize("body, arg_types, kept", [
+    # bound to values provably of the parameter's C type: kept
+    ("t = t - 1\nreturn t", {"t": int}, True),
+    ("t += 1\nt //= 2\nt = -t % 3\nreturn t", {"t": int}, True),
+    ("x = x / 100\nx = t\nx = _self.rate() * 2\nreturn x",
+     {"t": int, "x": float}, True),
+    ("x **= 0.5\nreturn x", {"x": float}, True),
+    # not provably: object
+    ("t = t / 100\nreturn t", {"t": int}, False),
+    ("t /= 2\nreturn t", {"t": int}, False),         # compiles, truncates
+    ("t = 2 ** -t\nreturn t", {"t": int}, False),    # a double in Cython
+    ("t **= 2\nreturn t", {"t": int}, False),
+    ("t = max(t, 0.5)\nreturn t", {"t": int}, False),
+    ("t = _self.rate()\nreturn t", {"t": int}, False),
+    ("x = None\nreturn x", {"x": float}, False),
+    ("for x in range(3):\n    pass\nreturn x", {"x": float}, False),
+    ("b = not b\nreturn b", {"b": bool}, False),
+    ("s = s + 'a'\nreturn s", {"s": str}, False),
+])
+def test_demote_rebound_params(body, arg_types, kept):
+    cells = make_rebound(body, arg_types)
+    param = list(cells.param_rebinds)[-1]
+    traced = cells.get_argtype_expr(param, c_style=True)
+    assert traced != "object"
+    expected = traced if kept else "object"
+    assert cells.get_argtype_expr(param, c_style=True, formula=True) \
+        == expected
+
+
+def test_demote_rebound_params_until_nothing_changes():
+    """x is demoted for t, which is demoted only once x is: the check is
+    repeated"""
+    cells = make_rebound("x = None\nt = x\nreturn t", {"t": float, "x": float})
+    assert cells.get_argtype_expr("x", c_style=True, formula=True) == "object"
+    assert cells.get_argtype_expr("t", c_style=True, formula=True) == "object"
+    # the public method of a cached cells keeps the types
+    assert cells.get_argtype_expr("t", c_style=True) == "double"
+
+
+def test_demote_rebound_params_uncached_cells_everywhere():
+    cells = make_rebound("t = t / 2\nreturn t", {"t": int},
+                         has_formula_def=False)
+    assert cells.get_argtype_expr("t", c_style=True) == "object"
+
+
+@pytest.mark.parametrize("body", [
+    "y = x + 1\n    return y ** (1 / 12)",
+    "y = max(t, 1)\n    return y ** 0.5",
+    "for y in range(t):\n        z = y ** 0.5\n    return z",
+])
+def test_local_writes_prove_numeric_kind(body):
+    assert "_mx_sys._mx_pow(" in _rewrite(body)
+
+
+@pytest.mark.parametrize("body", [
+    "from other import max\n    y = max(t, 1)\n    return y ** 0.5",
+    "from other import range\n    for y in range(t):\n        z = y ** 0.5\n    return z",
+    "y = t\n    y = x\n    return y ** 0.5",
+    "y = t\n    y, b = item\n    return y ** 0.5",
+    "y = t\n    def update():\n        nonlocal y\n        y = x\n    return y ** 0.5",
+])
+def test_ambiguous_writes_do_not_justify_power_lowering(body):
+    assert "_mx_sys._mx_pow(" not in _rewrite(body)
+
+
+def test_mixed_comparison_chain_keeps_single_middle_evaluation():
+    out = _rewrite("k = t + 1\n    return k < _self.rate(t) <= 9007199254740993")
+    assert out.count("_self.rate(t)") == 1
+    assert out.count("_mx_cy.cast(object, ") == 3

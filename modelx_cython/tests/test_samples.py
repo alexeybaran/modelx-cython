@@ -1,4 +1,5 @@
 import logging
+import re
 import sys
 import os
 import inspect
@@ -211,30 +212,30 @@ def test_locked_spaces(sample_dir):
     # lock on the miss path, and the value stored before the flag
     for src, name in [(data, "scale"), (data, "table_arr"),
                       (table, "key_weight"), (child, "child_val")]:
-        body = src.split(f"def {name}(self)")[1].split("\n    def ")[0]
-        assert f"_mx_sys._mx_load_flag(_mx_cy.address(self._has_{name}))" in body
-        assert "with self._mx_lock:" in body
-        assert body.index(f"self._v_{name} = val") < body.index(
-            f"_mx_sys._mx_store_flag(_mx_cy.address(self._has_{name}), True)")
+        body = src.split(f"def {name}(_self)")[1].split("\n    def ")[0]
+        assert f"_mx_sys._mx_load_flag(_mx_cy.address(_self._has_{name}))" in body
+        assert "with _self._mx_lock:" in body
+        assert body.index(f"_self._v_{name} = _mx_val") < body.index(
+            f"_mx_sys._mx_store_flag(_mx_cy.address(_self._has_{name}), True)")
     for src, name in [(data, "rate"), (table, "rec")]:
-        body = src.split(f"def {name}(self")[1].split("\n    def ")[0]
-        assert f"_mx_load_flag(_mx_cy.address(self._has_{name}[" in body
-        assert "with self._mx_lock:" in body
+        body = src.split(f"def {name}(_self")[1].split("\n    def ")[0]
+        assert f"_mx_load_flag(_mx_cy.address(_self._has_{name}[" in body
+        assert "with _self._mx_lock:" in body
     balance = table.split("def balance(")[1].split("\n    def ")[0]
-    assert balance.index("with self._mx_lock:") < balance.index("_mx_loop_fill_")
+    assert balance.index("with _self._mx_lock:") < balance.index("_mx_loop_fill_")
     loop = top.split("def _mx_loop_fill_")[1]
-    assert "_mx_store_flag(_mx_cy.address(self._has_balance[" in loop
+    assert "_mx_store_flag(_mx_cy.address(_self._has_balance[" in loop
     # a dict-cached cells keeps the exported body and its dict in __init__
-    assert "self._v_lookup = {}" in data.split("def _mx_assign_refs")[0]
-    assert "if self._v_lookup is None" not in data
-    assert "if name in self._v_lookup:" in data
-    assert "self._mx_lock = self._model._mx_lock" in data
+    assert "_self._v_lookup = {}" in data.split("def _mx_assign_refs")[0]
+    assert "if _self._v_lookup is None" not in data
+    assert "if name in _self._v_lookup:" in data
+    assert "_self._mx_lock = _self._model._mx_lock" in data
     # __call__ keeps the exported body
-    assert "_mx_root = self._mx_itemspaces.get(_mx_key)" in table
+    assert "_mx_root = _self._mx_itemspaces.get(_mx_key)" in table
 
     # the per-thread Space is untouched
     assert "_mx_lock" not in proj
-    assert "if self._v_pv is None:" not in proj      # arrayable, no dict
+    assert "if _self._v_pv is None:" not in proj      # arrayable, no dict
     # the unlocked export carries no lock at all
     for path in unlocked.rglob("*.py*"):
         if path.name != "_mx_sys.pxd":
@@ -320,7 +321,9 @@ def test_varying_integral_arg_types(sample_dir, model):
         env=env
     ).returncode == 0
 
-    assert "cdef long long[3] _v_foo" in (work_dir / (model + "_nomx_cy") / "_mx_classes.pxd").read_text()
+    # A single C integer cache would lose the original scalar class.
+    pxd = (work_dir / (model + "_nomx_cy") / "_mx_classes.pxd").read_text()
+    assert "cpdef object foo(_c_Space1 _self, object i)" in pxd
 
 
 @pytest.mark.parametrize("sample_dir, model, spec", [["deep_recursion", "DeepRecursion", ""],
@@ -383,7 +386,7 @@ def test_fractional_power(sample_dir, model):
     have a provably floating exponent, so
     :mod:`~modelx_cython.powers` rewrites them to ``_mx_sys._mx_pow``;
     ``int_pow`` is ``2 ** -t``, whose operands are both C integers, so it
-    must be left alone and keep Python's value (``assert_cy.py`` checks
+    must use Python integer power and keep the result type (``assert_cy.py`` checks
     that).
     """
     generate_nomx(work_dir := sample_dir, model)
@@ -402,14 +405,14 @@ def test_fractional_power(sample_dir, model):
     pxd = (work_dir / (model + "_nomx_cy") / "_mx_classes.pxd").read_text()
     assert "cdef double[11] _v_mth_rate\n" in pxd
     assert "cdef double[11] _v_mth_q\n" in pxd
-    assert "cdef double _f_int_pow(_c_Space1 self, long long t)\n" in pxd
+    assert "cdef object _f_int_pow(_c_Space1 _self, long long t)\n" in pxd
 
-    # only the two floating-exponent powers are rewritten
+    # Only floating-exponent powers use the real helper.
     src = formula_calls((work_dir / (model + "_nomx_cy") / "_mx_classes.py").read_text(
         encoding="utf-8"))
-    assert "_mx_sys._mx_pow((1 + self.ann_rate(t)), (1 / 12))" in src
-    assert "_mx_sys._mx_pow((1 - self.ann_q(t)), (1 / 12))" in src
-    assert "return 2 ** -t" in src
+    assert "_mx_sys._mx_pow((1 + _self.ann_rate(t)), (1 / 12))" in src
+    assert "_mx_sys._mx_pow((1 - _self.ann_q(t)), (1 / 12))" in src
+    assert "return _mx_cy.cast(object, 2) ** -t" in src
     # uncached_rate has no _f_ method, so its public method carries the
     # formula and goes through the transformer's other rewrite site
     assert "def uncached_rate(" in src
@@ -442,17 +445,18 @@ def test_array_usage(sample_dir, model):
 
     pxd = (work_dir / (model + "_nomx_cy") / "_mx_classes.pxd").read_text()
 
-    # element-access-only consumers keep the memoryview
-    assert "cdef const double[:] _v_arr_elem\n" in pxd
+    # elem() returns a scalar to a generator. Keep the NumPy scalar
+    # origin through that boundary. Direct reads still use memoryviews.
+    assert "cdef object _v_arr_elem\n" in pxd
     assert "cdef const double[:, :] _v_arr2d\n" in pxd
     assert "cdef const double[:] _v_arr_cross_elem\n" in pxd
-    assert "cpdef const double[:] arr_elem(_c_Data self)\n" in pxd
+    assert "cpdef object arr_elem(_c_Data _self)\n" in pxd
 
     # whole-array consumers fall back to object
     assert "cdef object _v_arr_whole\n" in pxd
     assert "cdef object _v_arr_sliced\n" in pxd
     assert "cdef object _v_arr_cross_whole\n" in pxd
-    assert "cpdef object arr_whole(_c_Data self)\n" in pxd
+    assert "cpdef object arr_whole(_c_Data _self)\n" in pxd
 
     # no model-internal uses: the memoryview is kept (policy)
     assert "cdef const double[:] _v_arr_external\n" in pxd
@@ -534,3 +538,318 @@ def test_size_spec_change(sample_dir, model, spec):
     assert subprocess.run([sys.executable, str(work_dir / "assert_cy_old.py")], env=env).returncode == 0
     assert subprocess.run([sys.executable, str(work_dir / "assert_cy_new.py")], env=env
                           ).returncode == (1 if spec == 'spec_old.py' else 0)
+
+
+def run_text(argv, env, **kwargs):
+    """subprocess.run capturing text output, decoded as UTF-8 whatever
+    the locale's encoding: a decoding error in the reader thread would
+    leave the captured output empty."""
+    return subprocess.run(argv, env=env, capture_output=True, text=True,
+                          encoding="utf-8", errors="replace", **kwargs)
+
+
+@pytest.mark.parametrize("sample_dir, model", [["uncached_cells", "UncachedCells"]],
+                         indirect=["sample_dir"])
+def test_uncached_cells(sample_dir, model):
+    """Uncached cells are traced and typed like cached ones
+
+    An uncached cells has no ``_f_`` formula method: its public method is
+    the formula itself.  It is traced through that method, so it gets a
+    typed ``cpdef`` (without any cache) that compiled callers call at the
+    C level with C arguments.  The existing rules apply to it unchanged:
+    a cells called with keyword arguments or whose body has a closure
+    stays a Python method, an untraced one is ``object``, and arguments
+    of mixed integral and float types are ``object``.
+
+    Typing must not break what compiled before: a parameter whose
+    default is not of its traced type, or that the formula binds to a
+    value not provably of it, is ``object`` (for a cached cells, in its
+    ``_f_`` formula only), and a real array that only callers outside
+    the model use is returned as the array.
+    """
+    generate_nomx(work_dir := sample_dir, model)
+    env = get_env(work_dir)
+
+    argv = [sys.executable, "-m", "modelx_cython", str(work_dir / (model + "_nomx")),
+            "--sample", str(work_dir / "sample.py"),
+            "--no-spec", "--log-level", "INFO"]
+
+    result = run_text(argv, env, cwd=work_dir)
+    assert result.returncode == 0, result.stderr
+    assert (
+        "varying types given to argument 'x' in "
+        "UncachedCells_nomx._mx_classes._c_Space1.mixed: int 1, float 2.5"
+        ) in result.stderr
+    assert ("UncachedCells_nomx_cy._mx_classes._c_Space1.kw_called stays a "
+            "Python method") in result.stderr
+
+    pxd = (work_dir / (model + "_nomx_cy") / "_mx_classes.pxd").read_text()
+    for decl in [
+        "cpdef double scale(_c_Space1 _self, double x)",
+        "cpdef long long step(_c_Space1 _self, long long t)",
+        "cpdef bint positive(_c_Space1 _self, long long x)",
+        "cpdef str label(_c_Space1 _self, long long i)",
+        "cpdef double total(_c_Space1 _self, long long t)",
+        "cpdef double no_arg(_c_Space1 _self)",
+        "cpdef long long with_default(_c_Space1 _self, long long t, long long k=*)",
+        # untraced, and an int/float argument mix
+        "cpdef object never_called(_c_Space1 _self, object x)",
+        "cpdef object mixed(_c_Space1 _self, object x)",
+        # a real array used only through element access
+        "cpdef const double[:] arr(_c_Space1 _self, long long n)",
+        # a real array used only outside the model: the array itself
+        "cpdef object arr_ext(_c_Space1 _self, long long n)",
+        # a default that does not fit the traced type: object
+        "cpdef double dflt_none(_c_Space1 _self, double x, object y=*)",
+        "cpdef long long dflt_float(_c_Space1 _self, long long x, object k=*)",
+        "cdef long long _f_c_dflt(_c_Space1 _self, long long t, object k=*)",
+        "cpdef long long c_dflt(_c_Space1 _self, long long t, object k=*)",
+        "cdef dict _v_c_dflt",
+        # a parameter bound to a value not provably of its type: object
+        "cpdef double rebind_div(_c_Space1 _self, object rate)",
+        "cpdef long long rebind_max(_c_Space1 _self, object t)",
+        # ... in the formula only, for a cached cells, whose cache keeps
+        # its C array
+        "cdef double _f_c_rebind(_c_Space1 _self, object t)",
+        "cpdef double c_rebind(_c_Space1 _self, long long t)",
+        # bound to values of its type: typed
+        "cpdef long long rebind_int(_c_Space1 _self, long long t)",
+        "cdef double _f_c_rebind_ok(_c_Space1 _self, long long t)",
+    ]:
+        assert decl + "\n" in pxd, decl
+    assert re.search(r"cdef double\[\d+\] _v_c_rebind\n", pxd)
+    cls = "UncachedCells_nomx_cy._mx_classes._c_Space1"
+    for msg in [
+        f"parameter 'k' of {cls}.dflt_float is typed object rather than "
+        "long long: its default value 0.5 is not a long long literal",
+        f"parameter 'rate' of {cls}.rebind_div is typed object rather than "
+        "long long: the formula binds it to rate / 100, which is not "
+        "provably a long long",
+        f"parameter 't' of {cls}._f_c_rebind is typed object in the formula "
+        "rather than long long",
+    ]:
+        assert msg in result.stderr, msg
+    # no cache, no formula method for an uncached cells
+    for name in ["scale", "step", "total", "kw_called", "gen_sum"]:
+        assert f"_v_{name}" not in pxd and f"_f_{name}" not in pxd
+    # kw_called is called with a keyword, and gen_sum has a closure
+    assert " kw_called(" not in pxd and " gen_sum(" not in pxd
+
+    src = (work_dir / (model + "_nomx_cy") / "_mx_classes.py").read_text(
+        encoding="utf-8")
+    assert ("    @_mx_cy.ccall\n"
+            "    def scale(_self, x: _mx_cy.double) -> _mx_cy.double:\n"
+            "        return x * 2.0\n") in src
+    assert "    def kw_called(_self, x: _mx_cy.longlong) -> _mx_cy.longlong:\n" in src
+
+    # compiled callers call the uncached cells through the vtable, with C
+    # arguments, rather than through a Python attribute lookup
+    c_src = (work_dir / (model + "_nomx_cy") / "_mx_classes.c").read_text(
+        encoding="utf-8")
+    for name in ["scale", "step", "total", "positive"]:
+        assert re.search(rf"->{name}\(__pyx_v__self, ", c_src), name
+
+    assert subprocess.run(
+        [sys.executable, str(work_dir / "assert_cy.py")], env=env
+    ).returncode == 0
+
+
+VAL_PARAM_SAMPLE = '''\
+from ValParam_nomx import mx_model as m
+
+for s in (m.S, m.L):
+    for i in range(1, 10):
+        s.twice(i)
+        s.prod(3, i)
+        s.fib(i)
+    s.tag("a")
+    s.tag("<a>")
+'''
+
+VAL_PARAM_ASSERT = '''\
+from ValParam_nomx_cy import mx_model
+import ValParam_nomx_cy._mx_classes as classes
+
+assert classes.__file__.endswith((".so", ".pyd")), classes.__file__
+
+for s in (mx_model.S, mx_model.L):
+    # each argument below equals an earlier result
+    assert [s.twice(1), s.twice(2), s.twice(4)] == [2, 4, 8]
+    assert [s.prod(3, 3), s.prod(3, 9)] == [9, 27]
+    assert [s.fib(i) for i in range(8)] == [0, 1, 1, 2, 3, 5, 8, 13]
+    assert [s.tag("a"), s.tag("<a>")] == ["<a>", "<<a>>"]
+'''
+
+
+def test_param_named_val(tmp_path):
+    """A cells with a parameter named ``val`` is cached at its arguments
+
+    The cache methods kept the result of the formula in a local variable
+    named ``val`` before storing it, so with a parameter of that name the
+    value was stored at the result, and a later call whose argument
+    equalled an earlier result returned that result
+    (fumitoh/modelx#298).  The variable is ``_mx_val`` now, in the methods
+    that modelx-cython writes for the cells cached in arrays, in a plain
+    space (``S``) and in a locked one (``L``), and in the body that it
+    keeps from modelx for a cells cached in a dict (``tag``).
+    """
+    import modelx as mx
+
+    model = "ValParam"
+    m = mx.new_model(model)
+    for space in ("S", "L"):
+        s = m.new_space(space)
+        s.new_cells("twice", formula="lambda val: 2 * val")
+        s.new_cells("prod", formula="lambda t, val: t * val")
+        s.new_cells("fib", formula=(
+            "lambda val: val if val < 2 else fib(val - 1) + fib(val - 2)"))
+        s.new_cells("tag", formula='lambda val: "<" + val + ">"')
+    m.export(tmp_path / (model + "_nomx"), locked_spaces=["L"])
+    m.close()
+    (tmp_path / "sample.py").write_text(VAL_PARAM_SAMPLE)
+    (tmp_path / "assert_cy.py").write_text(VAL_PARAM_ASSERT)
+    env = get_env(tmp_path)
+
+    result = run_text(
+        [sys.executable, "-m", "modelx_cython", str(tmp_path / (model + "_nomx")),
+         "--sample", str(tmp_path / "sample.py"), "--no-spec"],
+        env, cwd=tmp_path)
+    assert result.returncode == 0, result.stderr
+
+    result = run_text([sys.executable, str(tmp_path / "assert_cy.py")], env)
+    assert result.returncode == 0, result.stderr
+
+
+FLAG_SIZE_SAMPLE = '''\
+from FlagSize_nomx import mx_model as m
+
+for s in (m.A, m.B, m.C, m.D):
+    s.one()
+    for t in range(3):
+        s.vec(t)
+'''
+
+FLAG_SIZE_SPEC = '''\
+{
+    "spaces": {
+        "A": {"cells_param_size": {"t": 1000}},
+        "B": {"cells_param_size": {"t": 2000}},
+        "C": {"cells_param_size": {"t": 1000}},
+        "D": {"cells_param_size": {"t": 2000}}
+    }
+}
+'''
+
+FLAG_SIZE_ASSERT = '''\
+from FlagSize_nomx_cy import mx_model
+import FlagSize_nomx_cy._mx_classes as classes
+
+assert classes.__file__.endswith((".so", ".pyd")), classes.__file__
+
+A, B, C, D = (getattr(mx_model, name) for name in "ABCD")
+
+# A and B differ only in the length of the array of vec, 1000 entries
+# against 2000, and so do C and D, which are locked.  An entry is a value
+# of 8 bytes and a flag of one byte.
+assert type(B).__basicsize__ - type(A).__basicsize__ == 1000 * (8 + 1)
+assert type(D).__basicsize__ - type(C).__basicsize__ == 1000 * (8 + 1)
+
+for s, n in ((A, 1000), (B, 2000), (C, 1000), (D, 2000)):
+    # a flag stands for its own entry only: asked for from the top, an
+    # entry next to one that is filled is still calculated
+    assert [s.vec(t) for t in (7, 6, 5, 4)] == [3.5, 3.0, 2.5, 2.0]
+    assert [s.vec(t) for t in (8, 9, 10, 11)] == [4.0, 4.5, 5.0, 5.5]
+    for _ in range(2):          # the second time from the cache
+        assert sum(s.vec(t) for t in range(n)) == 0.25 * n * (n - 1)
+        assert s.one() == 1.5
+    try:
+        s.vec(n)
+    except IndexError:
+        pass
+    else:
+        raise AssertionError("no IndexError past the end of the array")
+'''
+
+
+def test_flag_size(tmp_path):
+    """A ``_has_`` flag takes one byte
+
+    A cells cached in a C array has an array of flags of the same shape
+    that says which values are filled.  The flags were C ``int``, so those
+    of an array of ``double`` took half as much memory as the values.  They
+    are ``unsigned char`` now.  The classes of two spaces that differ only
+    in the length of one such array differ in size by nine bytes an entry,
+    in a plain space (``A`` and ``B``) and in a locked one (``C`` and
+    ``D``), whose flags go through the atomic accessors of ``_mx_sys.pxd``.
+    """
+    import modelx as mx
+
+    model = "FlagSize"
+    m = mx.new_model(model)
+    for space in "ABCD":
+        s = m.new_space(space)
+        s.new_cells("one", formula="lambda: 1.5")
+        s.new_cells("vec", formula="lambda t: 0.5 * t")
+    m.export(tmp_path / (model + "_nomx"), locked_spaces=["C", "D"])
+    m.close()
+    (tmp_path / "sample.py").write_text(FLAG_SIZE_SAMPLE)
+    (tmp_path / "spec.py").write_text(FLAG_SIZE_SPEC)
+    (tmp_path / "assert_cy.py").write_text(FLAG_SIZE_ASSERT)
+    env = get_env(tmp_path)
+
+    result = run_text(
+        [sys.executable, "-m", "modelx_cython", str(tmp_path / (model + "_nomx")),
+         "--sample", str(tmp_path / "sample.py"),
+         "--spec", str(tmp_path / "spec.py")],
+        env, cwd=tmp_path)
+    assert result.returncode == 0, result.stderr
+
+    pxd = (tmp_path / (model + "_nomx_cy") / "_mx_classes.pxd").read_text()
+    assert pxd.count("    cdef unsigned char[1000] _has_vec\n") == 2
+    assert pxd.count("    cdef unsigned char[2000] _has_vec\n") == 2
+
+    result = run_text([sys.executable, str(tmp_path / "assert_cy.py")], env)
+    assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize("inline", [False, True])
+def test_native_cache_dispatch_handles_type_and_val(tmp_path, inline):
+    """The exact receiver path shares the public cache and honors subclass overrides."""
+    from contextlib import closing
+
+    import modelx as mx
+
+    with closing(mx.new_model("Book")) as m:
+        s = m.new_space("S")
+        s.new_cells("benefit", "lambda type: 25.0 + type")
+        s.new_cells("twice", "lambda val: 2 * val")
+        s.new_cells("payout", "lambda k: benefit(k) + twice(k)")
+        m.export(tmp_path / "Book_nomx")
+    original = tmp_path / "Book_nomx" / "_mx_classes.py"
+    before = original.read_bytes()
+    (tmp_path / "sample.py").write_text(
+        "from Book_nomx import mx_model as m\n"
+        "assert [m.S.payout(k) for k in (1, 2)] == [28, 31]\n"
+    )
+    (tmp_path / "spec.py").write_text(repr({
+        "inline_cache_entries": inline,
+        "spaces": {"S": {"cells_param_size": {"k": 8, "type": 8, "val": 8}}},
+    }))
+    subprocess.run([sys.executable, "-m", "modelx_cython", "Book_nomx"],
+                   cwd=tmp_path, check=True)
+    assert original.read_bytes() == before
+    source = (tmp_path / "Book_nomx_cy" / "_mx_classes.py").read_text(encoding="utf-8")
+    assert ("_mx_cache_" in source) == inline
+    subprocess.run([sys.executable, "-c", """
+from Book_nomx_cy import mx_model as m
+assert [m.S.payout(k) for k in (1, 2)] == [28, 31]
+assert m.S.benefit(type=2) == 27
+assert m.S.twice(val=2) == 4
+
+class Alternative(type(m.S)):
+    def benefit(self, type):
+        return 90.0 + type
+
+policy = Alternative(m)
+assert policy.payout(1) == 93
+"""], cwd=tmp_path, check=True)

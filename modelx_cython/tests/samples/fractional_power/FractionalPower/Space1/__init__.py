@@ -35,6 +35,12 @@ def int_pow(t):
     return 2 ** -t
 
 
+def hits(t, x):
+    base = 2
+    y = base ** -t
+    return y == x
+
+
 def uncached_rate(t):
     return (1 + ann_rate(t)) ** (1 / 12) - 1
 

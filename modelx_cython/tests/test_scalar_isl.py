@@ -111,3 +111,66 @@ def test_random_legal_graphs():
             for i in range(10):
                 if 0 <= i + offset < 10:
                     assert before[source, i + offset] < before[reader, i]
+
+
+def test_scalar_plan_switch_and_explanations(caplog):
+    from types import SimpleNamespace
+
+    from modelx_cython.config import TransSpec
+    from modelx_cython.loops import plan_loops
+
+    module = SimpleNamespace(fqname='Book._mx_classes', spec=TransSpec({"scalar_loops": False}))
+    assert plan_loops(module) == {}  # no need to parse formula sources when disabled
+    with pytest.raises(ValueError, match="scalar_loops"):
+        TransSpec({"scalar_loops": "yes"})
+
+    module.spec = TransSpec({})
+    cell = SimpleNamespace(params=['t'], has_formula_def=True, has_typeinfo=lambda: True,
+                           called_with_kwargs=False, body_has_closure=False, formula_is_generator=False,
+                           is_arrayable=lambda: True, get_argtype_expr=lambda *args, **kwargs: "long long")
+    space = SimpleNamespace(fqname='Book._mx_classes._c_S', module=module,
+                            cells={'reserve': cell, 'early': cell}, cells_arg_sizes={('t',): (6,)})
+    module.classes = {'_c_S': space}
+    module.ordinary_formulas = {'_c_S': {f.name: f for f in ast.parse("""
+def reserve(_self, t):
+    return _self.reserve(t - 1) + 2 if t else 1
+def early(_self, t):
+    return _self.reserve(t - 1)
+""").body}}
+    caplog.set_level("DEBUG", logger="modelx_cython.loops")
+    loop, = plan_loops(module)['_c_S']
+    assert set(loop.locals) == {'reserve'}
+    assert "0 <= t < 6" in caplog.text
+    assert "early excluded" in caplog.text
+    assert "outside its cache" in caplog.text
+
+
+def test_lazy_fill_includes_only_the_demanded_recurrence():
+    from modelx_cython.loops import _components
+
+    bounds = _bounds()
+    reads = _reads({
+        "discount": "return 0.98 if i else 1.0",
+        "reserve": "return self.reserve(i-1) * self.discount(i) if i else 10.",
+        "benefit": "return self.reserve(i) + 5",
+        "sibling": "return self.discount(i) * 2",
+    }, bounds)
+    component, = _components(reads)
+    assert set(component) == {"reserve"}
+    assert set(component["reserve"]) == {"reserve"}
+    _schedule(component, bounds, 10, lazy=True)
+    # A reset makes the complete prefix unnecessary for a late read.
+    reset = _reads({"reserve": "return 1 if i == 0 or i == 5 else self.reserve(i-1)"}, bounds)
+    with pytest.raises(_Unsupported, match="single read"):
+        _schedule(reset, bounds, 10, lazy=True)
+
+
+def test_unknown_reset_cannot_establish_prefix_demand():
+    with pytest.raises(_Unsupported, match="branch domain"):
+        _reads({"f": "return 1 if i*i == 25 or i == 0 else self.f(i-1)+1"}, _bounds())
+
+
+def test_chained_comparison_guards_later_reads():
+    bounds = _bounds()
+    reads = _reads({"f": "return 0 < i < self.f(i-1)"}, bounds)
+    assert reads["f"]["f"].is_equal(isl.Map("{ [i] -> [i-1] : 0 < i < 10 }", bounds.get_ctx()))

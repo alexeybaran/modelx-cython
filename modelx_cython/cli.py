@@ -37,8 +37,11 @@ import runpy
 import ast
 import argparse
 import dataclasses
+import json
 import logging
 import subprocess
+from contextlib import redirect_stdout
+from tempfile import TemporaryDirectory
 from typing import IO, TYPE_CHECKING, Sequence, Optional, Tuple
 
 from modelx_cython.consts import MX_MODEL_MOD, MX_SPACE_MOD, MX_SYS_MOD
@@ -49,7 +52,8 @@ from modelx_cython.parser import ModuleVisitor
 from modelx_cython.transformer import ModuleTransformer, PXDGenerator
 from modelx_cython.usage import (
     analyze_usage, apply_verdicts, build_resolver)
-from modelx_cython.powers import build_kind_maps
+from modelx_cython.powers import build_kind_maps, demote_rebound_params
+from modelx_cython.export_compat import protect_legacy_cache
 from modelx_cython.prepared_loops import stage_prepared_loop
 
 _logger = logging.getLogger(__name__)
@@ -66,21 +70,6 @@ def increment_backups(
     oldest copy, ``<base_path>_BAK<max_backups>``, is deleted
     (recursively if it is a directory) instead of being renamed
     further.
-
-    Parameters
-    ----------
-    base_path : pathlib.Path
-        Path whose backup copies are rotated.
-    max_backups : int, optional
-        Number of ``_BAK`` copies to keep (default 1).
-    nth : int, optional
-        Backup generation currently being shifted; used internally by
-        the recursion.  Callers should leave this at 0.
-
-    Raises
-    ------
-    ValueError
-        If a path to be removed is neither a file nor a directory.
     """
 
     postfix = "_BAK" + str(nth) if nth else ""
@@ -100,31 +89,7 @@ def increment_backups(
 
 
 def run_sample(model_path: pathlib.Path, sample_path: str, new_model_name: str = None) -> MxCallTraceLogger:
-    """Run the user's sample script while tracing calls into the model.
-
-    Temporarily prepends the model's parent directory to ``sys.path``,
-    then executes ``sample_path`` with :func:`runpy.run_path` (as
-    ``__main__``) under :func:`~modelx_cython.tracer.trace_calls`, so
-    that calls into modules of the ``model_path`` package are recorded
-    by an :class:`~modelx_cython.tracer.MxCallTraceLogger`.
-
-    Parameters
-    ----------
-    model_path : pathlib.Path
-        Path to the exported model package to trace.
-    sample_path : str
-        Path to the sample script to execute.
-    new_model_name : str, optional
-        If given, the model (package) name recorded in the collected
-        trace information is replaced with this name (e.g.
-        ``<name>_cy``).
-
-    Returns
-    -------
-    MxCallTraceLogger
-        Logger holding the per-cells type information collected during
-        the run.
-    """
+    """Run the user's sample script while tracing calls into the model."""
 
     module: str = model_path.name
     try:
@@ -137,7 +102,8 @@ def run_sample(model_path: pathlib.Path, sample_path: str, new_model_name: str =
             logger=logger,
             max_typed_dict_size=0,
             code_filter= MxCodeFilter()):
-            runpy.run_path(sample_path, run_name="__main__")
+            with protect_legacy_cache(model_path):
+                runpy.run_path(sample_path, run_name="__main__")
 
     finally:
         assert sys.path.pop(0) == module_path
@@ -145,61 +111,19 @@ def run_sample(model_path: pathlib.Path, sample_path: str, new_model_name: str =
     return logger
 
 
-class HandlerError(Exception):
-    """Error type reserved for failures in the command-line handlers."""
-    pass
-
-
 @dataclasses.dataclass
 class _TransUnit:
-    """One module's parsed state between the build and transform phases.
-
-    Attributes
-    ----------
-    fqname : str
-        Fully qualified module name rooted at the model package name.
-    source : str
-        Original source code of the module.
-    visitor : ModuleVisitor
-        Lexical information parsed from ``source``.
-    module_info : ModuleInfo
-        Combined lexical, runtime and spec information for the module.
-    abs_src_path : pathlib.Path
-        Absolute path of the module's ``.py`` file.
-    rel_src_path : pathlib.Path
-        Path of the ``.py`` file relative to the working directory,
-        as listed in the generated ``setup.py``.
-    abs_pxd_path : pathlib.Path
-        Absolute path of the ``.pxd`` file to generate.
-    abs_init_path : pathlib.Path
-        Absolute path of the ``__init__.pxd`` file to generate in the
-        module's package directory.
-    """
+    """One module's parsed state between the build and transform phases."""
     fqname: str
     source: str
     visitor: ModuleVisitor
     module_info: ModuleInfo
     abs_src_path: pathlib.Path
-    rel_src_path: pathlib.Path
-    abs_pxd_path: pathlib.Path
-    abs_init_path: pathlib.Path
 
 
 def iter_module_files(model_path: pathlib.Path):
     """Yield (module fqname, path) for every model/space module under
     model_path. fqnames are rooted at model_path.name.
-
-    Parameters
-    ----------
-    model_path : pathlib.Path
-        Root directory of the model package to scan.
-
-    Yields
-    ------
-    tuple of (str, pathlib.Path)
-        Dotted module name and file path of each ``_mx_model.py`` and
-        ``_mx_classes.py`` file, in sorted path order for each of the
-        two module kinds.
     """
     for name in (MX_MODEL_MOD, MX_SPACE_MOD):
         for path in sorted(model_path.rglob(name + ".py")):
@@ -207,86 +131,73 @@ def iter_module_files(model_path: pathlib.Path):
             yield ".".join(rel.parts), path
 
 
+def _translation_spec(args):
+    if args.no_spec:
+        data = {}
+    else:
+        try:
+            data = ast.literal_eval(pathlib.Path(args.spec).read_text(encoding="utf-8"))
+        except FileNotFoundError as e:
+            raise FileNotFoundError(f"{e}. Add '--no-spec' to omit the spec file.") from e
+    if args.native_arithmetic:
+        data.update(infer_types=True, cpow=True)
+    if args.report is not None or args.report_columns or args.report_engine or args.report_months is not None:
+        report = dict(data.get("prepared_loop", {}))
+        if args.report is not None:
+            if report.get("output", args.report) != args.report:
+                raise ValueError("--report conflicts with prepared_loop.output")
+            report["output"] = args.report
+        if args.report_columns:
+            report["columns"] = args.report_columns
+        if "output" not in report:
+            raise ValueError("Report options require --report or prepared_loop.output")
+        options = dict(report.get("planner", {}))
+        if args.report_engine:
+            options["engine"] = args.report_engine
+        if args.report_months is not None:
+            options["months"] = args.report_months
+        report["planner"] = options
+        data["prepared_loop"] = report
+    spec = TransSpec(data)
+    if args.explain_report and spec.prepared_loop is None:
+        raise ValueError("--explain-report requires selected prepared report outputs")
+    return spec
+
+
 def main_handler(args: argparse.Namespace, stdout: IO[str], stderr: IO[str]) -> int:
-    """Run the translate and compile pipeline for a parsed command line.
+    """Run the translate and compile pipeline for a parsed command line."""
 
-    Resolves ``args.model_path`` and derives the output package
-    directory ``<name>_cy`` next to it, along with the ``setup.py``
-    location (``args.setup`` if given, otherwise ``setup.py`` in the
-    same parent directory).
+    if args.explain_report:
+        # The ordinary sample and planner run, but no existing binary or
+        # setup file is replaced and no compiler process is launched.
+        with TemporaryDirectory(prefix="mx2cy-explain-") as work:
+            try:
+                return _translate(args, stdout, pathlib.Path(work))
+            except ValueError as error:
+                print(json.dumps({"error": str(error)}), file=stderr)
+                return 1
+    return _translate(args, stdout)
 
-    Unless ``args.compile_only`` is set, performs the translation:
-    rotates backups of the output directory, copies the model there,
-    copies the bundled ``_mx_sys.pxd`` into it, runs the sample script
-    under tracing via :func:`run_sample`, and reads the spec file with
-    :func:`ast.literal_eval` (skipped when ``args.no_spec`` is set; a
-    missing spec file re-raises :class:`FileNotFoundError` with a hint
-    to use ``--no-spec``).  Translation proper then runs in three
-    phases: (1) parse every model/space module and build its
-    :class:`~modelx_cython.builder.ModuleInfo` -- all space modules
-    are included even when the sample never exercised their cells
-    (other modules may reference their classes in ``.pxd``
-    declarations), while an ``_mx_model`` module is included only
-    when traced, since the transformer does not handle the model
-    class; (2) statically analyze how array-returning cells are
-    consumed and apply the verdicts so unsafe memoryview return types
-    fall back to ``object``, and mark cells that are called with
-    keyword arguments anywhere in the model so their public methods
-    stay plain Python methods (C-level calls are positional-only);
-    (3) rewrite each included module with
-    :class:`~modelx_cython.transformer.ModuleTransformer`, write its
-    ``.pxd`` and ``__init__.pxd`` files, and finally write the
-    generated ``setup.py`` via :func:`create_setup`.  Model sources
-    are read and written as UTF-8 regardless of locale.
 
-    Unless ``args.translate_only`` is set, compiles the result with
-    :func:`compile_main`.
-
-    Parameters
-    ----------
-    args : argparse.Namespace
-        Parsed command-line arguments (see :func:`main`).
-    stdout : IO[str]
-        Output stream; accepted for interface compatibility but not
-        used.
-    stderr : IO[str]
-        Error stream; accepted for interface compatibility but not
-        used.
-
-    Returns
-    -------
-    int
-        0 when only translating, otherwise the exit code of the
-        compilation subprocess.
-
-    Raises
-    ------
-    FileNotFoundError
-        If translation is performed (``--compile-only`` not set), the
-        spec file does not exist, and ``--no-spec`` was not given.
-    """
-
+def _translate(args, stdout, staging=None):
     orig_path = pathlib.Path(args.model_path).resolve()
     work_dir = orig_path.parent
     model_name = orig_path.name + "_cy"
-    model_path = work_dir / model_name
+    model_path = (staging or work_dir) / model_name
     setup_file = pathlib.Path(args.setup) if args.setup else work_dir / "setup.py"
 
     if not args.compile_only:
+        spec = _translation_spec(args)
         increment_backups(model_path)
         shutil.copytree(orig_path, model_path)
         shutil.copy(pathlib.Path(__file__).parent / (MX_SYS_MOD + ".pxd"), model_path)
 
-        logger = run_sample(orig_path, args.sample, new_model_name=model_name)
-        if args.no_spec:
-            d = {}
+        if args.explain_report:
+            # Keep stdout machine-readable even when the sample prints.
+            with redirect_stdout(sys.stderr):
+                logger = run_sample(orig_path, args.sample, new_model_name=model_name)
         else:
-            try:
-                d = ast.literal_eval(pathlib.Path(args.spec).read_text(encoding="utf-8"))
-            except FileNotFoundError as e:
-                raise FileNotFoundError(f"{e}. Add '--no-spec' to omit the spec file.") from e
-
-        spec = TransSpec(d)
+            logger = run_sample(orig_path, args.sample, new_model_name=model_name)
         rel_model_path = model_path.relative_to(model_path.parent)
 
         modules = [rel_model_path / (MX_SYS_MOD + ".py")]
@@ -298,22 +209,9 @@ def main_handler(args: argparse.Namespace, stdout: IO[str], stderr: IO[str]) -> 
         # so their pxd files must exist.
         units = []
         for m, src_path in iter_module_files(model_path):
-            subs = m.split(".")
-            assert subs.pop(0) == model_path.name
-            assert subs[-1] in [MX_MODEL_MOD, MX_SPACE_MOD]
-            if subs[-1] == MX_MODEL_MOD and m not in logger.modules:
-                # The model module defines the model class, which the
-                # transformer does not handle; it is translated only when
-                # the sample traced cells in it.
+            if src_path.stem == MX_MODEL_MOD and m not in logger.modules:
                 continue
-            pxd_path = subs.copy()
-            subs[-1] = subs[-1] + ".py"
-            pxd_path[-1] = pxd_path[-1] + ".pxd"
-            abs_src_path = model_path / "/".join(subs)
-            rel_src_path = rel_model_path / "/".join(subs)
-            abs_pxd_path = model_path / "/".join(pxd_path)
-            abs_init_path = model_path / "/".join(subs[:-1] + ["__init__.pxd"])
-            source = abs_src_path.read_text(encoding="utf-8")
+            source = src_path.read_text(encoding="utf-8")
             visitor = ModuleVisitor(module=m, source=source)
             module_info = ModuleInfo(m, visitor, logger, spec)
             for cls in sorted(visitor.locked_classes):
@@ -321,9 +219,7 @@ def main_handler(args: argparse.Namespace, stdout: IO[str], stderr: IO[str]) -> 
                     _logger.info(
                         f"{m}.{cls} is locked: its cells run their formulas "
                         "under the model lock")
-            units.append(_TransUnit(
-                m, source, visitor, module_info,
-                abs_src_path, rel_src_path, abs_pxd_path, abs_init_path))
+            units.append(_TransUnit(m, source, visitor, module_info, src_path))
 
         # Phase 2: classify cross-module usage of array-returning cells
         # so that get_rettype_expr can fall back to object where needed.
@@ -341,7 +237,7 @@ def main_handler(args: argparse.Namespace, stdout: IO[str], stderr: IO[str]) -> 
                     if cells.name in kwarg_names:
                         cells.called_with_kwargs = True
                         _logger.info(
-                            f"{cells.fqname} stays a Python method because "
+                            f"{cells.method_fqname} stays a Python method because "
                             "a call with keyword arguments matches its name")
 
         # Every cells return type is final by now, so the operands of a
@@ -349,12 +245,17 @@ def main_handler(args: argparse.Namespace, stdout: IO[str], stderr: IO[str]) -> 
         module_infos = {u.module_info.fqname: u.module_info for u in units}
         resolver = build_resolver(module_infos)
         cells_kinds, ref_kinds = build_kind_maps(module_infos)
+        demote_rebound_params(module_infos, resolver, cells_kinds, ref_kinds)
 
         if _logger.isEnabledFor(logging.INFO):
             scalar_loops = sum(len(loops) for unit in units for loops in unit.module_info.loops.values())
             _logger.info("Scheduled %d scalar recurrence groups", scalar_loops)
         if spec.prepared_loop is not None:
-            modules.append(stage_prepared_loop(args.spec, model_path, units, spec.prepared_loop, logger.model))
+            modules.append(stage_prepared_loop(model_path, units, spec.prepared_loop, logger.model))
+            if args.explain_report:
+                plan = json.loads((model_path / "_mx_prepared_plan.json").read_text(encoding="utf-8"))
+                print(json.dumps(plan.get("report", plan), indent=2), file=stdout)
+                return 0
 
         # Phase 3: transform and write out
         for u in units:
@@ -367,12 +268,17 @@ def main_handler(args: argparse.Namespace, stdout: IO[str], stderr: IO[str]) -> 
             pxd = PXDGenerator(u.module_info)
 
             u.abs_src_path.write_text(trans.transformed.code, encoding="utf-8")
-            u.abs_pxd_path.write_text(pxd.code, encoding="utf-8")
-            u.abs_init_path.write_text("from . cimport _mx_classes", encoding="utf-8")
-            modules.append(u.rel_src_path)
+            u.abs_src_path.with_suffix(".pxd").write_text(pxd.code, encoding="utf-8")
+            u.abs_src_path.with_name("__init__.pxd").write_text("from . cimport _mx_classes", encoding="utf-8")
+            modules.append(u.abs_src_path.relative_to(model_path.parent))
 
-        generic = (spec.prepared_loop or {}).get("planner", {}).get("kind") == "generic"
-        create_setup(model_name, modules=modules, setup_file=setup_file, strict_report_fp=generic)
+        report = spec.prepared_loop or {}
+        strict = bool(report)
+        if report:
+            from modelx_cython._native_binding import seal_report
+            modules = seal_report(model_path, modules, units)
+        create_setup(model_name, modules=modules, setup_file=setup_file,
+                     strict_report_fp=strict, strict_model_fp=spec.cpow)
 
     if args.translate_only:
         return 0
@@ -398,22 +304,6 @@ def parse_log_level(value):
     Used as the argparse ``type`` for ``--log-level``.  Accepts either
     a standard numeric level (e.g. ``"10"``) or a case-insensitive
     level name (e.g. ``"debug"``).
-
-    Parameters
-    ----------
-    value : str
-        Command-line argument to interpret.
-
-    Returns
-    -------
-    int
-        The corresponding logging level.
-
-    Raises
-    ------
-    argparse.ArgumentTypeError
-        If ``value`` is neither a recognized numeric level nor a
-        recognized level name.
     """
     try:
         # Try interpreting as an integer
@@ -435,18 +325,6 @@ def compile_main(work_dir: pathlib.Path, setup_file: pathlib.Path) -> int:
     Runs ``sys.executable <setup_file> build_ext --inplace`` in a
     subprocess with ``work_dir`` as the working directory and with
     ``work_dir`` prepended to the subprocess's ``PYTHONPATH``.
-
-    Parameters
-    ----------
-    work_dir : pathlib.Path
-        Directory containing the translated model package.
-    setup_file : pathlib.Path
-        Path to the ``setup.py`` script to run.
-
-    Returns
-    -------
-    int
-        Exit code of the subprocess.
     """
 
     env = os.environ.copy()
@@ -457,99 +335,35 @@ def compile_main(work_dir: pathlib.Path, setup_file: pathlib.Path) -> int:
 
 
 def main(argv: Sequence[str], stdout: IO[str], stderr: IO[str]) -> int:
-    """Parse command-line arguments and run :func:`main_handler`.
-
-    Defines the ``mx2cy`` argument parser: positional ``model_path``,
-    ``--sample``, mutually exclusive ``--spec``/``--no-spec``,
-    ``--setup``, mutually exclusive
-    ``--translate-only``/``--compile-only``, and ``--log-level``.
-    Configures the root logger with :func:`logging.basicConfig` at the
-    requested level before delegating to :func:`main_handler`.
-
-    Parameters
-    ----------
-    argv : Sequence[str]
-        Command-line arguments, excluding the program name.
-    stdout : IO[str]
-        Output stream passed through to :func:`main_handler`.
-    stderr : IO[str]
-        Error stream passed through to :func:`main_handler`.
-
-    Returns
-    -------
-    int
-        Exit code returned by :func:`main_handler`.
-    """
-
-    parser = argparse.ArgumentParser(
-        description="Translate an exported modelx model into Cython and compile it.",
-    )
-
-    parser.add_argument(
-        "model_path",
-        type=str,
-        help="Path to an exported modelx model to translate into Cython",
-    )
-
-    parser.add_argument(
-        "--sample",
-        type=str,
-        default="sample.py",
-        help=(
-            "Path to a sample file to run for collecting type information (default: sample.py)"
-        )
-    )
-
-    spec_group = parser.add_mutually_exclusive_group()
-
-    spec_group.add_argument(
-        "--spec",
-        type=str,
-        default="spec.py",
-        help=(
-            "Path to a spec file for setting parameters (default: spec.py)"
-        )
-    )
-
-    spec_group.add_argument(
-        "--no-spec",
-        action="store_true",
-        default=False,
-        help="Skip the spec file (default: False)"
-    )
-
-    parser.add_argument(
-        "--setup",
-        type=str,
-        default="",
-        help=(
-            "Path to a setup file for Cython (default: setup.py)"
-        )
-    )
-
-    task_group = parser.add_mutually_exclusive_group()
-
-    task_group.add_argument(
-        "--translate-only",
-        action="store_true",
-        default=False,
-        help="Perform translation only (default: False)",
-    )
-
-    task_group.add_argument(
-        "--compile-only",
-        action="store_true",
-        default=False,
-        help="Perform compilation only (default: False)",
-    )
-
-    parser.add_argument(
-        '--log-level',
-        default=logging.WARNING,
-        type=parse_log_level,
-        help='Logging level: NOTSET(0), DEBUG(10), INFO(20), WARNING(30), ERROR(40), CRITICAL(50) (default: WARNING)'
-    )
+    """Parse translation or build options and dispatch the requested stage."""
+    parser = argparse.ArgumentParser(description="Translate an exported modelx model into Cython and compile it.")
+    parser.add_argument("model_path", help="Path to the exported modelx model")
+    parser.add_argument("--sample", default="sample.py", help="Runtime type sample (default: sample.py)")
+    spec = parser.add_mutually_exclusive_group()
+    spec.add_argument("--spec", default="spec.py", help="Translation settings (default: spec.py)")
+    spec.add_argument("--no-spec", action="store_true", help="Skip the spec file")
+    parser.add_argument("--setup", default="", help="Setuptools build file (default: setup.py)")
+    task = parser.add_mutually_exclusive_group()
+    task.add_argument("--translate-only", action="store_true", help="Generate sources only")
+    task.add_argument("--compile-only", action="store_true", help="Build existing sources")
+    parser.add_argument("--log-level", default=logging.WARNING, type=parse_log_level,
+                        help="Logging level name or number (default: WARNING)")
+    parser.add_argument("--report", metavar="SPACE.CELL",
+                        help="Infer a prepared monthly report from an exported DataFrame Cell")
+    parser.add_argument("--report-column", dest="report_columns", action="append", metavar="LABEL",
+                        help="Select a column, repeat for more. Outputs retain source order")
+    parser.add_argument("--report-months", type=int, metavar="N",
+                        help="Checked output capacity when the exported horizon is variable")
+    parser.add_argument("--report-engine", choices=("isl", "demand"),
+                        help="Request fixed ISL scheduling (default) or explicit runtime evaluation")
+    parser.add_argument("--explain-report", action="store_true",
+                        help="Run the sample and print the report plan without replacing or compiling the package")
+    parser.add_argument("--native-arithmetic", action="store_true",
+                        help="Enable Cython infer_types and cpow with strict floating-point build flags")
     args = parser.parse_args(argv)
+    if args.compile_only and (args.explain_report or args.report or args.report_engine
+                              or args.report_columns or args.report_months is not None or args.native_arithmetic):
+        parser.error("Report and arithmetic options require translation")
 
     # Configure logging
     logging.basicConfig(level=args.log_level)
@@ -557,72 +371,45 @@ def main(argv: Sequence[str], stdout: IO[str], stderr: IO[str]) -> int:
     return main_handler(args, stdout, stderr)
 
 
-def create_setup(model_name: str, modules: Sequence[str], setup_file: pathlib.Path, *, strict_report_fp=False):
-    """Write a ``setup.py`` that cythonizes the translated modules.
+def create_setup(model_name: str, modules: Sequence[pathlib.PurePath], setup_file: pathlib.Path, *,
+                 strict_report_fp=False, strict_model_fp=False):
+    """Write a standalone setuptools build for the translated package.
 
-    The generated script calls :func:`setuptools.setup` with
-    ``name=model_name`` and ``ext_modules`` produced by
-    ``cythonize(..., annotate=True)`` over the given module paths, with
-    the ``freethreading_compatible`` directive set so that importing the
-    compiled model on a free-threaded build of Python does not re-enable
-    the GIL (the directive needs Cython 3.1 or later and does nothing on
-    a build with the GIL).  Any existing file at ``setup_file`` is
-    overwritten.
-
-    Parameters
-    ----------
-    model_name : str
-        Package name of the translated model (e.g. ``<name>_cy``).
-    modules : Sequence[pathlib.PurePath]
-        Paths of the ``.py`` files to compile, relative to the
-        directory where the script is run.  Despite the ``str``
-        annotation, path objects are required, as each is written
-        into the script via its ``as_posix`` method.
-    setup_file : pathlib.Path
-        Path of the ``setup.py`` file to write.
-    strict_report_fp : bool
-        Use strict floating-point compilation for the generic report.
+    Module paths are relative to the build directory. A prepared report
+    supplies its own Cython language and toolchain directives. Strict FP
+    flags apply to the report or to all modules in the native power profile.
+    Run any source and ABI checks before invoking Cython.
     """
-
-    modules_str = textwrap.indent(",\n".join(
-        ['"' + s.as_posix() + '"' for s in modules]
-    ), " " * 8)
-
-    if strict_report_fp:
-        report = (pathlib.Path(model_name) / "_mx_prepared_loop.pyx").as_posix()
-        modules_str = modules_str.replace(
-            repr(report).replace("'", '"'),
-            f"Extension({model_name + '._mx_prepared_loop'!r}, [{report!r}], "
-            "extra_compile_args=strict_flags)",
-        )
+    preflight = getattr(modules, "preflight", "")
+    extensions = []
+    for module in modules:
+        name = ".".join(module.with_suffix("").parts)
+        strict = strict_model_fp or ((strict_report_fp or preflight) and module.suffix == ".pyx")
+        flags = ", extra_compile_args=strict_flags" if strict else ""
+        source = json.dumps(module.as_posix())
+        extensions.append(f"Extension({name!r}, [{source}]{flags})")
 
     setup_script = textwrap.dedent("""\
     import sys
-    from setuptools import setup
+    from setuptools import Extension, setup
     from Cython.Build import cythonize
 
+    strict_flags = ["/fp:strict"] if sys.platform == "win32" else ["-fno-fast-math", "-ffp-contract=off"]
     setup(
-        name="{model_name}",
-        ext_modules=cythonize([
-    {modules_str}
+        name={model_name!r},
+        ext_modules=cythonize(
+            [
+    {modules}
             ],
             annotate=True,
             compiler_directives={{"freethreading_compatible": True}}
         )
     )
     """)
-
-    if strict_report_fp:
-        setup_script = setup_script.replace(
-            "from setuptools import setup",
-            "from setuptools import Extension, setup\n"
-            'strict_flags = ["/fp:strict"] if sys.platform == "win32" '
-            'else ["-fno-fast-math", "-ffp-contract=off"]',
-        )
     setup_file.write_text(
-        setup_script.format(
+        preflight + setup_script.format(
             model_name=model_name,
-            modules_str=modules_str),
+            modules=textwrap.indent(",\n".join(extensions), " " * 8)),
         encoding="utf-8")
 
 

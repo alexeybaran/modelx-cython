@@ -27,9 +27,8 @@ Attributes
 version_info : tuple of int
     The version number as a tuple of integers.
 __version__ : str
-    The version number as a dotted string, derived from
-    ``version_info``.
+    The development version of the compiler with prepared reports.
 """
 
-version_info = (0, 1, 0)
-__version__ = ".".join([str(x) for x in version_info])
+version_info = (0, 1, 1)
+__version__ = ".".join([str(x) for x in version_info]) + ".dev1"

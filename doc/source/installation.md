@@ -2,34 +2,44 @@
 
 ## Installing modelx-cython
 
-To install modelx-cython, run the following command:
+Use Python 3.10 or newer. From the repository root, install the compiler
+with the following command.
 
 ```console
-$ pip install modelx-cython
+$ python -m pip install .
 ```
 
-If you are on Anaconda, install it from conda-forge instead:
-
-```console
-$ conda install -c conda-forge modelx-cython
-```
-
-Installing the package makes the {doc}`mx2cy <cli>` command available as an
-executable script.
+Installation provides the {doc}`mx2cy <cli>` command. Install any additional
+packages used by your export and sample in the same environment.
 
 ## Requirements
 
-modelx-cython requires Python 3.8 or newer, and depends on the following
-packages, which are installed automatically when you install modelx-cython
-with `pip` or `conda`:
+To open or export live models, install the optional host dependency instead.
 
-* [modelx](https://github.com/fumitoh/modelx) v0.23.0+ — for exporting
-  models to pure-Python packages.  From v0.33.0 modelx declares
-  `__slots__` on the exported Space classes by default; modelx-cython
-  translates either style, but with modelx-cython v0.0.9 or older the
-  model must be exported with `export(path, use_slots=False)`.  A model
-  exported with `locked_spaces` (modelx v0.33.0+, see
-  {doc}`freethreading`) needs modelx-cython v0.1.0 or later.
+```console
+$ python -m pip install '.[live]'
+```
+
+The optional host requires [modelx](https://github.com/fumitoh/modelx) 0.33.0
+or newer. The base compiler and generated reports work without modelx and
+NetworkX. CI exercises both the 0.33.0 export protocol and the development
+exporter that names the receiver `_self`. Both slotted and ordinary Spaces
+are supported. Use `locked_spaces` for shared access on free-threaded Python
+(see {doc}`freethreading`).
+
+For older exports with a Cell parameter named `val`, the compiler corrects
+the generated cache temporary in memory while tracing the sample. The
+original files remain unchanged. Re-export with a recent exporter before
+using that Python export as an independent reference, or compare against
+live modelx. A newer export can use `self` as an ordinary formula parameter.
+Prepared reports currently reserve that name and reject such formulas.
+Rebuild all compiled modules together after upgrading because the internal
+cache flag layout changed.
+
+The base installation includes these dependencies.
+
+* [islpy](https://documen.tician.de/islpy/) v2024.2+ — for integer domains,
+  dependency analysis, scheduling and loop generation
 * [Cython](https://cython.org/) v3.2.0+ — for compiling the translated
   models; the generated build script sets the `freethreading_compatible`
   directive, which older Cython versions do not know
@@ -43,8 +53,8 @@ with `pip` or `conda`:
 
 ## C compiler
 
-Compiling the translated model requires a C compiler that Python's build
-tool chain can find:
+The Python build tools must be able to locate a C compiler. Monthly reports
+also compile C++ code. The demand engine requires C++17 support.
 
 * **Windows**: Microsoft Visual C++ (install
   [Build Tools for Visual Studio](https://visualstudio.microsoft.com/visual-cpp-build-tools/)).

@@ -12,6 +12,7 @@ from contextlib import closing
 
 import modelx as mx
 import numpy as np
+from modelx_cython.report_export import export_for_reports
 
 
 def build(work):
@@ -37,7 +38,7 @@ def reserve(t):
         return 0.0
     return cashflow(t) + reserve(t+1) * 0.997
 """)
-        model.export(work / "ReserveExample")
+        export_for_reports(model, work / "ReserveExample")
     spec = {"prepared_loop": {"planner": {
         "kind": "generic",
         "parameters": {"horizon": "Assumptions.horizon", "count": "Assumptions.count"},

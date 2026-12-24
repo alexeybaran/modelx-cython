@@ -57,6 +57,10 @@ def evaluate(plan, n, cache=None, steps=None):
                 return expr(node['a'] if expr(node['c']) else node['b'])
             if op == 'and':
                 return all(map(expr, node['args']))
+            if op == 'or':
+                return any(map(expr, node['args']))
+            if op == 'not':
+                return not expr(node['x'])
             if op == 'prefix_hit':
                 return expr(node['index']) in cache
             if op == 'prefix_value':
@@ -230,3 +234,166 @@ def test_predecessor_only_reached_through_same_key_helper():
     _check_helper_calls(dict(plan, pure_functions=[], constants=[], month={'cells': []}))
     for key in range(-1, 17):
         assert evaluate(plan, key) == evaluate(original, key)
+
+
+def _opening_balance(first):
+    """Two distinct seed valuations, then balance(k-1) plus a charge at k-1."""
+    plan = _direct()
+    root = plan['keyed_functions'][0]
+    guard, step = root['stmts']
+    key = guard['c']['a']
+    seed = dict(op='local', type='i64', name='opening')
+    root['locals'].append(dict(name='opening', type='i64'))
+    guard['c'] = op('lt', key, seed)
+    opening = {'s': 'if', 'c': op('eq', key, seed),
+               'then': [dict(s='return', x=integer(3))], 'else': []}
+    root['stmts'] = [dict(s='let', name='opening', x=integer(first)), guard, opening, step]
+    prev = step['x']['a']
+    step['x']['b'] = dict(prev, name='charge')
+    helper = dict(root, name='charge', locals=[],
+                  stmts=[dict(s='return', x=op('add', dict(prev, args=[key]), integer(1)))])
+    plan['keyed_functions'].append(helper)
+    return plan
+
+
+@pytest.mark.parametrize('first', [-(2**63), -4, 0, 7])
+def test_distinct_prior_and_opening_values_with_lagged_helper(first):
+    plan = _opening_balance(first)
+    original = deepcopy(plan)
+    assert lower_prefixes(plan) == ('accumulate',)
+    _check_helper_calls(dict(plan, pure_functions=[], constants=[], month={'cells': []}))
+    for key in range(max(-(2**63), first - 2), first + 12):
+        assert evaluate(plan, key) == evaluate(original, key)
+    # The helper is also exposed to independent callers, with no supplied prior.
+    for version in (plan, original):
+        cells = version['keyed_functions']
+        cells[0], cells[1] = cells[1], cells[0]
+    assert evaluate(plan, first + 5) == evaluate(original, first + 5)
+
+
+@pytest.mark.parametrize('change', ['gap', 'fallthrough', 'reassigned', 'double_lag', 'conflicting_keys'])
+def test_unproved_opening_or_inconsistent_helper_lag_preserves_plan(change):
+    plan = _opening_balance(5)
+    root, helper = plan['keyed_functions']
+    _, guard, opening, step = root['stmts']
+    if change == 'gap':
+        opening['c']['b'] = integer(6)
+    elif change == 'fallthrough':
+        opening['then'].clear()
+    elif change == 'reassigned':
+        root['stmts'].insert(2, dict(s='let', name='opening', x=integer(7)))
+    elif change == 'double_lag':
+        helper['stmts'][0]['x']['a'] = step['x']['a']
+    else:
+        step['x']['a'] = dict(step['x']['b'], args=[guard['c']['a']])
+    before = deepcopy(plan)
+    assert lower_prefixes(plan) == ()
+    assert before == plan
+
+
+def _fixed_report(formulas, refs=None):
+    from modelx_cython._monthly.planner import export_report
+    return export_report(dict(
+        time_param="t", item_param="policy", horizon_cell="length", data={},
+        formulas={"length": "def length(): return 20", **formulas}, refs=refs or {},
+        results=dict(T=20, points=2, quantities=["amount"], calls={"amount": ["amount"]}),
+    ), fixed=True)
+
+
+def test_immutable_phase_labels_and_short_circuit_seed_valuation():
+    # A policy-dependent lower bound, a separate opening valuation and
+    # a restart. The prior value is reached only through two labeled
+    # helper calls, both nested in ordinary scalar arithmetic.
+    plan = _fixed_report(dict(
+        amount="def amount(t): return balance(t)",
+        balance="""def balance(k):
+    first = 2
+    if k > 12 or k < first:
+        return 0
+    if k >= 6 and k <= 7:
+        return 9
+    if k == first:
+        return k + 1
+    return 50 if k == 10 else stage(k - 1, END) + k""",
+        stage="""def stage(k, phase):
+    if phase == OPEN:
+        return balance(k) + 1
+    if phase == END:
+        return stage(k, OPEN) * 2
+    raise ValueError()"""),
+        {n: dict(kind="int", value=i) for i, n in enumerate(["OPEN", "END"])})
+    cells = {c["name"]: c for c in plan["keyed_functions"]}
+    assert set(cells) == {"balance", "stage_OPEN", "stage_END"}
+    assert all(c["params"] == ["k"] and c["abi"] == ["i64"] for c in cells.values())
+    cells["balance"]["memo_shape"] = [9]
+    assert lower_prefixes(plan) == ("balance",)
+    _check_helper_calls(plan)
+
+    def expected(k):
+        if k > 12 or k < 2:
+            return 0
+        if 6 <= k <= 7:
+            return 9
+        if k == 2:
+            return k + 1
+        if k == 10:
+            return 50
+        return (expected(k - 1) + 1) * 2 + k
+
+    for k in range(-4, 19):
+        assert evaluate(plan, k) == expected(k)
+    steps = []
+    assert evaluate(plan, 12, steps=steps) == expected(12)
+    assert steps == [10, 11, 12]
+
+
+@pytest.mark.parametrize("guard", ["k != 7 and", "k == 7 or"])
+def test_predecessor_read_under_boolean_short_circuit(guard):
+    plan = _fixed_report(dict(
+        amount="def amount(t): return int(flag(t))",
+        flag=f"""def flag(k):
+    if k <= 0:
+        return False
+    return {guard} not flag(k - 1)"""))
+    original = deepcopy(plan)
+    assert lower_prefixes(plan) == ("flag",)
+    steps = []
+    assert evaluate(plan, 11, steps=steps) == evaluate(original, 11)
+    assert steps == [7, 8, 9, 10, 11]
+
+
+@pytest.mark.parametrize("extra", ["phase + 1", "k"])
+def test_dynamic_key_is_not_a_finite_label(extra):
+    plan = _fixed_report(dict(
+        amount="def amount(t): return stage(t, 0)",
+        stage=f"""def stage(k, phase):
+    if k <= 0:
+        return phase
+    return stage(k - 1, {extra}) + k"""))
+    assert [c["params"] for c in plan["keyed_functions"]] == [["k", "phase"]]
+    assert lower_prefixes(plan) == ()
+    with pytest.raises(ValueError, match="stage"):
+        _check_helper_calls(plan)
+
+
+def test_conditional_guard_does_not_prove_a_lower_bound():
+    plan = _direct()
+    guard = plan["keyed_functions"][0]["stmts"][0]
+    guard["c"] = dict(op="and", type="bool", args=[guard["c"], op("eq", integer(0), integer(1))])
+    before = deepcopy(plan)
+    assert lower_prefixes(plan) == ()
+    assert plan == before
+
+
+@pytest.mark.parametrize('forward', ['balance(k, j + 1)', 'balance(k, k)', 'balance(k, 0)'])
+def test_shifted_extra_coordinate_in_helper_refuses_prefix(forward):
+    plan = _fixed_report(dict(
+        amount="def amount(t): return balance(t, t % 2)",
+        balance='''def balance(year, scenario):
+    if year <= scenario:
+        return scenario
+    return stage(year - 1, scenario)''',
+        stage=f'def stage(k, j): return {forward} + 1'))
+    assert lower_prefixes(plan) == ()
+    with pytest.raises(ValueError, match="stage"):
+        _check_helper_calls(plan)

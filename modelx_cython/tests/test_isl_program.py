@@ -10,7 +10,7 @@ from modelx_cython._isl import render
 def test_incomplete_history_metadata(partial):
     from modelx_cython.prepared_loops import _validate
 
-    plan = dict(format="lifelib-loop-schedule", version=1,
+    plan = dict(format="modelx-monthly", version=1,
                 inputs=dict(T=3, fields=[]), quantities=[dict(cell="a", delay=0)],
                 month=dict(max_delay=0, cells=[dict(name="a", delay=0, **partial)]))
     with pytest.raises(ValueError, match="Invalid history ring"):
@@ -78,7 +78,9 @@ def _events(phases, dmax, n, start=None):
 def test_future_read_dense_row_and_boundary_writes(n):
     phases = [
         dict(name="row", coordinates=[None, 5], dense={"width": 3}, delay=0, ring_depth=3, reads=[]),
-        dict(name="sum", delay=2, reads=[("row", -1, 2)]),
+        dict(name="sum", delay=2, reads=[("row", -1, 2)],
+             accesses=[dict(source="row", offsets=[-1, 2],
+                            months="[N] -> { [s] -> [t] : 0 <= s < N and -1 <= s-t <= 2 }")]),
     ]
     expected = []
     for tick in range(n + 2):
@@ -86,7 +88,9 @@ def test_future_read_dense_row_and_boundary_writes(n):
             expected.extend(("P0", tick, j, 5) for j in range(3))
         else:
             expected.append(("Z0", tick))
-        expected.extend([("P1" if tick >= 2 else "Z1", tick-2), ("Finish", tick)])
+        if tick >= 2:
+            expected.append(("P1", tick-2))
+        expected.append(("Finish", tick))
     assert _events(phases, 2, n) == expected
     # Reversing the phases violates the same-tick dependency at s=t+2.
     with pytest.raises(ScheduleError, match="strictly forward"):
@@ -155,3 +159,20 @@ def test_sparse_demand_omits_unrelated_iterations():
     events = []
     exec(code, {'events': events})
     assert events == [6, 8, 10]
+
+
+def test_round_trip_control_equality_and_complement():
+    """Validate a first-month guard and its negation on a symbolic clock."""
+    from modelx_cython._isl_control import verify_control
+
+    # Prefix removal applies to iterator expressions only. The statement
+    # identifier can itself contain the prefix.
+    branch = {"s": "if", "c": "(p_t == 0)",
+              "then": [dict(s="call", name="p_Open", args=("p_t",))],
+              "else": [dict(s="call", name="Carry", args=("p_t",))]}
+    block = [dict(s="range", name="p_t", start="0", stop="p_p_n", step="1", body=[branch])]
+    expected = isl.UnionMap("[p_n] -> { p_Open[0] -> [0]: p_n>0; Carry[t] -> [t]: 0<t<p_n }")
+    verify_control(block, expected, None, "p_", {})
+    branch["c"] = "(p_t == 1)"
+    with pytest.raises(ValueError, match="missing"):
+        verify_control(block, expected, None, "p_", {})

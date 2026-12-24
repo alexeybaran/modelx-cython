@@ -1,5 +1,42 @@
 # Release Notes
 
+## v0.1.1.dev1 (development)
+
+This branch targets Python 3.10 and newer. It supports both the modelx
+0.33.0 export protocol and the new `_self` receiver. Existing exports can
+be translated without the live modelx host. Install the optional `live`
+extra to export or edit models.
+
+Rebuild the entire compiled package after upgrading. Cache flags now occupy
+one byte, including the flags accessed atomically in locked Spaces. Legacy
+exports with a Cell parameter named `val` are corrected in memory for sample
+tracing. Compare their compiled results against the live model because the
+old export itself could store values under incorrect keys.
+
+The ordinary compiler traces uncached Cells, handles incompatible parameter
+defaults and separates a cached Cell's public argument type from local
+reassignments in its formula. Small scalar recurrences can use an
+incremental ISL schedule. The `scalar_loops` and `inline_cache_entries`
+options independently control these two ordinary execution optimizations.
+
+Use {doc}`cli` and {doc}`spec` to request a prepared report, inspect the
+schedule and select any required runtime engine. Requesting a prepared
+report leaves ordinary Cell calls available.
+
+Prepared reports default to a verified static plan. Explicitly set
+`engine="demand"` for the budgeted runtime work stack. Generating arbitrary
+external plans and supplying arithmetic headers through the model spec
+are no longer supported. Historical study pins live in the benchmark.
+Use `--native-arithmetic` for the optional ordinary compilation directives.
+Reports require `replicate=True` to cycle beyond the input row count.
+
+For a Python export that should retain its original methods,
+`modelx_cython.report_export.stage_exported_report` stages the native
+report separately. It returns the Cython source paths relative to the
+package parent. Build them with the same strict floating-point flags used
+by the CLI. Import checks the host source digests. Package the original
+Python sources together with the report.
+
 ## v0.1.0 (5 September 2026)
 
 This release supports the two export options that

@@ -45,10 +45,6 @@ injects as ``import cython as _mx_cy``.
 """
 
 from typing import Union, Sequence, Mapping
-try:
-    from types import NoneType
-except ImportError: # Python -3.9
-    NoneType = type(None)
 
 import textwrap
 from functools import cached_property
@@ -66,6 +62,7 @@ from modelx_cython.cache_entries import inline_cache_entries
 from modelx_cython._isl import LOOP_PREFIX, iterators, render
 from modelx_cython.loops import StepBody
 from modelx_cython.powers import rewrite_powers
+from modelx_cython.export_compat import fresh_name
 
 from modelx_cython.consts import (
     FORMULA_PREF,
@@ -75,16 +72,18 @@ from modelx_cython.consts import (
     HAS_PREF,
     SPACE_PREF,
     MODULE_PREF,
-    MX_SELF,
+    MX_RECEIVER as MX_SELF,
     MX_SYS_MOD,
     MX_SPACE_MOD,
     MX_ASSIGN_REFS,
     MX_COPY_REFS,
     MX_LOCK,
+    MX_VAL,
     is_user_defined,
 )
 
 from modelx_cython.typedefs import CY_BOOL_T, CY_INT_T, CY_INT_T_P
+from modelx_cython.typedefs import CY_FLAG_T, CY_FLAG_T_P
 
 class PXDGenerator:
     """Generate a Cython ``.pxd`` declaration file for a model module.
@@ -95,23 +94,6 @@ class PXDGenerator:
     block deriving from ``_mx_sys.BaseSpace`` is emitted, declaring
     cache variables, public refs and child-space attributes, and
     ``cdef``/``cpdef`` method signatures.
-
-    Parameters
-    ----------
-    module : ModuleInfo
-        Combined lexical and runtime information for the module to
-        declare.
-
-    Attributes
-    ----------
-    pxd_template : str
-        Template for the whole file: cmodule cimports, the ``_mx_sys``
-        cimport, child-space cimports, then class definitions.
-    cls_template : str
-        Template for one ``cdef class`` block, including the
-        ``_mx_copy_refs`` declaration.
-    module : ModuleInfo
-        The module being declared.
     """
 
     pxd_template = textwrap.dedent("""\
@@ -128,7 +110,7 @@ class PXDGenerator:
     {private_var_defs}
     {public_var_defs}
 
-        cpdef {MX_COPY_REFS}({class_name} self, object base, object base_root)
+        cpdef {MX_COPY_REFS}({class_name} {MX_SELF}, object base, object base_root)
 
     {private_meth_defs}
     {public_meth_defs}
@@ -148,307 +130,90 @@ class PXDGenerator:
         return self.module.fqname.split(".")[0]
 
     @cached_property
-    def cmodule_imports(self) -> str:
-        """``cimport`` statements for external C modules.
-
-        One ``cimport <name>`` line per entry in the module's
-        ``cimports`` (modules that provide declared ref types), joined
-        with newlines.
-        """
-        stmts = []
-        for ci in self.module.cimports:
-            stmts.append(f"cimport {ci}")
-        return "\n".join(stmts)
+    def cmodule_imports(self):
+        return "\n".join(f"cimport {ci}" for ci in self.module.cimports)
 
     @cached_property
     def code(self):
-        """Full text of the ``.pxd`` file.
-
-        Fills ``pxd_template`` with the package name, cmodule
-        cimports, child-space cimports and the class definitions.
-        """
         return self.pxd_template.format(
-            package=self.package,
-            cmodule_imports=self.cmodule_imports,
-            MX_SYS_MOD=MX_SYS_MOD,
-            child_cimports=self.child_cimports,
-            class_defs=self.class_defs
-        )
+            package=self.package, cmodule_imports=self.cmodule_imports, MX_SYS_MOD=MX_SYS_MOD,
+            child_cimports=self.child_cimports, class_defs=self.class_defs)
 
     @cached_property
     def class_defs(self):
-        """``cdef class`` blocks for every class in the module.
-
-        One block per class, rendered by :meth:`a_class_def` and
-        joined by blank lines.
-        """
-        stmts = []
-        for cls in self.module.classes.keys():
-            stmts.append(self.a_class_def(cls))
-        return "\n\n".join(stmts)
+        return "\n\n".join(map(self.a_class_def, self.module.classes))
 
     def a_class_def(self, name):
-        """Render the ``cdef class`` block for one space class.
-
-        Parameters
-        ----------
-        name : str
-            Name of the class (``_c_``-prefixed).
-
-        Returns
-        -------
-        str
-            ``cls_template`` filled with the class's variable and
-            method declarations, indented for the class body.
-        """
+        """Render the ``cdef class`` block for one space class."""
         return self.cls_template.format(
             class_name=name,
             MX_SYS_MOD=MX_SYS_MOD,
             private_var_defs=textwrap.indent(self.private_var_defs(name), ' ' * 4),
             public_var_defs=textwrap.indent(self.public_var_defs(name), ' ' * 4),
             MX_COPY_REFS=MX_COPY_REFS,
+            MX_SELF=MX_SELF,
             private_meth_defs=textwrap.indent(self.private_meth_defs(name), ' ' * 4),
             public_meth_defs=textwrap.indent(self.public_meth_defs(name), ' ' * 4)
         )
 
     @cached_property
     def child_cimports(self):
-        """``cimport`` lines for child-space submodules.
-
-        One ``from cython.cimports.<parent> import <child>`` line per
-        submodule, where ``<parent>`` is the module's parent package.
-        """
-        # cimports for child spaces
-        parent = ".".join(self.module.fqname.split(".")[:-1])
-        stmts = []
-        for child in self.module.sub_modules:
-            stmts.append(f"from cython.cimports.{parent} import {child}\n")
-
-        return "".join(stmts)
+        parent = self.module.fqname.rpartition(".")[0]
+        return "".join(f"from cython.cimports.{parent} import {child}\n" for child in self.module.sub_modules)
 
     def private_var_defs(self, cls_name):
-        """``cdef`` declarations for a class's cells cache variables.
-
-        For each non-special cells with a ``_f_`` formula method: a
-        cells with parameters gets a C-array value cache ``_v_<name>``
-        and a flag array ``_has_<name>`` when typed and
-        arrayable, or a single ``cdef dict _v_<name>`` otherwise; a
-        cells without parameters gets a scalar ``_v_<name>`` of its
-        return type plus a ``bint`` flag ``_has_<name>``.  Uncached
-        cells (no ``_f_`` method) get no cache storage.
-
-        Parameters
-        ----------
-        cls_name : str
-            Name of the class whose cells caches are declared.
-
-        Returns
-        -------
-        str
-            Concatenated declaration lines.
-        """
-
-        cls_info = self.module.classes[cls_name]
-        decl_stmts = [f"cdef {CY_INT_T} {loop.cursor}\n"
-                      for loop in self.module.loops.get(cls_name, ())]
-        for cells in cls_info.cells.values():
-
-            assert cells.module == self.module.fqname
-            assert cells.cls == cls_name
-
-            if cells.is_special():
+        """Declare a scalar, array or dictionary only for cached Cells."""
+        declarations = [f"cdef {CY_INT_T} {loop.cursor}\n"
+                        for loop in self.module.loops.get(cls_name, ())]
+        for cell in self.module.classes[cls_name].cells.values():
+            if cell.is_special() or not cell.has_formula_def:
                 continue
-
-            if not cells.has_formula_def:
-                # uncached cells: the public method is the formula itself
-                # and no cache storage exists
+            if cell.uses_dict_cache:
+                declarations.append(f"cdef dict {VAR_PREF}{cell.name}\n")
                 continue
-
-            if cells.has_args():
-                if cells.has_typeinfo() and cells.is_arrayable():
-
-                    var_name = VAR_PREF + cells.name
-                    var_type = cells.get_array_decl_expr(c_style=True)
-                    decl_stmts.append(f"cdef {var_type} {var_name}\n")
-
-                    has_name = HAS_PREF + cells.name
-                    has_type = cells.get_array_flag_decl_expr(c_style=True)
-                    decl_stmts.append(f"cdef {has_type} {has_name}\n")
-
-                else:
-                    decl_stmts.append(f"cdef dict {VAR_PREF + cells.name}\n")
+            if cell.has_args():
+                value = cell.get_array_decl_expr(c_style=True)
+                flag = cell.get_array_decl_expr(rettype_expr=CY_FLAG_T, c_style=True)
             else:
-                rettype = cells.get_rettype_expr(c_style=True)
-                decl_stmts.append(f"cdef {rettype} {VAR_PREF + cells.name}\n")
-                decl_stmts.append(f"cdef {CY_BOOL_T} {HAS_PREF + cells.name}\n")
-
-        return "".join(decl_stmts)
+                value, flag = cell.get_rettype_expr(c_style=True), CY_FLAG_T
+            declarations.extend((f"cdef {value} {VAR_PREF}{cell.name}\n", f"cdef {flag} {HAS_PREF}{cell.name}\n"))
+        return "".join(declarations)
 
     def public_var_defs(self, cls_name):
-        """``cdef public`` declarations for refs and child spaces.
-
-        Emits one typed ``cdef public`` line per ref (skipping refs
-        that name a child space, which are declared below), followed
-        by one line per child space typed as
-        ``<module>._mx_classes._c_<space>``, where ``<module>`` is the
-        class's own submodule (``_m_`` plus the class name suffix).
-
-        Parameters
-        ----------
-        cls_name : str
-            Name of the class whose attributes are declared.
-
-        Returns
-        -------
-        str
-            Concatenated declaration lines.
-        """
-
-        decl_stmts = []
-        for ref in self.module.classes[cls_name].refs.values():
-
-            assert ref.module == self.module.fqname and ref.cls == cls_name
-
-            if ref.name in self.module.classes[cls_name].spaces:
-                # declared below as a child space
-                continue
-
-            stmt = f"cdef public {ref.get_type_expr(c_style=True)} {ref.name}\n"
-            decl_stmts.append(stmt)
-
-        # Declare child spaces
-        for space in self.module.classes[cls_name].spaces:
-            mod_name = MODULE_PREF + cls_name[len(SPACE_PREF):]  # Replace prefix for submodule
-            rel_path = mod_name + "." + MX_SPACE_MOD + "." + SPACE_PREF + space
-
-            stmt = f"cdef public {rel_path} {space}\n"
-            decl_stmts.append(stmt)
-
-        return "".join(decl_stmts)
-
-    def _add_param_type_hints(
-        self, cls_name: str, cells_name: str
-    ) -> str:
-        """Build the C-style parameter list for a cells method.
-
-        Starts with ``<cls_name> self``; parameter types come from the
-        traced type info when available, otherwise ``object``.
-        Parameters with default values are suffixed with ``=*``, as
-        required in ``.pxd`` declarations.
-        """
-
-        cells = self.module.classes[cls_name].cells[cells_name]
-        params = [f"{cls_name} {MX_SELF}"]  # add self first
-
-        # Add parameter type hints. Parameters with default values are
-        # marked with '=*' as required for pxd declarations.
-        if cells and cells.has_typeinfo() and cells.has_args():
-            for param in cells.params:
-                type_ = cells.get_argtype_expr(param, c_style=True)
-                default = "=*" if param in cells.params_with_defaults else ""
-                params.append(f"{type_} {param}{default}")
-        else:
-            for p in cells.params:
-                default = "=*" if p in cells.params_with_defaults else ""
-                params.append(f"object {p}{default}")
-
-        return ", ".join(params)
+        cls = self.module.classes[cls_name]
+        refs = [f"cdef public {ref.get_type_expr(c_style=True)} {ref.name}\n"
+                for ref in cls.refs.values() if ref.name not in cls.spaces]
+        module = MODULE_PREF + cls_name[len(SPACE_PREF):]
+        refs.extend(f"cdef public {module}.{MX_SPACE_MOD}.{SPACE_PREF}{space} {space}\n" for space in cls.spaces)
+        return "".join(refs)
 
     def private_meth_defs(self, cls_name):
-        """``cdef`` declarations for ``_f_``-prefixed formula methods.
-
-        One declaration per non-special cells; the return type comes
-        from the traced type info when available, otherwise
-        ``object``.  Cells without a ``_f_`` method (uncached) and
-        formulas containing ``yield`` (kept as plain Python methods)
-        are omitted.
-
-        Parameters
-        ----------
-        cls_name : str
-            Name of the class whose formula methods are declared.
-
-        Returns
-        -------
-        str
-            Concatenated declaration lines.
-        """
-
-        decl_stmts = []
-        for cells in self.module.classes[cls_name].cells.values():
-
-            if cells.is_special():
-                continue
-
-            if not cells.has_formula_def or cells.formula_is_generator:
-                # no _f_ method exists, or it stays a plain Python method
-                continue
-
-            if cells and cells.has_typeinfo():
-                rettype = cells.get_rettype_expr(c_style=True)
-                parameters = self._add_param_type_hints(
-                    cls_name=cls_name, cells_name=cells.name
-                )
-                decl_stmts.append(
-                    f"cdef {rettype} {FORMULA_PREF + cells.name}({parameters})\n"
-                )
-            else:
-                parameters = self._add_param_type_hints(
-                    cls_name=cls_name, cells_name=cells.name
-                )
-                decl_stmts.append(
-                    f"cdef object {FORMULA_PREF + cells.name}({parameters})\n"
-                )
-
-        return "".join(decl_stmts)
+        return self._methods(cls_name, formula=True)
 
     def public_meth_defs(self, cls_name):
-        """``cpdef`` declarations for public cells methods.
+        return self._methods(cls_name, formula=False)
 
-        One declaration per non-special cells, mirroring
-        :meth:`private_meth_defs` but without the ``_f_`` prefix.
-        Cells whose bodies contain closures and cells called with
-        keyword arguments are omitted: their public methods stay
-        plain Python methods.
-
-        Parameters
-        ----------
-        cls_name : str
-            Name of the class whose cells methods are declared.
-
-        Returns
-        -------
-        str
-            Concatenated declaration lines.
-        """
-
-        decl_stmts = []
-        for cells in self.module.classes[cls_name].cells.values():
-
-            if cells.is_special():
+    def _methods(self, cls_name, formula):
+        """Share the method eligibility and type rules with the Python emitter."""
+        kind, prefix = ("cdef", FORMULA_PREF) if formula else ("cpdef", "")
+        lines = []
+        for cell in self.module.classes[cls_name].cells.values():
+            if cell.is_special() or not _native_method(cell, formula):
                 continue
+            args = [f"{cls_name} {fresh_name(MX_SELF, cell.params)}"]
+            for param in cell.params:
+                hint = cell.get_argtype_expr(param, c_style=True, formula=formula)
+                default = "=*" if param in cell.params_with_defaults else ""
+                args.append(f"{hint} {param}{default}")
+            result = cell.get_rettype_expr(c_style=True)
+            lines.append(f"{kind} {result} {prefix}{cell.name}({', '.join(args)})\n")
+        return "".join(lines)
 
-            if cells.body_has_closure or cells.called_with_kwargs:
-                # stays a plain Python method
-                continue
 
-            if cells and cells.has_typeinfo():
-                rettype = cells.get_rettype_expr(c_style=True)
-                parameters = self._add_param_type_hints(
-                    cls_name=cls_name, cells_name=cells.name
-                )
-                decl_stmts.append(
-                    f"cpdef {rettype} {cells.name}({parameters})\n"
-                )
-            else:
-                parameters = self._add_param_type_hints(
-                    cls_name=cls_name, cells_name=cells.name
-                )
-                decl_stmts.append(
-                    f"cpdef object {cells.name}({parameters})\n"
-                )
-
-        return "".join(decl_stmts)
+def _native_method(cell, formula):
+    if formula:
+        return cell.has_formula_def and not cell.formula_is_generator
+    return not cell.body_has_closure and not cell.called_with_kwargs
 
 
 class ModuleTransformer(m.MatcherDecoratableTransformer, ParentScopeAddin):
@@ -461,22 +226,6 @@ class ModuleTransformer(m.MatcherDecoratableTransformer, ParentScopeAddin):
     class-level annotations, strips cache initialization from
     ``__init__``, and rewrites methods with Cython decorators, type
     annotations and caching bodies.
-
-    Parameters
-    ----------
-    source : str
-        Source code of the module to transform.
-    module : ModuleInfo
-        Combined lexical and runtime information for the module.
-
-    Attributes
-    ----------
-    wrapper : libcst.metadata.MetadataWrapper
-        Metadata wrapper around the parsed source module.
-    module : ModuleInfo
-        The module information passed to the constructor.
-    package : str
-        Top-level package name of the module.
     """
 
     METADATA_DEPENDENCIES = (ScopeProvider, ParentNodeProvider)
@@ -497,7 +246,7 @@ class ModuleTransformer(m.MatcherDecoratableTransformer, ParentScopeAddin):
         modelx exported it.
         """
         super().__init__()
-        self.wrapper = cst.metadata.MetadataWrapper(cst.parse_module(source))
+        self.wrapper = module.visitor.wrapper
         self._module_node = self.wrapper.module
         self.module = module
         self.package = module.fqname.split(".")[0]
@@ -527,7 +276,10 @@ class ModuleTransformer(m.MatcherDecoratableTransformer, ParentScopeAddin):
         Each access re-runs the transformation by visiting the
         wrapped module with this transformer.
         """
-        return inline_cache_entries(self.wrapper.visit(self), self.module)
+        tree = self.wrapper.visit(self)
+        if self.module.spec.inline_cache_entries:
+            tree = inline_cache_entries(tree, self.module)
+        return tree
 
     def leave_Module(self, original_node: Module, updated_node: Module) -> Module:
         """Prepend cimports of ``_mx_sys`` and each child-space module,
@@ -543,8 +295,11 @@ class ModuleTransformer(m.MatcherDecoratableTransformer, ParentScopeAddin):
             ))
 
         header = updated_node.header
-        if self.module.spec.infer_types:
-            header = (*header, cst.EmptyLine(comment=cst.Comment("# cython: infer_types=True")))
+        directives = [f"{name}=True" for name in ("infer_types", "cpow")
+                      if getattr(self.module.spec, name)]
+        if directives:
+            comment = cst.Comment("# cython: " + ", ".join(directives))
+            header = (*header, cst.EmptyLine(comment=comment))
         return updated_node.with_changes(
             header=header,
             body=(
@@ -656,7 +411,9 @@ class ModuleTransformer(m.MatcherDecoratableTransformer, ParentScopeAddin):
                                 HAS_PREF
                                 + cells.name
                                 + ": "
-                                + cells.get_array_flag_decl_expr(),
+                                + cells.get_array_decl_expr(
+                                    rettype_expr=f"{CY_MOD}.{CY_FLAG_T_P}",
+                                ),
                                 config=self._module_node.config_for_parsing,
                             )
                         )
@@ -678,7 +435,7 @@ class ModuleTransformer(m.MatcherDecoratableTransformer, ParentScopeAddin):
 
                     decl_stmts.append(
                         cst.parse_statement(
-                            HAS_PREF + cells.name + ": " + CY_MOD + "." + CY_BOOL_T,
+                            HAS_PREF + cells.name + ": " + CY_MOD + "." + CY_FLAG_T_P,
                             config=self._module_node.config_for_parsing,
                         )
                     )
@@ -747,11 +504,11 @@ class ModuleTransformer(m.MatcherDecoratableTransformer, ParentScopeAddin):
     @m.call_if_inside(m.FunctionDef(name=cst.Name("__init__")))
     @m.leave(m.SimpleStatementLine())
     def remove_cache_assigns(self, original_node, updated_node):
-        """Remove ``self._v_*`` and ``self._has_*`` assignments from
+        """Remove ``_self._v_*`` and ``_self._has_*`` assignments from
         the ``__init__`` body of a space class.
 
         The dict caches of a locked class are the exception: their
-        ``self._v_<name> = {}`` stays, so that the dict exists before any
+        ``_self._v_<name> = {}`` stays, so that the dict exists before any
         thread calls the cells, instead of being created lazily on first
         use by :meth:`_add_dict_assign`, which several threads could do
         at once."""
@@ -813,43 +570,18 @@ class ModuleTransformer(m.MatcherDecoratableTransformer, ParentScopeAddin):
 
         return updated_node
 
-    def _add_param_type_hints(
-        self, funcdef: cst.FunctionDef, cls_name: str
-    ) -> Union[cst.Parameters, NoneType]:
-        """Return ``funcdef``'s parameters with type annotations from
-        the traced types (falling back to ``object`` when no type
-        information was sampled) added to the non-self parameters,
-        looking up the cells by the method name with any ``_f_``
-        prefix stripped."""
-        param_list = list(funcdef.params.params + funcdef.params.posonly_params)[
-            1:
-        ]  # remove self
+    def _annotation(self, expression):
+        return cst.Annotation(cst.parse_expression(expression, config=self._module_node.config_for_parsing))
 
-        name = funcdef.name.value
-        if name[:len(FORMULA_PREF)] == FORMULA_PREF:
-            name = name[len(FORMULA_PREF):]
-
-        cells = self.module.classes[cls_name].cells[name]
-
-        # Add parameter type hints
-        updated_params = [funcdef.params.params[0]]  # add self first
-        for param in param_list:
-            param_name = param.name.value
-            if cells.get_argtype_expr(param_name):
-                updated_params.append(
-                    param.with_changes(
-                        annotation=cst.Annotation(
-                            annotation=cst.parse_expression(
-                                cells.get_argtype_expr(param_name),
-                                config=self._module_node.config_for_parsing,
-                            )
-                        )
-                    )
-                )
-            else:
-                updated_params.append(param)
-
-        return funcdef.params.with_changes(params=tuple(updated_params))
+    def _parameters(self, node, cells, formula=False):
+        if not cells.has_args():
+            return node.params
+        receiver, *args = node.params.params
+        params = [receiver]
+        for arg in args:
+            hint = cells.get_argtype_expr(arg.name.value, formula=formula)
+            params.append(arg.with_changes(annotation=self._annotation(hint)) if hint else arg)
+        return node.params.with_changes(params=tuple(params))
 
     @m.call_if_inside(m.ClassDef())
     @m.call_if_inside(m.FunctionDef(name=cst.Name(MX_COPY_REFS)))
@@ -865,260 +597,113 @@ class ModuleTransformer(m.MatcherDecoratableTransformer, ParentScopeAddin):
     @m.call_if_inside(m.ClassDef())
     @m.leave(m.FunctionDef())
     def update_method(self, original_node, updated_node):
-        """Rewrite space-class methods: ``_f_*`` formulas to typed
-        ``@_mx_cy.cfunc``, ``_mx_copy_refs`` to ``@_mx_cy.ccall`` with
-        a cast of ``base``, ``__call__`` parameter hints, and cells to
-        typed ``@_mx_cy.ccall`` with array- or dict-cache bodies.
-
-        Cells Cython cannot compile at the C level fall back to plain
-        Python: ``_f_`` formulas containing ``yield`` and public
-        methods containing closures are returned unchanged, and cells
-        called with keyword arguments get type annotations but no
-        ``@_mx_cy.ccall`` decorator.  Uncached cells (no ``_f_``
-        method) get the decorator and annotations but keep their
-        original body, since it is the formula itself.
-
-        The cells of a locked class (see
-        :attr:`~modelx_cython.builder.CombinedCellsInfo.is_locked`)
-        keep the double-checked locking of the export: the ``_has_``
-        flags are C fields here, so their bodies are regenerated with
-        the acquire/release accessors of ``_mx_sys.pxd`` on the flag,
-        and the model lock on the miss path (see :meth:`_locked_body`).
-        Dict-cached cells keep the exported body, whose dict operations
-        need no ordering, without the lazy dict initialization."""
-
-        if self.is_space_scope(original_node):
-            cls_name = cst.ensure_type(
-                self.get_parent(original_node, level=2),
-                cst.ClassDef,
-            ).name.value
-
-            meth_name = original_node.name.value
-            cls_info = self.module.classes[cls_name]
-
-            if meth_name[: len(FORMULA_PREF)] == FORMULA_PREF:
-                # _f_ methods
-                cells = cls_info.cells.get(meth_name[len(FORMULA_PREF):])
-
-                if cells.formula_is_generator:
-                    # yield is not supported inside cdef functions;
-                    # leave as a plain Python method
-                    return updated_node
-
-                updated_node = self._rewrite_powers(
-                    updated_node, cls_info, cells)
-
-                decorators = [
-                    cst.Decorator(
-                        decorator=cst.Attribute(
-                            value=cst.Name(CY_MOD), attr=cst.Name("cfunc")
-                        )
-                    )
-                ]
-                returns = cst.Annotation(
-                    annotation=cst.parse_expression(
-                        cells.get_rettype_expr(),
-                        config=self._module_node.config_for_parsing,
-                    )
-                )
-                if cells.has_args():
-                    parameters = self._add_param_type_hints(
-                        updated_node, cls_name=cls_name
-                    )
-                    return updated_node.with_changes(
-                        decorators=decorators, params=parameters, returns=returns
-                    )
-                else:
-                    return updated_node.with_changes(decorators=decorators, returns=returns)
-
-
-            elif meth_name == MX_COPY_REFS:
-                decorators = [
-                    cst.Decorator(
-                        decorator=cst.Attribute(
-                            value=cst.Name(CY_MOD), attr=cst.Name("ccall")
-                        )
-                    )
-                ]
-
-                decl_stmt = cst.parse_statement(
-                    f"base_: {cls_name} = {CY_MOD}.cast({cls_name}, base)",
-                    config=self._module_node.config_for_parsing,
-                )
-                decl_stmt = decl_stmt.with_changes(leading_lines=(cst.EmptyLine(),))
-                stmts = list(cst.ensure_type(updated_node.body, cst.IndentedBlock).body)
-                stmts.insert(0, decl_stmt)
-                indented_block = updated_node.body.with_changes(body=stmts)
-
-                return updated_node.with_changes(
-                    decorators=decorators, body=indented_block
-                )
-
-            elif meth_name[: len(GLOBAL_PREF)] == GLOBAL_PREF:
-                # other _mx_ methods
-                return updated_node
-
-            elif meth_name == "__call__":
-                # Special methods
-                cells = cls_info.cells[meth_name]
-
-                if cells and cells.has_typeinfo() and cells.has_args():
-                    parameters = self._add_param_type_hints(
-                        updated_node, cls_name=cls_name
-                    )
-                    return updated_node.with_changes(params=parameters)
-
-            elif meth_name[:2] == "__":
-                # Special methods
-                pass
-
-            else:
-                # cells
-                cells: CombinedCellsInfo = cls_info.cells[meth_name]
-
-                if cells.body_has_closure:
-                    # closures cannot be compiled inside cpdef functions;
-                    # leave as a plain Python method
-                    return updated_node
-
-                if not cells.has_formula_def:
-                    # uncached cells: the body is the formula itself
-                    updated_node = self._rewrite_powers(
-                        updated_node, cls_info, cells)
-
-                if cells.called_with_kwargs:
-                    # C-level calls are positional-only, so a cells called
-                    # with keyword arguments keeps a plain Python public
-                    # method (its _f_ formula stays compiled)
-                    decorators = []
-                else:
-                    decorators = [
-                        cst.Decorator(
-                            decorator=cst.Attribute(
-                                value=cst.Name(CY_MOD), attr=cst.Name("ccall")
-                            )
-                        )
-                    ]
-                # Return type
-                returns = cst.Annotation(
-                    annotation=cst.parse_expression(
-                        cells.get_rettype_expr(),
-                        config=self._module_node.config_for_parsing,
-                    )
-                )
-                if cells.has_args():
-                    # Add parameter type hints
-                    parameters = self._add_param_type_hints(
-                        updated_node, cls_name=cls_name
-                    )
-                    if not cells.has_formula_def:
-                        # uncached cells: the body is the formula itself;
-                        # leave it untouched
-                        return updated_node.with_changes(
-                            decorators=decorators,
-                            params=parameters,
-                            returns=returns,
-                        )
-                    if cells.has_typeinfo() and cells.is_arrayable():
-
-                        # Construct indented_block to replace the original one
-                        c_idx_expr = ''.join([f"[{p}]" for p in cells.params])
-                        param_expr = f"{', '.join([p for p in cells.params])}"
-
-                        has_expr = f"{MX_SELF}.{HAS_PREF}{meth_name}{c_idx_expr}"
-                        v_expr = f"{MX_SELF}.{VAR_PREF}{meth_name}{c_idx_expr}"
-                        f_expr = f"{MX_SELF}.{FORMULA_PREF}{meth_name}({param_expr})"
-
-                        args = tuple(cells.params)
-                        size = cls_info.cells_arg_sizes[args]
-
-                        idx_range = " and ".join(
-                            [f"(0 <= {p} < {i})" for p, i in zip(args, size)])
-
-                        scheduled = ""
-                        scheduled_hit = ""
-                        loop = self._cell_loops.get(cls_name, {}).get(meth_name)
-                        if loop:
-                            tick = loop.axis
-                            scheduled = textwrap.dedent(f"""\
-                                if {loop.fill}({MX_SELF}, {tick} + 1):
-                                    return {v_expr}
-                                """)
-                            if not cells.is_locked:
-                                scheduled_hit = (f"if {tick} < {MX_SELF}.{loop.cursor}:\n"
-                                                 f"    return {v_expr}\n")
-                        if cells.is_locked:
-                            cache_body = self._locked_body(
-                                has_expr, v_expr, f_expr, on_miss=scheduled)
-                        else:
-                            cache_body = (scheduled_hit + f"if {has_expr}:\n    return {v_expr}\n"
-                                          + scheduled + self._cache_miss(
-                                              has_expr, v_expr, f_expr, locked=False))
-                        if_stmt = (
-                            f"if {idx_range}:\n"
-                            + textwrap.indent(cache_body, " " * 4)
-                            + "else:\n"
-                            + '    raise IndexError("array index out of range")\n')
-                        if_node = cst.parse_statement(
-                            if_stmt, config=self._module_node.config_for_parsing
-                        )
-                        indented_block = cst.ensure_type(
-                            updated_node.body, cst.IndentedBlock
-                        ).with_changes(body=(if_node,))
-
-                        return updated_node.with_changes(
-                            decorators=decorators,
-                            params=parameters,
-                            returns=returns,
-                            body=indented_block,
-                        )
-                    else:
-                        if cells.is_locked:
-                            # the exported body is already double-checked
-                            # and the dict is created in __init__
-                            body = updated_node.body
-                        else:
-                            body = self._add_dict_assign(meth_name, updated_node)
-                        return updated_node.with_changes(
-                            decorators=decorators,
-                            params=parameters,
-                            returns=returns,
-                            body=body
-                        )
-                else:   # No type info, no arg
-                    if cells.is_locked:
-                        stmts = cst.parse_module(
-                            self._locked_body(
-                                f"{MX_SELF}.{HAS_PREF}{meth_name}",
-                                f"{MX_SELF}.{VAR_PREF}{meth_name}",
-                                f"{MX_SELF}.{FORMULA_PREF}{meth_name}()"),
-                            config=self._module_node.config_for_parsing
-                        ).body
-                        return updated_node.with_changes(
-                            decorators=decorators,
-                            returns=returns,
-                            body=cst.ensure_type(
-                                updated_node.body, cst.IndentedBlock
-                            ).with_changes(body=tuple(stmts))
-                        )
-                    return updated_node.with_changes(
-                        decorators=decorators,
-                        returns=returns
-                    )
-
-
-        return updated_node
+        """Apply one signature to each eligible method before rewriting its cache."""
+        if not self.is_space_scope(original_node):
+            return updated_node
+        cls_name = self.get_parent(original_node, level=2).name.value
+        cls = self.module.classes[cls_name]
+        name = original_node.name.value
+        node = updated_node
+        if name == MX_COPY_REFS:
+            decl = cst.parse_statement(f"base_: {cls_name} = {CY_MOD}.cast({cls_name}, base)",
+                                       config=self._module_node.config_for_parsing)
+            decl = decl.with_changes(leading_lines=(cst.EmptyLine(),))
+            body = node.body.with_changes(body=(decl, *node.body.body))
+            return node.with_changes(decorators=self._decorators("ccall"), body=body)
+        if name == "__call__":
+            cells = cls.cells[name]
+            if cells and cells.has_typeinfo():
+                return node.with_changes(params=self._parameters(node, cells))
+            return node
+        if name.startswith((GLOBAL_PREF, "__")):
+            return node
+        formula = name.startswith(FORMULA_PREF)
+        cells = cls.cells[name.removeprefix(FORMULA_PREF)]
+        # Cython permits closures in cdef formulas. Generators always stay Python.
+        native = _native_method(cells, formula)
+        if (formula and not native) or (not formula and cells.body_has_closure):
+            return node
+        if formula or not cells.has_formula_def:
+            node = self._rewrite_powers(node, cls, cells)
+        # Public keyword calls must retain a Python-callable signature.
+        decorators = self._decorators("cfunc" if formula else "ccall")
+        node = node.with_changes(
+            decorators=decorators if native else [],
+            params=self._parameters(node, cells, formula),
+            returns=self._annotation(cells.get_rettype_expr()))
+        if formula or not cells.has_formula_def:
+            return node
+        if cells.has_args():
+            if cells.has_typeinfo() and cells.is_arrayable():
+                return node.with_changes(body=self._array_cache(node, cls_name, name, cells))
+            if not cells.is_locked:
+                return node.with_changes(body=self._add_dict_assign(name, node))
+        elif cells.is_locked:
+            body = self._locked_body(f"{MX_SELF}.{HAS_PREF}{name}", f"{MX_SELF}.{VAR_PREF}{name}",
+                                     f"{MX_SELF}.{FORMULA_PREF}{name}()")
+            stmts = cst.parse_module(body, config=self._module_node.config_for_parsing).body
+            return node.with_changes(body=node.body.with_changes(body=stmts))
+        return node
 
     @staticmethod
-    def _locked_body(has_expr: str, v_expr: str, f_expr: str, on_miss="") -> str:
+    def _decorators(kind):
+        return [cst.Decorator(cst.Attribute(cst.Name(CY_MOD), cst.Name(kind)))]
+
+    def _array_cache(self, node, cls_name, meth_name, cells):
+        """Guard indexed reads and keep the lock around the scheduled miss path."""
+        c_idx_expr = ''.join(f"[{p}]" for p in cells.params)
+        param_expr = ', '.join(cells.params)
+
+        receiver = node.params.params[0].name.value
+        result = fresh_name(MX_VAL, cells.params)
+        has_expr = f"{receiver}.{HAS_PREF}{meth_name}{c_idx_expr}"
+        v_expr = f"{receiver}.{VAR_PREF}{meth_name}{c_idx_expr}"
+        f_expr = f"{receiver}.{FORMULA_PREF}{meth_name}({param_expr})"
+
+        args = tuple(cells.params)
+        size = self.module.classes[cls_name].cells_arg_sizes[args]
+
+        idx_range = " and ".join(
+            [f"(0 <= {p} < {i})" for p, i in zip(args, size)])
+
+        scheduled = ""
+        scheduled_hit = ""
+        loop = self._cell_loops.get(cls_name, {}).get(meth_name)
+        if loop:
+            tick = loop.axis
+            scheduled = textwrap.dedent(f"""\
+                if {loop.fill}({MX_SELF}, {tick} + 1):
+                    return {v_expr}
+                """)
+            if not cells.is_locked:
+                scheduled_hit = (f"if {tick} < {MX_SELF}.{loop.cursor}:\n"
+                                 f"    return {v_expr}\n")
+        if cells.is_locked:
+            cache_body = self._locked_body(
+                has_expr, v_expr, f_expr, on_miss=scheduled, receiver=receiver, result=result)
+        else:
+            cache_body = (scheduled_hit + f"if {has_expr}:\n    return {v_expr}\n"
+                          + scheduled + self._cache_miss(
+                              has_expr, v_expr, f_expr, locked=False, result=result))
+        if_stmt = (
+            f"if {idx_range}:\n"
+            + textwrap.indent(cache_body, " " * 4)
+            + "else:\n"
+            + '    raise IndexError("array index out of range")\n')
+        check = cst.parse_statement(if_stmt, config=self._module_node.config_for_parsing)
+        return node.body.with_changes(body=(check,))
+
+    @staticmethod
+    def _locked_body(has_expr: str, v_expr: str, f_expr: str, on_miss="",
+                     receiver=MX_SELF, result=MX_VAL) -> str:
         """The body of a cached cells of a locked class.
 
         The same double-checked locking as the export: the flag is read
         without the lock, and on a miss the model lock is taken, the flag
         checked again and the formula run. The flag is a C field, so it
-        is read through ``_mx_load_flag`` (an acquire load on a
-        free-threaded build) and written through ``_mx_store_flag`` (a
-        release store) after the value, which is what lets a reader that
+        is read through ``_mx_load_flag`` (an atomic load on a
+        free-threaded build) and written through ``_mx_store_flag`` (an
+        atomic store) after the value, which is what lets a reader that
         sees the flag see the value as well. The re-check under the lock
         needs no ordering of its own.
 
@@ -1128,12 +713,12 @@ class ModuleTransformer(m.MatcherDecoratableTransformer, ParentScopeAddin):
         body = textwrap.dedent(f"""\
             if {load}:
                 return {v_expr}
-            with {MX_SELF}.{MX_LOCK}:
+            with {receiver}.{MX_LOCK}:
                 if {has_expr}:
                     return {v_expr}
             """)
         return body + textwrap.indent(
-            on_miss + ModuleTransformer._cache_miss(has_expr, v_expr, f_expr, locked=True),
+            on_miss + ModuleTransformer._cache_miss(has_expr, v_expr, f_expr, locked=True, result=result),
             " " * 4)
 
     @staticmethod
@@ -1143,19 +728,20 @@ class ModuleTransformer(m.MatcherDecoratableTransformer, ParentScopeAddin):
         return f"{has_expr} = True"
 
     @staticmethod
-    def _cache_miss(has_expr, v_expr, f_expr, locked):
+    def _cache_miss(has_expr, v_expr, f_expr, locked, result=MX_VAL):
         store = ModuleTransformer._publish_flag(has_expr, locked)
-        return f"val = {f_expr}\n{v_expr} = val\n{store}\nreturn val\n"
+        return f"{result} = {f_expr}\n{v_expr} = {result}\n{store}\nreturn {result}\n"
 
     def _add_dict_assign(self, meth_name: str, updated_node) -> cst.IndentedBlock:
         """Add dict assignment in method
 
         Example:
-            if self._v_meth is None:
-                self._v_meth = {}
+            if _self._v_meth is None:
+                _self._v_meth = {}
         """
+        receiver = updated_node.params.params[0].name.value
         init_stmt = cst.parse_statement(
-            f"if {MX_SELF}.{VAR_PREF}{meth_name} is None:\n    {MX_SELF}.{VAR_PREF}{meth_name} = {{}}",
+            f"if {receiver}.{VAR_PREF}{meth_name} is None:\n    {receiver}.{VAR_PREF}{meth_name} = {{}}",
             config=self._module_node.config_for_parsing
         )
 

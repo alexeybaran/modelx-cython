@@ -397,3 +397,100 @@ def test_partitioned_trading_in_nested_scenarios(compile_report):
         calls.clear()
         np.testing.assert_array_equal(report.run()["capital"], expected)
         assert calls == {(s, b): list(range(4)) for s in range(-1, 2) for b in range(2)}
+
+
+def test_multi_currency_liquidity_and_capital_paths(compile_report):
+    """The host owns the lots. Scheduled insurance cash flows react to free cash."""
+    from itertools import product
+    from modelx_cython.report_validation import PathRegistry, PathResult
+
+    with closing(mx.new_model()) as model:
+        book = model.new_space('Book')
+        book.advance = float
+        book.stress = 0.0
+        book.new_cells('gross', """
+def gross(s, e, c, t):
+    recourse = 2.0 if t > 0 and free(s, e, c, t-1) < 0 else 0.0
+    return 7.0 + s + 2.0 * e + c + recourse + stress
+""")
+        book.new_cells('net', """
+def net(s, e, c, t):
+    recovery = 0.25 * gross(s, e, c, t-1) if t else 0.0
+    return gross(s, e, c, t) - recovery
+""")
+        book.new_cells('free', """
+def free(s, e, c, t):
+    return advance(s, e, c, t, net(s, e, c, t))
+""")
+        book.new_cells('value', """
+def value(s, e, c, t):
+    return free(s, e, c, t) * (1.25 if c else 1.0)
+""")
+        opts = dict(axes=dict(s=2, e=2, c=2, t=6),
+                    inputs=dict(stress=dict(source='Book.stress', trial=True)),
+                    operations=dict(advance=dict(source='Book.advance', factory=True, writes=['lots', 'cash'],
+                                                 axis='t', partition_by=['s', 'e', 'c'])),
+                    outputs=dict(free='Book.free', net='Book.net', value='Book.value'))
+        report_type = compile_report(model, opts, 'Liquidity')
+        paths = tuple(product(range(2), repeat=3))
+        registry = PathRegistry('opening-book-v1', paths)
+        records = {}
+
+        def factory(s, e, c):
+            proceeds, collateral = 0., 0.
+            cash = 18. + e + c
+            lots = [(0, 12.), (1, 16.), (2, 20.)]
+            log = records[s, e, c] = []
+
+            def advance(scenario, entity, currency, date, claims):
+                nonlocal proceeds, collateral, cash
+                assert (scenario, entity, currency) == (s, e, c) and date == len(log)
+                cash += proceeds - claims
+                proceeds = 0.
+                collateral = 3. * s if date in (1, 2) else 0.
+                lot = None
+                if cash - collateral < 4. and lots and date < 5:
+                    lot, face = lots.pop(0)
+                    proceeds = face - (2. * s if lot == 1 else 0.)
+                log.append((cash, collateral, lot, proceeds))
+                return cash - collateral
+
+            return advance
+
+        book.advance = factory
+        report = report_type(model)
+        reference = {}
+        for shock in (0., 4., 0.):
+            records.clear()
+            result = report.run(trial={'stress': shock})
+            assert set(records) == set(paths)
+            observations = []
+            for key in paths:
+                s, e, c = key
+                payments, sales, gross, liquid = [], [], [], 0.
+                for t in range(6):
+                    gross.append(7. + s + 2*e + c + shock + (2. if liquid < 0 else 0.))
+                    payment = gross[t] - (gross[t-1] / 4. if t else 0.)
+                    payments.append(payment)
+                    # Independently reconstruct from all settled sales. The
+                    # sale on this date remains unsettled until the next date.
+                    cash = 18. + e + c - sum(payments) + sum(sales)
+                    margin = 3. * s if t in (1, 2) else 0.
+                    liquid = cash - margin
+                    sale = len(sales) if liquid < 4. and len(sales) < 3 and t < 5 else None
+                    amount = 0.
+                    if sale is not None:
+                        amount = (12., 16. - 2*s, 20.)[sale]
+                        sales.append(amount)
+                    assert records[key][t] == (cash, margin, sale, amount)
+                    assert result['free'][key][t] == liquid
+                    assert result['net'][key][t] == payment
+                    assert result['value'][key][t] == liquid * (1.25 if c else 1.)
+                observations.append(PathResult(registry.version, key, result['value'][key][-1]))
+            values = registry.validate(reversed(observations))
+            # Floor the net deficit only after aggregation within a scenario.
+            capital = max(max(0., -sum(v for k, v in values.items() if k[0] == s)) for s in range(2))
+            assert capital == reference.setdefault(shock, capital)
+            with pytest.raises(ValueError, match='Missing'):
+                registry.validate(observations[:-1])
+        assert reference[4.] > reference[0.]

@@ -2,11 +2,11 @@
 
 ## Unified ISL CPU benchmark
 
-This branch contains the shared ISL compiler and the [reproducible 19-model SEC comparison](benchmarks/isl-sec/README.md). See the [per-product results](benchmarks/isl-sec/modelx-isl-pipeline.md) and [companion lifelib planner](https://github.com/alexeybaran/lifelib/tree/codex/unified-isl-sec). Verify the saved results with `python3.12 benchmarks/isl-sec/verify_results.py` or rebuild both loops with `bash benchmarks/isl-sec/reproduce.sh`.
+See the [SEC report workflow and archived comparisons](benchmarks/isl-sec/README.md). The monthly planner is bundled. The compiler uses ISL for dependency analysis and scheduling. Exported models can run without NetworkX or the live modelx host. Install `modelx-cython[live]` if you also open or export live models.
 
 ## Generic ISL prepared reports
 
-Select modelx Cell outputs and compile their dependencies into an opt-in native report. See the [generic planner specification and benchmark](benchmarks/isl-generic/README.md).
+Select modelx Cell outputs and compile their dependencies into an opt-in native report. See [cash-flow report discovery](doc/source/spec.md#prepared_loop), [generic reports and capital validation](doc/source/generic-validation.md) and the [compiler architecture review](doc/source/loop-architecture.md).
 
 **Important:**
 modelx-cython is currently highly experimental and is released only for early adopters with advanced software engineering skills to explore its capability.
@@ -28,24 +28,33 @@ The code creates a pure-Python model of `model` as a Python package named "Model
 >>> model.export("Model_nomx")
 ```
 
-You need a config file and a sample file to translate the model to a Cythonized model and compile it. 
-Create and name them `config.py` and `sample.py` respectively, and place them in the directory where *Model_nomx* is located.
+Place a `sample.py` beside the exported package. It should import the export
+and exercise representative Cell calls, key ranges and result types. Supply
+a [spec file](doc/source/spec.md) named `spec.py` when you need explicit
+cache sizes, arithmetic options or a prepared report.
 
-Upon installing modelx-cython, the `mx2cy` command becomes available as an executable command.
-In a Python-enabled command prompt or shell, change the current directory with `cd` to where *Model_nomx* is located, and run:
+From that directory, run `mx2cy Model_nomx` with a spec or use the following
+command for sample-only translation.
 
-```
-mx2cy Model_nomx
+```sh
+mx2cy Model_nomx --no-spec
 ```
 
 This will create a Python package named "Model_nomx_cy", next to the original "Model_nomx".
 
 ## Command
 
+See the [report selection options](doc/source/cli.md#selecting-a-prepared-cash-flow-report). The following command runs the sample and displays the report plan without compiling it.
+
+```sh
+mx2cy MyModel --report Projection.result_cf --report-months 360 --explain-report
+```
+
 ```
 usage: mx2cy [-h] [--sample SAMPLE] [--spec SPEC | --no-spec] [--setup SETUP] [--translate-only | --compile-only]
-             [--log-level LOG_LEVEL]
-             model_path
+             [--log-level LOG_LEVEL] [--report SPACE.CELL] [--report-column LABEL]
+             [--report-months N] [--report-engine {isl,demand}] [--explain-report]
+             [--native-arithmetic] model_path
 
 Translate an exported modelx model into Cython and compile it.
 
@@ -73,37 +82,28 @@ options:
 
 ## How to Install
 
-To install modelx-cython, run the following command from your command prompt:
+Install this development version from the repository root with Python 3.10
+or newer. Use the `live` extra if you also want to open and export modelx
+models.
 
-```
-pip install modelx-cython
-```
-
-If you're on Anaconda, instead above install it from conda-forge:
-
-```
-conda install -c conda-forge modelx-cython
+```sh
+python -m pip install .
+# Or install the optional live host in the same step
+python -m pip install '.[live]'
 ```
 
 ## Requirements
 
-modelx-cython requires Python 3.8+.
+The compiler depends on Cython 3.2+, setuptools, LibCST, MonkeyType, NumPy and
+islpy 2024.2+. Install the dependencies of your exported package and sample
+separately. Building native modules requires a C compiler. Monthly reports
+also need a C++ compiler with C++17 support for the demand engine.
 
-- modelx v0.23.0+
-- Cython v3.2.0+
-- setuptools
-- libcst
-- MonkeyType
-
-modelx v0.33.0 and later declare `__slots__` on the exported Space classes
-by default. modelx-cython translates either style, but with modelx-cython
-v0.0.9 or older the model must be exported with `export(path, use_slots=False)`.
-
-modelx v0.33.0 and later can also export a model with `locked_spaces`, so that
-the exported model and its compiled version can be used from several threads
-on a free-threaded build of Python (3.13t, 3.14t). modelx-cython v0.1.0 or
-later is needed to compile such an export; the compiled package declares
-itself free-threading compatible, so importing it does not re-enable the GIL.
+The test matrix covers exports from modelx 0.33.0 and the development
+exporter with `_self` receivers. Both ordinary and slotted Spaces are
+supported. To share a compiled model across threads on free-threaded
+Python, export with `locked_spaces`. Rebuild all extensions together after
+upgrading the compiler. See the [installation guide](doc/source/installation.md).
 
 ## License
 

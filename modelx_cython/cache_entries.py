@@ -2,8 +2,8 @@
 
 import libcst as cst
 
-from modelx_cython.consts import CY_MOD, FORMULA_PREF, GLOBAL_PREF, MX_SELF
-from modelx_cython.typedefs import CY_BOOL_T, CY_FLOAT_T, CY_INT_T
+from modelx_cython.consts import CY_MOD, FORMULA_PREF, GLOBAL_PREF, HAS_PREF, MX_RECEIVER as MX_SELF, VAR_PREF
+from modelx_cython.typedefs import CY_BOOL_T, CY_FLOAT_T, CY_INT_T, get_type_expr
 
 
 _SCALAR_TYPES = {CY_BOOL_T, CY_FLOAT_T, CY_INT_T}
@@ -21,8 +21,10 @@ def _eligible(cell):
 class _FormulaCalls(cst.CSTTransformer):
     """Keep nested scopes and calls with Python argument binding on their original path."""
 
-    def __init__(self, entries):
+    def __init__(self, entries, views):
         self.entries = entries
+        self.views = views
+        self.locals = set()
         self.used = set()
 
     def visit_FunctionDef(self, node):
@@ -32,6 +34,34 @@ class _FormulaCalls(cst.CSTTransformer):
         return False
 
     visit_ClassDef = visit_ListComp = visit_SetComp = visit_DictComp = visit_GeneratorExp = visit_Lambda
+
+    def leave_Subscript(self, original_node, updated_node):
+        """Read a cached typed view in place, avoiding a slice copy per element."""
+        call = updated_node.value
+        if not (isinstance(call, cst.Call) and not call.args and isinstance(call.func, cst.Attribute)):
+            return updated_node
+        owner = call.func.value
+        if not (isinstance(owner, cst.Attribute) and isinstance(owner.value, cst.Name)
+                and owner.value.value == MX_SELF):
+            return updated_node
+        name = call.func.attr.value
+        view = self.views.get((owner.attr.value, name))
+        if not view:
+            return updated_node
+        cls, cell = view
+        if (cls in self.locals or "type" in self.locals or len(updated_node.slice) != cell.ret_ndim
+                or any(not isinstance(item.slice, cst.Index)
+                       or not isinstance(item.slice.value, (cst.Name, cst.Integer))
+                       for item in updated_node.slice)):
+            return updated_node
+        ref = f"{MX_SELF}.{owner.attr.value}"
+        guard = cst.parse_expression(f"type({ref}) is {cls} and {ref}.{HAS_PREF}{name}")
+        cached = updated_node.with_changes(value=call.func.with_changes(attr=cst.Name(VAR_PREF + name)))
+        # Pin the scalar type outside the conditional. Otherwise Cython
+        # may box both branches before calling e.g. float(...).
+        scalar = cst.parse_expression(get_type_expr(cell.norm_type))
+        return cst.Call(cst.parse_expression(f"{CY_MOD}.cast"),
+                        (cst.Arg(scalar), cst.Arg(cst.IfExp(guard, cached, updated_node))))
 
     def leave_Call(self, original_node, updated_node):
         func = original_node.func
@@ -65,12 +95,18 @@ def _native_entries(method, owner, cache, dispatch):
                        for kind in ("cfunc", "inline"))
     entry = method.with_changes(name=cst.Name(cache), decorators=decorators, params=params,
                                 leading_lines=(cst.EmptyLine(),))
-    cell_args = ', '.join(p.name.value for p in parameters[1:])
+    # Only the private dispatcher evaluates type(). Its positional arguments
+    # never use model-defined names, which may shadow that built-in.
+    aliases = tuple(p.with_changes(name=cst.Name(f"{GLOBAL_PREF}arg_{i}"))
+                    for i, p in enumerate(required))
+    cell_args = ', '.join(p.name.value for p in aliases)
+    forwarded = ', '.join(p.name.value for p in (receiver, *aliases))
     exact, fallback = cst.parse_module(
         f'if type({MX_SELF}) is {owner}:\n'
-        f'    return {cache}({args})\n'
+        f'    return {cache}({forwarded})\n'
         f'return {MX_SELF}.{method.name.value}({cell_args})\n').body
-    fast = entry.with_changes(name=cst.Name(dispatch), body=cst.IndentedBlock((exact, fallback)))
+    fast = entry.with_changes(name=cst.Name(dispatch), body=cst.IndentedBlock((exact, fallback)),
+                              params=params.with_changes(params=(receiver, *aliases)))
     public = method.with_changes(body=cst.IndentedBlock((cst.parse_statement(f'return {cache}({args})\n'),)))
     return public, entry, fast
 
@@ -111,14 +147,27 @@ def inline_cache_entries(module, info):
             methods[name] = _native_entries(statement, cls.name, prefix, dispatch)
             entries[name] = (dispatch, len(params.params) - 1)
 
-        rewrite = _FormulaCalls(entries)
+        # The fast path is private to the module and uses no unlocked
+        # loads from a locked Space. Misses and subclasses keep dispatch.
+        views = {}
+        for attr, ref in cls.refs.items():
+            target = info.classes.get(ref.decl_type_expr)
+            if target is None or target.is_locked:
+                continue
+            for name, cell in target.cells.items():
+                if (cell.has_formula_def and not cell.has_args() and not cell.called_with_kwargs
+                        and not cell.has_spec_rettype
+                        and cell.get_rettype_expr(c_style=True).startswith("const ")):
+                    views[attr, name] = target.name, cell
+        rewrite = _FormulaCalls(entries, views)
         statements = []
         for statement in node.body.body:
             if isinstance(statement, cst.FunctionDef):
                 name = statement.name.value
                 if name.startswith(FORMULA_PREF):
                     cell = cls.cells[name[len(FORMULA_PREF):]]
-                    if not cell.formula_is_generator:
+                    if not cell.formula_is_generator and statement.params.params[0].name.value == MX_SELF:
+                        rewrite.locals = set(cell.params).union(cell.local_bindings)
                         statement = statement.with_changes(body=statement.body.visit(rewrite))
             statements.append(statement)
         for i, statement in enumerate(statements):

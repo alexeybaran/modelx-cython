@@ -32,6 +32,8 @@ installation
 tutorial
 cli
 spec
+generic-validation
+loop-architecture
 freethreading
 implementation
 releases

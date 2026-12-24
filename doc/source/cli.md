@@ -9,6 +9,8 @@ executable script.  The command can also be invoked as
 ```text
 usage: mx2cy [-h] [--sample SAMPLE] [--spec SPEC | --no-spec] [--setup SETUP]
              [--translate-only | --compile-only] [--log-level LOG_LEVEL]
+             [--report SPACE.CELL] [--report-column LABEL] [--report-months N]
+             [--report-engine {isl,demand}] [--explain-report] [--native-arithmetic]
              model_path
 
 Translate an exported modelx model into Cython and compile it.
@@ -99,3 +101,29 @@ status of the `setup.py build_ext --inplace` subprocess is returned.
 
 `build/`
 : Working directory created by setuptools during compilation.
+
+## Selecting a prepared cash-flow report
+
+```sh
+mx2cy MyModel --report Projection.result_cf --report-months 360 --explain-report
+mx2cy MyModel --report Projection.result_cf --report-months 360 --report-column net_cf
+```
+
+Both commands use the existing sample and spec. Use a month capacity
+supported by the model. The first command runs the sample and prints
+the plan without replacing or building the compiled package. The second
+builds a report limited to the selected column. Replace the example
+Cell and label with ones present in the export.
+
+| Option | Effect |
+| --- | --- |
+| `--report SPACE.CELL` | Discover a direct monthly DataFrame report in the export. |
+| `--report-column LABEL` | Repeat to select several columns. Their order follows the source. |
+| `--report-months N` | Check each policy horizon against the output capacity. |
+| `--report-engine isl` | Require the default fixed schedule. A planning error stops translation. |
+| `--report-engine demand` | Explicitly request the native work stack and per-policy cache for runtime keys. |
+| `--explain-report` | Inspect discovered monthly columns, timing and bindings or a generic spec's regions, dependencies, storage and schedule. Leaves the compiled package untouched. |
+| `--native-arithmetic` | Enable Cython type inference, C power and strict floating-point build settings. Check the numerical contract before use. |
+
+These options require translation. See {doc}`spec` for policy bounds,
+timing constraints, direct quantity specifications and the Python API.

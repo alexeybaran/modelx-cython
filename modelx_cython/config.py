@@ -12,89 +12,51 @@
 # You should have received a copy of the GNU Lesser General Public
 # License along with this library.  If not, see <http://www.gnu.org/licenses/>.
 
-"""Translation-spec handling for mx2cy.
+"""Translation settings for mx2cy. See doc/source/spec.md for the public schema."""
 
-This module defines :class:`TransSpec`, a thin wrapper around the
-user-supplied spec dictionary read from the spec file passed to the
-``mx2cy`` command (``--spec``).  The spec lets the user customize how
-spaces and cells are translated to Cython, for example by fixing a
-cells return type or declaring maximum cells parameter sizes.
-"""
+from modelx_cython.report_contract import validate_report
+from modelx_cython.consts import MODULE_PREF, SPACE_PREF
 
-from typing import Union, Sequence, Mapping
-from modelx_cython.consts import (
-    FILE_PREF,
-    GLOBAL_PREF,
-    MODULE_PREF,
-    SPACE_PREF,
-)
+
+def cashflow_report(output, *, months=None, columns=None, engine="isl", **planner):
+    """Build the opt-in prepared_loop spec for a top-level monthly report.
+
+    The translator discovers columns on the exported Cell. `months` is a
+    checked capacity, never a sampled length. Request the runtime-keyed
+    evaluator explicitly with `engine="demand"`.
+    """
+    if months is not None:
+        planner["months"] = months
+    spec = {"output": output, "planner": dict(planner, engine=engine)}
+    if columns is not None:
+        spec["columns"] = columns
+    return _report_spec(spec)
+
+
+def _report_spec(spec):
+    output = spec["output"]
+    path = output.split(".") if isinstance(output, str) else ()
+    if len(path) != 2 or not all(s.isidentifier() for s in path):
+        raise ValueError("prepared_loop.output must name a top-level report such as Projection.result_cf")
+    if spec.get("space", path[0]) != path[0]:
+        raise ValueError("prepared_loop.space conflicts with output")
+    planner = spec.get("planner", {})
+    if not isinstance(planner, dict) or planner.get("kind", "monthly") != "monthly":
+        raise ValueError("prepared_loop.output requires a monthly planner")
+    if "quantities" in planner:
+        raise ValueError("Choose either prepared_loop.output or explicit planner.quantities")
+    engine = planner.get("engine", "isl")
+    fixed = engine == "isl"
+    if planner.get("start_cell") is not None:
+        raise ValueError(f"{output}: inferred reports start at month zero. "
+                         "Use explicit planner.quantities for a start_cell contract")
+    result = dict(spec, space=path[0], planner={"engine": engine, "require_isl": fixed, **planner})
+    validate_report(result)
+    return result
 
 
 class TransSpec:
-    """Wrapper around the user-supplied translation-spec dictionary.
-
-    The spec is a nested dict (read from the spec file with
-    ``ast.literal_eval``) in which each nesting level describes one
-    space. The top-level ``"infer_types"`` flag enables Cython's native
-    local type inference for generated formula modules. A space-level
-    dict may have these keys:
-
-    * ``"spaces"``: dict mapping child space names (without prefixes)
-      to their own space-level dicts.
-    * ``"cells_param_size"``: dict mapping a cells parameter name (or
-      a tuple of parameter names) to its maximum size (or a tuple of
-      sizes).  Used to size the fixed-length caches generated for
-      cells with parameters; sampled maximum arguments can enlarge
-      but not shrink these sizes.
-    * ``"cells"``: dict mapping cells names to per-cells dicts.
-    * ``"loop_axis"``: name of the integer parameter to schedule for
-      scalar recurrences in this space. Setting it allows scheduled
-      formulas to read typed scalar refs and space parameters, which
-      must stay constant for the lifetime of the space's caches. Without
-      this setting, only recurrences independent of refs are scheduled.
-    * ``"cells_params"`` (deprecated): older form of
-      ``"cells_param_size"``; maps a parameter name (or tuple) to a
-      dict with a ``"size"`` key.  Consulted only when
-      ``"cells_param_size"`` is absent.
-
-    A per-cells dict may have:
-
-    * ``"return_type"``: either a type name accepted by
-      :data:`modelx_cython.typedefs.str_to_type` (``"bool"``,
-      ``"int"``, ``"float"``, ``"str"``, ``"object"``) that overrides
-      the traced return type, or ``"memoryview"``, which forces a
-      typed-memoryview return type for a real-valued numpy array
-      return regardless of the usage analysis.  A spec return type
-      takes effect only when the sample run produced type
-      information for the cells; otherwise it is ignored (with a
-      warning for ``"memoryview"``) and the return type falls back
-      to ``object``.
-
-    The ``"space_params"`` and ``"param_type"`` keys are defined
-    below but are not currently consumed by the pipeline.
-
-    Attributes
-    ----------
-    SPACES : str
-        Key ``"spaces"`` holding child space specs.
-    SPACE_PARAMS : str
-        Key ``"space_params"`` (currently unused).
-    CELLS : str
-        Key ``"cells"`` holding per-cells specs.
-    CELLS_PARAM_SIZE : str
-        Key ``"cells_param_size"`` holding max parameter sizes.
-    CELLS_PARAMS : str
-        Deprecated key ``"cells_params"``.
-    SIZE : str
-        Deprecated key ``"size"`` used inside ``"cells_params"``.
-    RET_T : str
-        Key ``"return_type"`` in a per-cells spec.
-    RET_MEMORYVIEW : str
-        Value ``"memoryview"`` for ``"return_type"`` forcing
-        memoryview emission.
-    PARAM_T : str
-        Key ``"param_type"`` (currently unused).
-    """
+    """Validate report settings and resolve exported class names into nested specs."""
 
     SPACES = "spaces"
     SPACE_PARAMS = "space_params"
@@ -108,82 +70,28 @@ class TransSpec:
     PARAM_T = "param_type"
 
     def __init__(self, data: dict) -> None:
-        """Store the spec dictionary.
-
-        Parameters
-        ----------
-        data : dict
-            The nested spec dictionary as described in the class
-            docstring.
-        """
-        
         self._data = data
-        self.infer_types = data.get("infer_types", False)
-        if type(self.infer_types) is not bool:
-            raise ValueError("infer_types must be True or False")
-        self.prepared_loop = data.get("prepared_loop")
-        if self.prepared_loop is not None and not isinstance(self.prepared_loop, dict):
-            raise ValueError("prepared_loop must be a mapping")
+        for key, default in (("infer_types", False), ("cpow", False),
+                             ("inline_cache_entries", True), ("scalar_loops", True)):
+            flag = data.get(key, default)
+            if type(flag) is not bool:
+                raise ValueError(f"{key} must be True or False")
+            setattr(self, key, flag)
+        report = data.get("prepared_loop")
+        if report is not None:
+            if not isinstance(report, dict):
+                raise ValueError("prepared_loop must be a mapping")
+            if "output" in report:
+                report = _report_spec(report)
+            else:
+                validate_report(report)
+        self.prepared_loop = report
 
     def get_spec(self, object_path: str):
-        """Return the space-level spec dict for a dotted object path.
-
-        The first component of *object_path* (the model package name)
-        is discarded.  Each remaining component is interpreted by its
-        prefix: components starting with ``_mx_`` (module file names
-        such as ``_mx_classes``) are skipped; components starting
-        with ``_m_`` (subpackage) or ``_c_`` (space class) have their
-        prefix stripped and are looked up under the ``"spaces"`` key
-        of the current level.  Components with no recognized prefix
-        are ignored.
-
-        Parameters
-        ----------
-        object_path : str
-            Dotted path of a module, class, or space in the exported
-            model package.
-
-        Returns
-        -------
-        dict
-            The spec dict for the addressed space, or an empty dict
-            if any looked-up name is missing from the spec.
-
-        Examples
-        --------
-        Paths such as the following address the ``Projection`` space
-        and the ``Parent.Child`` space respectively::
-
-            PkgName._mx_classes._c_Projection
-            PkgName._m_Parent._m_Child
-        """
-        def get_subspace(data, name):
-            """Return the child-space spec *name* of *data*, or {}."""
-            spaces = data.get(self.SPACES)
-            if spaces and spaces.get(name):
-                return spaces.get(name)
-            else:
-                return {}
-            
-        names = object_path.split(".")[1:]  # Remove first
+        """Follow exported module and class prefixes, ignoring system modules."""
         data = self._data
-        while names:
-            name = names.pop(0)
-            if name[:len(FILE_PREF)] == FILE_PREF:
-                continue
-            elif name[:len(MODULE_PREF)] == MODULE_PREF:
-                name = name[len(MODULE_PREF):]
-                data_ = get_subspace(data, name)
-                if data_:
-                    data = data_
-                else:
-                    return {}
-            elif name[:len(SPACE_PREF)] == SPACE_PREF:
-                name = name[len(SPACE_PREF):]
-                data_ = get_subspace(data, name)
-                if data_:
-                    data = data_
-                else:
-                    return {}
-
+        for part in object_path.split(".")[1:]:
+            if part.startswith((MODULE_PREF, SPACE_PREF)):
+                name = part.split("_", 2)[2]
+                data = (data.get(self.SPACES) or {}).get(name) or {}
         return data

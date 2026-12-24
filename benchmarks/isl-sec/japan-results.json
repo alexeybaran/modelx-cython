@@ -1,0 +1,364 @@
+{
+  "lifelib_revision": "5247f5d2fb4448065dccabcc5bdb8d2f23dcd613",
+  "reference": "Live modelx result_cf frames for all shipped policies",
+  "platform": "x86_64",
+  "python": "3.12.14",
+  "dependencies": {
+    "numpy": "2.3.5",
+    "modelx": "0.33.0",
+    "Cython": "3.3.2",
+    "pandas": "2.2.3",
+    "islpy": "2026.2.2"
+  },
+  "compiler": "14.2.0",
+  "flags": "-O1 -g0 -ffp-contract=off -fno-fast-math",
+  "fixed_refusals": {
+    "Annuity": "pols_if_frac",
+    "WholeLife": "pols_if_apl"
+  },
+  "models": [
+    {
+      "name": "Annuity_JP_SEC",
+      "engine": "demand",
+      "policies": 30,
+      "columns": 11,
+      "months": 1105,
+      "policy_months": 11461,
+      "values": 126071,
+      "phases": 0,
+      "prefixes": [],
+      "demand_cells": 96,
+      "workspace_bytes": null,
+      "cube_sha256": "d80a44941d768fceb53ab560215b4f5be143db18b0f9f0e525ba14da133881e1",
+      "source_sha256": "2a0c4ee5a43eedd847345b698f4ea2468e2ec5a78655c2444ccfbe383c6cfbd8",
+      "refusals": {
+        "sex": {
+          "reference": "model_point_table_sec.csv: sex must be M or F; it is not at point_id [1]",
+          "prepared": "model_point_table_sec.csv: sex must be M or F; it is not at point_id [1]"
+        },
+        "issue_age": {
+          "reference": "model_point_table_sec.csv: annuity_start_age must be issue_age + premium_term_y + defer_gap_y; it is not at point_id [1]",
+          "prepared": "model_point_table_sec.csv: annuity_start_age must be issue_age + premium_term_y + defer_gap_y; it is not at point_id [1]"
+        }
+      },
+      "native_sources": {
+        "_mx_prepared_plan.json": "ae2d88e1eabd57a4e96c128623a13f57b8f72f01b57d25a770e0e10222be9b3c",
+        "_mx_prepared_loop.pyx": "7e5c66b8f8179ed2693f3565050459a05bcf5e337ef2bd9f8d4f2d66db62048f",
+        "_mx_loop_arithmetic.h": "c8e5c55ecd5d2cfd76163a3dfba3aabefd0984d9d09141f93a17154773ddf7d9",
+        "_mx_prepared_inputs.py": "27e3480d269ea551850cc828a901658a21e4ec763522acc2175d4aa67cfd5f3f"
+      }
+    },
+    {
+      "name": "Cancer_JP_SEC",
+      "engine": "isl",
+      "policies": 25,
+      "columns": 17,
+      "months": 1164,
+      "policy_months": 16123,
+      "values": 274091,
+      "phases": 65,
+      "prefixes": [],
+      "demand_cells": 0,
+      "workspace_bytes": 6192,
+      "cube_sha256": "e849c4af071f9bb19e9957a87821f52d5180eb29e62f88597f814ffe9f15e07e",
+      "source_sha256": "b0dbd45b5c13076e260c2d2b8de58bd27d0672400d70b3b7127da170d62d704e",
+      "refusals": {
+        "sex": {
+          "reference": "model_point_table_sec.csv: sex must be M or F; it is not at point_id [1]",
+          "prepared": "model_point_table_sec.csv: sex must be M or F; it is not at point_id [1]"
+        },
+        "issue_age": {
+          "reference": "point_id 1: the issue age, -1, is outside issue_age_min to issue_age_max, 20 to 75",
+          "prepared": [
+            0,
+            8,
+            1
+          ]
+        }
+      },
+      "native_sources": {
+        "_mx_prepared_plan.json": "ec7f2d71c040a432f388a307df48259056bbc923052e2cf5438399cf4980fd53",
+        "_mx_prepared_loop.pyx": "28689e6730d7f3d66c994e67c35c4d648904d084cfb482dd9964514d339c32f7",
+        "_mx_loop_arithmetic.h": "c8e5c55ecd5d2cfd76163a3dfba3aabefd0984d9d09141f93a17154773ddf7d9",
+        "_mx_prepared_inputs.py": "27e3480d269ea551850cc828a901658a21e4ec763522acc2175d4aa67cfd5f3f"
+      }
+    },
+    {
+      "name": "Endowment_JP_SEC",
+      "engine": "isl",
+      "policies": 24,
+      "columns": 13,
+      "months": 360,
+      "policy_months": 4753,
+      "values": 61789,
+      "phases": 42,
+      "prefixes": [
+        "loan_pp"
+      ],
+      "demand_cells": 0,
+      "workspace_bytes": 4640,
+      "cube_sha256": "1cfb05244ee29e1921ded4914fe9d750e4542137866c9d6ed6f2cf619e3c1323",
+      "source_sha256": "d4016b46d4bd590184c3473b8f7d3d8356b6b8681393bba60a9bc8b9a6d6dc78",
+      "refusals": {
+        "sex": {
+          "reference": "model_point_table_sec.csv: sex must be M or F; it is not at point_id [1]",
+          "prepared": "model_point_table_sec.csv: sex must be M or F; it is not at point_id [1]"
+        },
+        "issue_age": {
+          "reference": "model_point_table_sec.csv: issue_age must be 0 or more; it is not at point_id [1]",
+          "prepared": "model_point_table_sec.csv: issue_age must be 0 or more; it is not at point_id [1]"
+        }
+      },
+      "native_sources": {
+        "_mx_prepared_plan.json": "46ceffd1cdad83c7d585ec0f3fe18cecd1f180ebe87faff3b8aa7fa47cd35ff2",
+        "_mx_prepared_loop.pyx": "1c866fef579bd679db3bb5ab7a1c892056d3c98831ca2184445a32584b532033",
+        "_mx_loop_arithmetic.h": "c8e5c55ecd5d2cfd76163a3dfba3aabefd0984d9d09141f93a17154773ddf7d9",
+        "_mx_prepared_inputs.py": "27e3480d269ea551850cc828a901658a21e4ec763522acc2175d4aa67cfd5f3f"
+      }
+    },
+    {
+      "name": "FXWholeLife_JP_SEC",
+      "engine": "isl",
+      "policies": 28,
+      "columns": 13,
+      "months": 913,
+      "policy_months": 15042,
+      "values": 195546,
+      "phases": 52,
+      "prefixes": [],
+      "demand_cells": 0,
+      "workspace_bytes": 4608,
+      "cube_sha256": "481b93526a27f4ef561988f93a96981360d6a3109b9fc523dfde6af7d97ac530",
+      "source_sha256": "b9344d26963bed5a1b8773bd8b4c256bfeea504f6a0f5b04aeccce68c13d4482",
+      "refusals": {
+        "sex": {
+          "reference": "model_point_table_sec.csv: sex must be M or F; it is not at point_id [1]",
+          "prepared": "model_point_table_sec.csv: sex must be M or F; it is not at point_id [1]"
+        },
+        "issue_age": {
+          "reference": "model_point_table_sec.csv: issue_age must be a whole number, 0 or more and below 2**53; it is not at point_id [1]",
+          "prepared": "model_point_table_sec.csv: issue_age must be a whole number, 0 or more and below 2**53; it is not at point_id [1]"
+        }
+      },
+      "native_sources": {
+        "_mx_prepared_plan.json": "9268ae726e9c0eed890471973ad1b7dd47ae3d670e0caedb6568d0f3ae1550ef",
+        "_mx_prepared_loop.pyx": "4d74c7917a07932ca8329ac74bbaec66ba40c4483bf55cce9f18270211069931",
+        "_mx_loop_arithmetic.h": "c8e5c55ecd5d2cfd76163a3dfba3aabefd0984d9d09141f93a17154773ddf7d9",
+        "_mx_prepared_inputs.py": "27e3480d269ea551850cc828a901658a21e4ec763522acc2175d4aa67cfd5f3f"
+      }
+    },
+    {
+      "name": "IncomeTerm_JP_SEC",
+      "engine": "isl",
+      "policies": 21,
+      "columns": 12,
+      "months": 443,
+      "policy_months": 4105,
+      "values": 49260,
+      "phases": 41,
+      "prefixes": [],
+      "demand_cells": 0,
+      "workspace_bytes": 35776,
+      "cube_sha256": "a391cbebb81034af40dd40382c2574d2d35d4420135535383f7697ff2c8fd162",
+      "source_sha256": "f713be2479f8862db09c29a3d4c92bd1052969662476c332d590afddd6505356",
+      "refusals": {
+        "sex": {
+          "reference": "model_point_table_sec.csv: sex must be M or F; it is not at point_id [1]",
+          "prepared": "model_point_table_sec.csv: sex must be M or F; it is not at point_id [1]"
+        },
+        "issue_age": {
+          "reference": "point_id 1: the issue age, -1, is outside issue_age_min to issue_age_max, 20 to 70",
+          "prepared": [
+            0,
+            8,
+            1
+          ]
+        }
+      },
+      "native_sources": {
+        "_mx_prepared_plan.json": "e45b93411327770bddab240115bc638b7d99e6cb959b176c9fbbe0823f5f7e6e",
+        "_mx_prepared_loop.pyx": "d2a917112efd0bd8b60f2e94d914d5d2bb1dceda9cccb6fd0fc1038c4b5d685f",
+        "_mx_loop_arithmetic.h": "c8e5c55ecd5d2cfd76163a3dfba3aabefd0984d9d09141f93a17154773ddf7d9",
+        "_mx_prepared_inputs.py": "27e3480d269ea551850cc828a901658a21e4ec763522acc2175d4aa67cfd5f3f"
+      }
+    },
+    {
+      "name": "LTC_JP_SEC",
+      "engine": "isl",
+      "policies": 23,
+      "columns": 14,
+      "months": 961,
+      "policy_months": 13798,
+      "values": 193172,
+      "phases": 57,
+      "prefixes": [],
+      "demand_cells": 0,
+      "workspace_bytes": 18960,
+      "cube_sha256": "9b74f9d1303f26cb9e4ba8b73de82eac9d3ccd2048852dcfc8b81985359ca8a8",
+      "source_sha256": "98f7b38d7b91f81c1bb5f2a1f7aef806054d6a398703675270359707b10b1dca",
+      "refusals": {
+        "sex": {
+          "reference": "model_point_table_sec.csv: sex must be M or F; it is not at point_id [1]",
+          "prepared": "model_point_table_sec.csv: sex must be M or F; it is not at point_id [1]"
+        },
+        "issue_age": {
+          "reference": "point_id 1: the issue age, -1, is outside issue_age_min to issue_age_max, 40 to 79",
+          "prepared": [
+            0,
+            8,
+            1
+          ]
+        }
+      },
+      "native_sources": {
+        "_mx_prepared_plan.json": "7beb8ff9a3a7fc824f7f34fda85eb2605ce7404aaee44bf36aef4e1edf56fc89",
+        "_mx_prepared_loop.pyx": "3900c84c6a7aa153bff49296b4bd7cdae8b46441a8b867f617b370bcf37b3433",
+        "_mx_loop_arithmetic.h": "c8e5c55ecd5d2cfd76163a3dfba3aabefd0984d9d09141f93a17154773ddf7d9",
+        "_mx_prepared_inputs.py": "27e3480d269ea551850cc828a901658a21e4ec763522acc2175d4aa67cfd5f3f"
+      }
+    },
+    {
+      "name": "Medical_JP_SEC",
+      "engine": "isl",
+      "policies": 22,
+      "columns": 11,
+      "months": 1164,
+      "policy_months": 13341,
+      "values": 146751,
+      "phases": 58,
+      "prefixes": [],
+      "demand_cells": 0,
+      "workspace_bytes": 3968,
+      "cube_sha256": "e8b686a2f1a63787b859ed904a94a9bdf623f8636c931eb439f5eaed157386c6",
+      "source_sha256": "70e923f114dfe8efa565d0f42d96dbc26f4d51eb7f59a4c1245fb75e37903960",
+      "refusals": {
+        "sex": {
+          "reference": "model_point_table_sec.csv: sex must be M or F; it is not at point_id [1]",
+          "prepared": "model_point_table_sec.csv: sex must be M or F; it is not at point_id [1]"
+        },
+        "issue_age": {
+          "reference": "point_id 1: the issue age, -1, is outside issue_age_min to issue_age_max, 20 to 80",
+          "prepared": [
+            0,
+            8,
+            1
+          ]
+        }
+      },
+      "native_sources": {
+        "_mx_prepared_plan.json": "d5153413d5a89916eca3d70979c6d0b3b10723ff0bf2829150dfcae794eaeee3",
+        "_mx_prepared_loop.pyx": "f8a36a7cabbd70d7b56683e858979e5c3a4c7a7b2c21ed21003acb2b1088d846",
+        "_mx_loop_arithmetic.h": "c8e5c55ecd5d2cfd76163a3dfba3aabefd0984d9d09141f93a17154773ddf7d9",
+        "_mx_prepared_inputs.py": "27e3480d269ea551850cc828a901658a21e4ec763522acc2175d4aa67cfd5f3f"
+      }
+    },
+    {
+      "name": "Term_JP_SEC",
+      "engine": "isl",
+      "policies": 18,
+      "columns": 9,
+      "months": 720,
+      "policy_months": 5940,
+      "values": 53460,
+      "phases": 45,
+      "prefixes": [],
+      "demand_cells": 0,
+      "workspace_bytes": 11184,
+      "cube_sha256": "ac13a9d3d9e10bc9594b775c485524823b24535edbdf1f55a741b737d85bdca8",
+      "source_sha256": "a0f306ca0a864e6ed8c14d7a9ed82e8878a9d977e6989684d7671c8d588bb1d4",
+      "refusals": {
+        "sex": {
+          "reference": "model_point_table_sec.csv: sex must be M or F; it is not at point_id [1]",
+          "prepared": "model_point_table_sec.csv: sex must be M or F; it is not at point_id [1]"
+        },
+        "issue_age": {
+          "reference": "point_id 1: the issue age, -1, is outside issue_age_min to issue_age_max, 20 to 65",
+          "prepared": [
+            0,
+            8,
+            2
+          ]
+        }
+      },
+      "native_sources": {
+        "_mx_prepared_plan.json": "d58843dae42872afd6cde953628a340828a76dc6cba25e0dcde2a6d1a0b8797f",
+        "_mx_prepared_loop.pyx": "f314bb2e746f4f3e06ba2bac05a1394f24552cd9829774a0524be571ea06b239",
+        "_mx_loop_arithmetic.h": "c8e5c55ecd5d2cfd76163a3dfba3aabefd0984d9d09141f93a17154773ddf7d9",
+        "_mx_prepared_inputs.py": "27e3480d269ea551850cc828a901658a21e4ec763522acc2175d4aa67cfd5f3f"
+      }
+    },
+    {
+      "name": "WholeLife_JP_SEC",
+      "engine": "demand",
+      "policies": 23,
+      "columns": 9,
+      "months": 962,
+      "policy_months": 16898,
+      "values": 152082,
+      "phases": 0,
+      "prefixes": [],
+      "demand_cells": 114,
+      "workspace_bytes": null,
+      "cube_sha256": "77dfb7a49f5c4f40a530abfa25d5c58449f83f877c517577274d29446e61ace0",
+      "source_sha256": "8a173bd07c4bec2efc478b9aad79b3717cf4f414cde6e3d82b85225d038c7e85",
+      "refusals": {
+        "sex": {
+          "reference": "model_point_table_sec.csv: sex must be M or F; it is not at point_id [1]",
+          "prepared": "model_point_table_sec.csv: sex must be M or F; it is not at point_id [1]"
+        },
+        "issue_age": {
+          "reference": "point_id 1: the issue age, -1, is outside issue_age_min to issue_age_max, 15 to 80",
+          "prepared": [
+            0,
+            8,
+            10
+          ]
+        }
+      },
+      "native_sources": {
+        "_mx_prepared_plan.json": "cb4ba70b861584a2a2290ef9afa2e2c2ac34d1dde8cf739d9298aab38dc6c67b",
+        "_mx_prepared_loop.pyx": "d37640ab1a883d4d1b53c0cd6df88829de4c231a0911ddd1504d225928c0f1cd",
+        "_mx_loop_arithmetic.h": "c8e5c55ecd5d2cfd76163a3dfba3aabefd0984d9d09141f93a17154773ddf7d9",
+        "_mx_prepared_inputs.py": "27e3480d269ea551850cc828a901658a21e4ec763522acc2175d4aa67cfd5f3f"
+      }
+    }
+  ],
+  "compiler_sources": {
+    "prepared_loops.py": "495dc8bf5f4c8e79465c396f366a01058ab14b4a65b86612006a8fc3267bd328",
+    "demand_loops.py": "fe358e213e49dd64a7f76dd11e9309c4d9f1d611378ea210f001982fcb00a5bf",
+    "_isl.py": "d0fc89a80ab2d6251c8ecdc7bdbf00d598038ca27156acdc299857ee4786cdbb",
+    "_isl_prefix.py": "51d6dc9470abd68a83fe1a51093f1f208ccafb8750aa9177e99ec70bd5b2f2fb",
+    "_isl_control.py": "556b7acab8f1978fbc327b9da515142cdb74238a10c7a72495d322a71750fecd",
+    "_numeric.py": "27e3480d269ea551850cc828a901658a21e4ec763522acc2175d4aa67cfd5f3f",
+    "_demand_planner.py": "286dc17dee727465be16234d9a2135657fcdf8e98f027daa6015e4aa81f8744d",
+    "_reference_planner.py": "484c2413df4fcda4c9ce116e1f56b25049e0fe69e237ede7e8070cfe7d44cccf",
+    "monthly_planner.py": "7023ff0cfa26e75b3672f06b7ef510eeac2e075ff084ce253a5abc9b0501cf03",
+    "report_discovery.py": "c811fcfbf7aca648520c954f0aa82de4fb24258130c914b7a39d9d010d00f0c9",
+    "_monthly_calls.py": "9640c8dfbedb02d8437208f2ead810c619534638ad68c034d69063276e1fad61",
+    "config.py": "c951926b0752b82066f00a23a2a6ef7b034e374654c9f6a2fb39bd0b48146840",
+    "_monthly/pyrt.h": "d464d20b16ef45dd8df85bb56ad052215a0d8148be0deec50262b41de6f4e4ca",
+    "_monthly/__init__.py": "38e4886e8f12659d3e9b3510dc862d284665fe89d66928ce95bf2ddce0115880",
+    "_monthly/absint.py": "115a0f9c3b753a24afab860b1c60ffa448a8af52ea85c7b44b272ae83eb69b85",
+    "_monthly/accesses.py": "e6ea9c0cda570a666f6000d533474cdc21b8b5c3ada25725b1076d213fddb9ea",
+    "_monthly/execution.py": "e5cf6d09d959a4d07b7128aa19d82abed5e67a472d3a7618d40e96fb32859ac0",
+    "_monthly/export_schedule.py": "48ed85c482fa2c6178278a694950cd5a3ac03b5323f7cdcfbf2e4836b97186a5",
+    "_monthly/faults.py": "ac9afd8b5a1c91fae13b5ca266865b74da4189d43594f2186f72fe4fda9c72ec",
+    "_monthly/model.py": "9bccc828c5d09f06e3e4537b99f50db0d53c77b25820aae433b0609b9748d671",
+    "_monthly/provenance.py": "ac6f0678341f4f7a099ed5318ff51e5f5f9942adec41cb590817b7dce8d9df3d",
+    "_monthly/reuse.py": "6d51fc9c3e96b29f4f935fc6d0af3ddcb8da51b048c08bc3bc68f3d16e7edf6f",
+    "_monthly/schedule.py": "eebb7825227e8dc5b12955d2f843e9fd68e87e33c4a7820ae5e261a81b9c11f9",
+    "_monthly/verify.py": "b7d3b075ce04030b02cd9bc095b56560dd704d292a7379647d59cdd44019a934"
+  },
+  "checks": [
+    "full ordered result_cf on all shipped policies",
+    "zero padding",
+    "repeat call",
+    "reverse rows",
+    "ordered sum",
+    "compensated sum",
+    "invalid sex",
+    "negative issue age",
+    "fresh binding after refusal"
+  ],
+  "harness_sha256": "d8bba8998479734432cdf5dc35397c530e3fb76cc7a54f0e9c0a86b561a3c7f7"
+}

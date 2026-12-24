@@ -32,3 +32,10 @@ class TestConf:
     def test_get_data2(self, obj_path):
         data = TransSpec(testdata).get_spec(obj_path)
         assert data == testdata_nested
+
+
+def test_inline_cache_entries_is_a_boolean():
+    assert TransSpec({}).inline_cache_entries is True
+    assert TransSpec({"inline_cache_entries": False}).inline_cache_entries is False
+    with pytest.raises(ValueError, match="inline_cache_entries"):
+        TransSpec({"inline_cache_entries": 0})

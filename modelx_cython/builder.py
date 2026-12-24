@@ -44,7 +44,11 @@ except ImportError:  # Python -3.9
 
 from functools import cached_property
 
-from modelx_cython.typedefs import get_type_expr
+import libcst as cst
+import numpy as np
+
+from modelx_cython.typedefs import (
+    get_type_expr, CY_BOOL_T, CY_FLOAT_T, CY_INT_T)
 from modelx_cython.config import TransSpec
 from modelx_cython.tracer import RuntimeCellsInfo, MxCallTraceLogger
 from modelx_cython.parser import ModuleVisitor, LexicalCellsInfo, LexicalRefInfo
@@ -55,7 +59,7 @@ from modelx_cython.consts import (
     MODULE_PREF,
     CY_MOD
 )
-from modelx_cython.typedefs import CY_BOOL_T, str_to_type, normalize_type
+from modelx_cython.typedefs import str_to_type, normalize_type
 
 _logger = logging.getLogger(__name__)
 
@@ -73,6 +77,49 @@ and ``False`` falls back to ``object``.  Consulted by
 """
 
 
+def _unsigned(expr: cst.BaseExpression) -> cst.BaseExpression:
+    """``expr`` without its unary plus and minus signs."""
+    while (isinstance(expr, cst.UnaryOperation)
+           and isinstance(expr.operator, (cst.Plus, cst.Minus))):
+        expr = expr.expression
+    return expr
+
+
+def _is_str_literal(expr: cst.BaseExpression) -> bool:
+    """Whether ``expr`` is a ``str`` literal: not bytes, not an
+    f-string."""
+    if isinstance(expr, cst.SimpleString):
+        return "b" not in expr.prefix.lower()
+    if isinstance(expr, cst.ConcatenatedString):
+        return _is_str_literal(expr.left) and _is_str_literal(expr.right)
+    return False
+
+
+def default_fits(default: cst.BaseExpression, ctype: str) -> bool:
+    """Whether a parameter default can be declared with C type ``ctype``.
+
+    Only a literal of the type fits a C type: an integer literal, with
+    an optional sign, a ``long long``; an integer or float literal a
+    ``double``; ``True`` or ``False`` a ``bint``; and a string literal
+    or ``None`` a ``str``.  Anything fits ``object``.  This is stricter
+    than Cython, which also takes, for example, ``True`` for a ``long
+    long`` or a bytes literal for a ``double``, so that the compiled
+    default is the exported one.
+    """
+    if ctype == CY_INT_T:
+        return isinstance(_unsigned(default), cst.Integer)
+    elif ctype == CY_FLOAT_T:
+        return isinstance(_unsigned(default), (cst.Integer, cst.Float))
+    elif ctype == CY_BOOL_T:
+        return (isinstance(default, cst.Name)
+                and default.value in ("True", "False"))
+    elif ctype == "str":
+        return (_is_str_literal(default)
+                or (isinstance(default, cst.Name) and default.value == "None"))
+    else:
+        return ctype == "object"
+
+
 class CombinedCellsInfo(LexicalCellsInfo):
     """Merged lexical, runtime, and spec information for one cells.
 
@@ -81,54 +128,6 @@ class CombinedCellsInfo(LexicalCellsInfo):
     per-cells entries of the user's spec, and derives from them the
     Cython type expressions for the cells' parameters and return
     value.
-
-    Attributes
-    ----------
-    parent : ClassInfo
-        The :class:`ClassInfo` of the space class owning this cells.
-    usage : UsageVerdict, optional
-        Static classification of how the cells' return value is
-        consumed.  ``None`` at construction time; assigned later by
-        :func:`modelx_cython.usage.apply_verdicts`, between the build
-        and transform phases.
-    _rt : RuntimeCellsInfo
-        Runtime type information traced for this cells, or ``None``
-        when the sample run never called it.
-    _spec : dict
-        The per-cells spec dict taken from the user's spec file.
-    _spec_ret_t : str
-        Value of the spec key ``"return_type"``, or ``""`` if absent.
-    _force_memoryview : bool
-        True when the spec sets ``"return_type": "memoryview"``.
-    called_with_kwargs : bool
-        True if a call with keyword arguments anywhere in the model
-        names a function matching this cells' name.  Cython C-level
-        (cpdef) calls are positional-only, so the public method then
-        stays a plain Python method.  ``False`` at construction time;
-        set by :func:`modelx_cython.cli.main_handler` after all
-        modules are parsed.
-    has_formula_def : bool
-        True if a ``_f_<name>`` formula method exists in the source.
-        Cells that modelx exports as uncached have no ``_f_`` method:
-        their public method is the formula itself, and no cache
-        storage is generated for them.
-    body_has_closure : bool
-        True if the public method's body contains a construct Cython
-        compiles as a closure (nested function, lambda, generator
-        expression or yield), which cpdef functions do not support;
-        the method then stays a plain Python method.
-    formula_is_generator : bool
-        True if the ``_f_`` formula method contains a ``yield``,
-        which neither cdef nor cpdef functions support; the formula
-        then stays a plain Python method.
-
-    Raises
-    ------
-    ValueError
-        If the spec requests ``"return_type": "memoryview"`` but the
-        traced return value is not a real-valued numpy array with at
-        least one dimension.  If no type information was sampled at
-        all, the request is ignored with a warning instead.
     """
 
     parent: 'ClassInfo'
@@ -146,9 +145,11 @@ class CombinedCellsInfo(LexicalCellsInfo):
         """
         super().__init__(
             lx_info.module, lx_info.cls, lx_info.name, lx_info.params,
-            lx_info.params_with_defaults
+            lx_info.params_with_defaults,
+            getattr(lx_info, "param_defaults", None),
         )
         self.parent = cls_info
+        self.local_bindings = {}
         visitor = getattr(cls_info, "visitor", None)
         if visitor is not None:
             # True if a _f_<name> formula method exists in the source.
@@ -166,14 +167,25 @@ class CombinedCellsInfo(LexicalCellsInfo):
             self.formula_is_generator = (
                 FORMULA_PREF + lx_info.name
                 in visitor.generator_funcs.get(lx_info.cls, ()))
+            formula = (FORMULA_PREF + lx_info.name if self.has_formula_def
+                       else lx_info.name)
+            self.param_rebinds = getattr(visitor, "param_rebinds", {}).get(
+                lx_info.cls, {}).get(formula, {})
+            self.local_bindings = getattr(visitor, "local_bindings", {}).get(
+                (lx_info.cls, formula), {})
         else:   # constructed without a ClassInfo (tests)
             self.has_formula_def = True
             self.formula_is_generator = False
             self.body_has_closure = False
+            self.param_rebinds = {}
         self._rt = rt_info
         self._spec = spec
         self._spec_ret_t = spec.get(TransSpec.RET_T, "")
         self._force_memoryview = self._spec_ret_t == TransSpec.RET_MEMORYVIEW
+        self._object_params = {}
+        self._formula_object_params = {}
+        if self.has_typeinfo():
+            self._check_param_defaults()
         if self._force_memoryview:
             if self.has_typeinfo():
                 if not (self.is_array_returned and self.is_real_value
@@ -181,13 +193,102 @@ class CombinedCellsInfo(LexicalCellsInfo):
                     raise ValueError(
                         f"invalid value for spec '{TransSpec.RET_T}': "
                         f"'{TransSpec.RET_MEMORYVIEW}' requires a real-valued "
-                        f"numpy array return, but '{self.fqname}' does not "
+                        f"numpy array return, but '{self.formula_fqname}' does not "
                         "return one")
             else:
                 _logger.warning(
                     f"spec '{TransSpec.RET_T}': '{TransSpec.RET_MEMORYVIEW}' "
-                    f"for '{self.fqname}' is ignored because no type "
+                    f"for '{self.formula_fqname}' is ignored because no type "
                     "information was sampled")
+
+    def _given_arg_type(self, arg: str) -> type:
+        """Type of parameter ``arg`` before any fallback: as traced."""
+        assert arg in self._rt.arg_types
+        return self._rt.arg_types[arg]
+
+    def arg_type(self, arg: str, formula=False) -> type:
+        """Type of parameter ``arg``: as traced, unless it falls back
+        to ``object`` because its default value or, in the formula, a
+        value bound to it is not of that type (see
+        :meth:`_check_param_defaults` and :meth:`demote_rebound_param`).
+
+        Requires type information.
+        """
+        assert self.has_typeinfo()
+        if arg in self._object_params:
+            return object
+        if formula and arg in self._formula_object_params:
+            return object
+        return self._given_arg_type(arg)
+
+    @property
+    def formula_fqname(self) -> str:
+        """Fully-qualified name of the method that holds the formula:
+        :attr:`fqname` (``..._f_<name>``) for a cached cells or a
+        special method, :attr:`method_fqname` for an uncached cells,
+        which has no ``_f_`` method."""
+        if self.has_formula_def or self.is_special():
+            return self.fqname
+        return self.method_fqname
+
+    def _object_param(self, arg, reason, formula_only=False):
+        """Type parameter ``arg`` ``object``, logging ``reason``: in the
+        formula only if ``formula_only``, else everywhere."""
+        given = get_type_expr(self._given_arg_type(arg), c_style=True)
+        target = (self._formula_object_params if formula_only
+                  else self._object_params)
+        target[arg] = reason
+        # is_int_args is cached and depends on the parameter types
+        self.__dict__.pop("is_int_args", None)
+        if formula_only:
+            where, method = " in the formula", self.formula_fqname
+        else:
+            where, method = "", self.method_fqname
+        _logger.info(
+            f"parameter '{arg}' of {method} is typed object{where} "
+            f"rather than {given}: {reason}")
+
+    def _check_param_defaults(self):
+        """Type ``object`` the parameters whose default value does not
+        fit their C type.
+
+        Cython rejects a C-typed parameter whose default is not of its
+        type: ``None`` for a ``double`` ("Signature not compatible with
+        previous declaration"), ``0.5`` for a ``long long`` ("Cannot
+        assign type 'double' to 'long long'").  A default is taken to
+        fit only when it is a literal of the type: an integer literal,
+        with an optional sign, for ``long long``; an integer or float
+        literal for ``double``; ``True`` or ``False`` for ``bint``; a
+        string literal or ``None`` for ``str``.  Any default fits an
+        ``object`` parameter.
+        """
+        for arg, default in self.param_defaults.items():
+            if arg not in self.params:
+                continue
+            ctype = get_type_expr(self._given_arg_type(arg), c_style=True)
+            if not default_fits(default, ctype):
+                code = cst.Module([]).code_for_node(default).strip()
+                self._object_param(
+                    arg, f"its default value {code} is not a {ctype} literal")
+
+    def demote_rebound_param(self, arg: str, reason: str) -> None:
+        """Type ``object`` a parameter that the formula binds to a value
+        not provably of its C type.
+
+        For a cached cells only the ``_f_`` formula, where the binding
+        is, takes the parameter as a Python object: the public method,
+        which looks up the cache, keeps the C type, and so does the
+        cache.  For an uncached cells the public method is the formula,
+        so the parameter is ``object`` there.  Called by
+        :func:`modelx_cython.powers.demote_rebound_params`.
+        """
+        self._object_param(arg, reason, formula_only=self.has_formula_def)
+
+    @property
+    def needs_scalar_guard(self):
+        tp = self._rt.ret_type.value_type
+        return (not self.has_spec_rettype and not self.is_special()
+                and (issubclass(tp, np.generic) or tp in (numbers.Real, numbers.Integral)))
 
     @cached_property
     def norm_type(self) -> type:
@@ -208,7 +309,14 @@ class CombinedCellsInfo(LexicalCellsInfo):
                 else:
                     raise ValueError(f"invalid value for spec '{TransSpec.RET_T}': {self._spec_ret_t}")
             else:
-                return normalize_type(self._rt.ret_type.value_type)
+                tp = self._rt.ret_type.value_type
+                # Mixed returns and incompatible widths have no lossless
+                # common C type, even for public-only Cells.
+                if not self.is_array_returned and self.needs_scalar_guard:
+                    if tp not in (np.float64, np.int64) or not (
+                            self.usage and self.usage.only_element_access):
+                        return object
+                return normalize_type(tp)
         else:
             return object
 
@@ -296,9 +404,11 @@ class CombinedCellsInfo(LexicalCellsInfo):
         * ``False`` when usage analysis could not prove that every
           model-internal use is scalar element access (including
           unresolvable calls that merely share the cells' name);
-        * :data:`MEMORYVIEW_FOR_EXTERNAL_ONLY_ARRAYS` when the value
-          is consumed only by element access but no call site exists
-          inside the model;
+        * when no call site exists inside the model,
+          :data:`MEMORYVIEW_FOR_EXTERNAL_ONLY_ARRAYS` for a cached
+          cells, and ``False`` for an uncached cells, which returned
+          the array itself before uncached cells were typed, and whose
+          memoryview would serve no compiled caller;
         * ``True`` otherwise (element access only, with internal
           uses).
         """
@@ -306,36 +416,27 @@ class CombinedCellsInfo(LexicalCellsInfo):
         # construction, between the build and transform phases.
         if self._force_memoryview:
             return True
+        # The generated C types describe exactly signed int64 or float64.
+        # A typed view cannot reinterpret a narrower or unsigned buffer.
+        if self.ret_ndim == 0 or self._rt.ret_type.value_type not in (np.float64, np.int64):
+            return False
         if self.usage is None:
-            return True     # no analysis info: keep legacy behavior
+            return True
         if not self.usage.only_element_access:
             return False
         if not self.usage.has_internal_uses:
-            return MEMORYVIEW_FOR_EXTERNAL_ONLY_ARRAYS
+            return self.has_formula_def and MEMORYVIEW_FOR_EXTERNAL_ONLY_ARRAYS
         return True
 
-    def get_argtype_expr(self, arg: str, c_style=False) -> str:
+    def get_argtype_expr(self, arg: str, c_style=False, formula=False) -> str:
         """Return the Cython type expression for a parameter.
 
-        Parameters
-        ----------
-        arg : str
-            Parameter name; must have been sampled by the tracer when
-            type information exists.
-        c_style : bool, default False
-            If True, emit a C-style type (e.g. ``long long``) for .pxd
-            files; otherwise a pure-Python-mode expression
-            (e.g. ``_mx_cy.longlong``).
-
-        Returns
-        -------
-        str
-            The type expression, or ``"object"`` when no type
-            information was sampled.
+        The type is the traced one, unless it falls back to ``object``
+        (see :meth:`arg_type`).
         """
         if self.has_typeinfo():
-            assert arg in self._rt.arg_types
-            return get_type_expr(self._rt.arg_types[arg], c_style=c_style)
+            return get_type_expr(self.arg_type(arg, formula=formula),
+                                 c_style=c_style)
         else:
             return "object"
 
@@ -350,11 +451,6 @@ class CombinedCellsInfo(LexicalCellsInfo):
         False the expression falls back to ``"object"`` instead.
         Non-array returns use the expression for :attr:`norm_type`,
         and cells without type information yield ``"object"``.
-
-        Parameters
-        ----------
-        c_style : bool, default False
-            If True, emit C-style types for .pxd files.
         """
 
         if self.has_typeinfo():
@@ -375,11 +471,11 @@ class CombinedCellsInfo(LexicalCellsInfo):
             return "object"
 
     def is_arg_int(self, arg: str):
-        """Return True if the sampled type of parameter ``arg`` is
-        integral.
+        """Return True if the type of parameter ``arg`` (see
+        :meth:`arg_type`) is integral.
         """
         assert self.has_args() and self.has_typeinfo()
-        return issubclass(self._rt.arg_types[arg], numbers.Integral)
+        return issubclass(self.arg_type(arg), numbers.Integral)
 
     @cached_property
     def is_int_args(self):
@@ -416,15 +512,6 @@ class CombinedCellsInfo(LexicalCellsInfo):
         expression (e.g. ``double[10][20]``), taking sizes from the
         parent class's :attr:`ClassInfo.cells_arg_sizes` entry for
         this cells' parameter tuple.
-
-        Parameters
-        ----------
-        rettype_expr : str, default ""
-            Element type expression; computed with
-            :meth:`get_rettype_expr` when empty.
-        c_style : bool, default False
-            Passed to :meth:`get_rettype_expr` when ``rettype_expr``
-            is empty.
         """
         assert self.is_arrayable()
         if not rettype_expr:
@@ -432,14 +519,6 @@ class CombinedCellsInfo(LexicalCellsInfo):
 
         sizes = self.parent.cells_arg_sizes[tuple(self.params)]
         return rettype_expr + "".join([f"[{str(i)}]" for i in sizes])
-
-    def get_array_flag_decl_expr(self, c_style=False):
-        """Use byte flags for private arrays and the atomic flag type for locked spaces."""
-        if self.is_locked:
-            flag = CY_BOOL_T if c_style else f"{CY_MOD}.{CY_BOOL_T}"
-        else:
-            flag = "unsigned char" if c_style else f"{CY_MOD}.uchar"
-        return self.get_array_decl_expr(rettype_expr=flag, c_style=c_style)
 
 
 class CombinedRefInfo:
@@ -450,29 +529,6 @@ class CombinedRefInfo:
     runtime.  When the sampled value is an instance of a model space
     class, that class is recorded so the transformer can declare the
     ref with the space class instead of a plain type.
-
-    Attributes
-    ----------
-    module : str
-        Fully-qualified name of the module defining the owning class.
-    cls : str
-        Name of the space class that owns the ref.
-    name : str
-        Name of the ref.
-    type_ : type
-        Python type of the sampled value, or ``None`` when the ref was
-        never sampled.
-    mx_class : str
-        Fully-qualified class name of the model space held by the ref,
-        or ``''`` when the value is not a model space.
-    decl_type_expr : str
-        Class path used to declare the ref: relative to ``module``
-        when the class is defined in ``module`` itself (its
-        fully-qualified name starts with ``module`` on a dotted
-        boundary), fully qualified otherwise; ``''`` for non-space
-        refs.
-    is_relative : bool
-        True when ``decl_type_expr`` is relative to ``module``.
     """
 
     module: str
@@ -527,15 +583,10 @@ class CombinedRefInfo:
         ``"object"`` when the ref was never sampled at runtime;
         otherwise maps the sampled Python type through
         :func:`modelx_cython.typedefs.get_type_expr`.
-
-        Parameters
-        ----------
-        c_style : bool, default False
-            If True, emit a C-style type for .pxd files.
         """
         if self.decl_type_expr:
             return self.decl_type_expr
-        elif self.type_ is None:    # no runtime info sampled
+        elif self.type_ is None or issubclass(self.type_, np.generic):
             return "object"
         else:
             return get_type_expr(self.type_, c_style=c_style)
@@ -548,35 +599,6 @@ class ClassInfo:
     child spaces and space parameters found lexically by the module
     visitor, joined with the runtime information recorded by the trace
     logger and with the user's spec.
-
-    Attributes
-    ----------
-    name : str
-        The space class name (with the ``_c_`` prefix).
-    module : ModuleInfo
-        The :class:`ModuleInfo` of the module defining the class.
-    visitor : ModuleVisitor
-        The module's lexical visitor (shared with ``module``).
-    logger : MxCallTraceLogger
-        The runtime trace logger (shared with ``module``).
-    cells : dict
-        Maps cells name to :class:`CombinedCellsInfo`.
-    refs : dict
-        Maps ref name to :class:`CombinedRefInfo`; also holds the
-        space parameters added by :meth:`_add_space_params`.
-    spaces : list
-        Names of the child spaces assigned in the class's
-        ``__init__``.
-    params : dict
-        Annotated only; never assigned.  Space parameters are stored
-        in ``refs`` instead.
-    _cells_max_args : dict
-        Maps a tuple of parameter names to the maximum argument
-        values observed across all traced cells sharing that
-        parameter tuple.
-    _max_arg_cells : dict
-        Maps a parameter tuple to ``{param: cells fqname}`` recording
-        which cells produced each maximum, for logging.
     """
 
     name: str
@@ -613,14 +635,20 @@ class ClassInfo:
         maximum argument values observed per parameter tuple.
         """
         # .get: model classes and container-only spaces have no cells
+        formula_defs = self.visitor.formula_defs.get(self.name, ())
         for name, lx_info in self.visitor.cells_info.get(self.name, {}).items():
-            rt_info = self.logger.cells_info.get(lx_info.fqname, None)
+            # An uncached cells has no _f_ method: its public method is
+            # the formula and is what the tracer recorded.  It has no
+            # cache either, so its arguments do not size any cache array.
+            uncached = not lx_info.is_special() and name not in formula_defs
+            trace_name = lx_info.method_fqname if uncached else lx_info.fqname
+            rt_info = self.logger.cells_info.get(trace_name, None)
             self.cells[name] = CombinedCellsInfo(
                 self,
                 lx_info, rt_info,
                 self.module.spec.get_spec(self.fqname).get(TransSpec.CELLS, {}).get(name, {})
             )
-            if rt_info:
+            if rt_info and not uncached:
                 args = tuple(rt_info.max_args)
                 maxes = tuple(rt_info.max_args.values())
                 if args not in self._cells_max_args:
@@ -679,55 +707,28 @@ class ClassInfo:
         """Whether the space was exported with ``locked_spaces``.
 
         Read from the source: a locked space class assigns
-        ``self._mx_lock`` in its ``__init__``
+        ``_self._mx_lock`` in its ``__init__``
         (:attr:`~modelx_cython.parser.ModuleVisitor.locked_classes`).
         """
         return self.name in self.visitor.locked_classes
 
     @cached_property
+    def declared_cells_arg_sizes(self) -> Mapping[Tuple[str], Tuple[int]]:
+        """Author-supplied extents, independent of the sample run."""
+        spec = self.module.spec.get_spec(self.fqname)
+        params = spec.get(TransSpec.CELLS_PARAM_SIZE)
+        if params is None:
+            params = {name: entry[TransSpec.SIZE]
+                      for name, entry in spec.get(TransSpec.CELLS_PARAMS, {}).items()
+                      if TransSpec.SIZE in entry}
+        return {name if isinstance(name, tuple) else (name,):
+                size if isinstance(name, tuple) else (size,)
+                for name, size in params.items()}
+
+    @cached_property
     def cells_arg_sizes(self) -> Mapping[Tuple[str], Tuple[int]]:
-        """C array cache sizes per cells parameter tuple.
-
-        Returns
-        -------
-        Mapping[Tuple[str], Tuple[int]]
-            Maps a tuple of parameter names to the array size for each
-            parameter.
-
-        Notes
-        -----
-        Sizes come first from the spec: the ``"cells_param_size"``
-        entry for this class, or, failing that, the deprecated
-        ``"cells_params"`` entry with its nested ``"size"`` keys.
-        Scalar (single-parameter) spec keys are normalized to
-        1-tuples.  Each spec size is then overridden by the maximum
-        argument value observed at runtime plus one whenever that is
-        larger (an info message is logged); parameter tuples absent
-        from the spec get their sizes solely from the observed maxima
-        plus one.
-        """
-        # params = self.module.spec.get_spec(self.fqname).get(TransSpec.CELLS_PARAMS, {})
-
-        sizes = {}
-        if TransSpec.CELLS_PARAM_SIZE in self.module.spec.get_spec(self.fqname):
-            params = self.module.spec.get_spec(self.fqname)[TransSpec.CELLS_PARAM_SIZE]
-            # Tuplize 1-arg
-            for k, v in params.items():
-                if isinstance(k, tuple):
-                    sizes[k] = v
-                else:
-                    sizes[(k,)] = (v,)
-
-        elif TransSpec.CELLS_PARAMS in self.module.spec.get_spec(self.fqname):  # deprecated
-            params = self.module.spec.get_spec(self.fqname)[TransSpec.CELLS_PARAMS]
-            # Tuplize 1-arg
-            for k, v in params.items():
-                if TransSpec.SIZE in v:
-                    if isinstance(k, tuple):
-                        sizes[k] = v[TransSpec.SIZE]
-                    else:
-                        sizes[(k,)] = (v[TransSpec.SIZE],)
-
+        """C array cache sizes per cells parameter tuple."""
+        sizes = self.declared_cells_arg_sizes.copy()
         for args, maxes in self._cells_max_args.items():
             if args in sizes:
                 d = dict(zip(args, sizes[args]))
@@ -748,19 +749,6 @@ class ModuleInfo:
     Ties together the lexical visitor, the runtime trace logger and
     the user's spec for a single module, and builds a
     :class:`ClassInfo` for each space class the visitor found.
-
-    Attributes
-    ----------
-    fqname : str
-        Fully-qualified (dotted) module name.
-    visitor : ModuleVisitor
-        Lexical information parsed from the module source.
-    logger : MxCallTraceLogger
-        Runtime type information from the sample run.
-    spec : TransSpec
-        The user's translation spec.
-    classes : dict
-        Maps space class name to :class:`ClassInfo`.
     """
 
     fqname: str
@@ -787,9 +775,17 @@ class ModuleInfo:
 
     @cached_property
     def cell_formulas(self):
-        """Parse exported formula methods once for the loop planners."""
+        """Normalize both exporter protocols at the report boundary."""
+        from modelx_cython.export_compat import report_tree
+        return self._index_formulas(report_tree(self.visitor.source))
+
+    @cached_property
+    def ordinary_formulas(self):
+        return self._index_formulas(ast.parse(self.visitor.wrapper.module.code))
+
+    def _index_formulas(self, tree):
         formulas = {}
-        for node in ast.parse(self.visitor.source).body:
+        for node in tree.body:
             if not isinstance(node, ast.ClassDef) or node.name not in self.classes:
                 continue
             cells = self.classes[node.name].cells

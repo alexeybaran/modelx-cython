@@ -10,24 +10,22 @@ The original typed caches store the values between fills.
 """
 
 import ast
+import logging
 from collections import defaultdict
 from dataclasses import dataclass
 
 import islpy as isl
 import libcst as cst
-import networkx as nx
 
-from modelx_cython._isl import Program, ScheduleError as _Unsupported
+from modelx_cython._isl import FiniteRelation, Program, ScheduleError as _Unsupported
 from modelx_cython.config import TransSpec
-from modelx_cython.consts import MX_SELF, VAR_PREF
+from modelx_cython.consts import MX_RECEIVER, MX_SELF, VAR_PREF
+from modelx_cython.loop_compiler.symbolic import COMPARISONS, IntegerAnalysis
 from modelx_cython.typedefs import CY_BOOL_T, CY_FLOAT_T, CY_INT_T
 
 
+_logger = logging.getLogger(__name__)
 _SCALARS = {CY_BOOL_T, CY_FLOAT_T, CY_INT_T}
-_COMPARISONS = {
-    ast.Lt: isl.Aff.lt_set, ast.LtE: isl.Aff.le_set, ast.Gt: isl.Aff.gt_set,
-    ast.GtE: isl.Aff.ge_set, ast.Eq: isl.Aff.eq_set, ast.NotEq: isl.Aff.ne_set,
-}
 
 
 @dataclass(frozen=True)
@@ -47,81 +45,46 @@ class Loop:
         return name + "_" if name == self.axis else name
 
 
-def _self_attr(expr):
+def _self_attr(expr, receiver):
     if (isinstance(expr, ast.Attribute) and isinstance(expr.value, ast.Name)
-            and expr.value.id == MX_SELF):
+            and expr.value.id == receiver):
         return expr.attr
     return None
 
 
-class _Reads:
+class _Reads(IntegerAnalysis):
     """Find relative reads in side-effect-free, scalar exported formulas."""
 
-    def __init__(self, axis, bounds, candidates, refs):
+    def __init__(self, axis, bounds, candidates, refs, receiver=MX_SELF):
+        super().__init__(bounds.get_space(), {})
+        self.names[axis] = isl.Aff.var_on_domain(self.local, isl.dim_type.set, 0).to_pw_aff()
         self.axis = axis
         self.bounds = bounds
-        self.space = isl.LocalSpace.from_space(bounds.get_space())
         self.candidates = candidates
         self.refs = refs
+        self.receiver = receiver
         self.maps = {}
         self.locals = set()
 
     def affine(self, expr, locals_):
-        """Keep provable integer expressions. Unknown tests take both paths."""
-        if isinstance(expr, ast.Constant) and type(expr.value) is int:
-            return isl.Aff.val_on_domain(self.space, expr.value)
-        if isinstance(expr, ast.Name):
-            if expr.id == self.axis:
-                return isl.Aff.var_on_domain(self.space, isl.dim_type.set, 0)
-            return locals_.get(expr.id)
-        if isinstance(expr, ast.UnaryOp) and isinstance(expr.op, (ast.UAdd, ast.USub)):
-            value = self.affine(expr.operand, locals_)
+        # Keep the ordinary prefix proof on its original integer subset.
+        # Check each intermediate over the full cache domain before reuse.
+        if (isinstance(expr, (ast.Constant, ast.Name))
+                or isinstance(expr, ast.UnaryOp) and isinstance(expr.op, (ast.UAdd, ast.USub))
+                or isinstance(expr, ast.BinOp) and isinstance(expr.op, (ast.Add, ast.Sub))):
+            value = super().affine(expr, locals_)
             if value is not None:
-                return -value if isinstance(expr.op, ast.USub) else value
-        if isinstance(expr, ast.BinOp) and isinstance(expr.op, (ast.Add, ast.Sub)):
-            left, right = (self.affine(arg, locals_) for arg in (expr.left, expr.right))
-            if left is not None and right is not None:
-                value = left + right if isinstance(expr.op, ast.Add) else left - right
-                # Preserve exact arithmetic in signed 64-bit indices and comparisons.
-                if (abs(value.get_coefficient_val(isl.dim_type.in_, 0).to_python()) < 2**31
-                        and abs(value.get_constant_val().to_python()) < 2**31):
+                bounded = value.intersect_domain(self.bounds)
+                if (bounded.min_val().ge(-2**63) and bounded.max_val().le(2**63 - 1)
+                        and bounded.domain().is_equal(self.bounds)):
                     return value
         return None
 
     def split(self, test, domain, locals_):
-        """Return possible domains of the two branches, including disjoint pieces."""
-        empty = isl.Set.empty(domain.get_space())
-        if isinstance(test, ast.Constant):
-            return (domain, empty) if test.value else (empty, domain)
-        if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
-            yes, no = self.split(test.operand, domain, locals_)
-            return no, yes
-        if isinstance(test, ast.BoolOp):
-            is_and = isinstance(test.op, ast.And)
-            continuing, finished = domain, empty
-            for value in test.values:
-                yes, no = self.split(value, continuing, locals_)
-                continuing, stopped = (yes, no) if is_and else (no, yes)
-                finished = finished.union(stopped)
-            return (continuing, finished) if is_and else (finished, continuing)
-        if isinstance(test, ast.Compare):
-            left = self.affine(test.left, locals_)
-            yes, no = domain, empty
-            for op, arg in zip(test.ops, test.comparators):
-                right = self.affine(arg, locals_)
-                if left is None or right is None:
-                    no = no.union(yes)
-                else:
-                    guard = _COMPARISONS[type(op)](left, right)
-                    no = no.union(yes.subtract(guard))
-                    yes = yes.intersect(guard)
-                left = right
-            return yes, no
-        value = self.affine(test, locals_)
-        if value is not None:
-            zero = value.eq_set(isl.Aff.zero_on_domain(self.space))
-            return domain.subtract(zero), domain.intersect(zero)
-        return domain, domain
+        yes, no = super().split(test, domain, locals_)
+        if not yes.is_disjoint(no) or not yes.union(no).is_equal(domain):
+            raise _Unsupported("cannot prove the branch domain")
+        return yes, no
 
     def index(self, name, expr, domain, locals_):
         if isinstance(expr, ast.IfExp):
@@ -135,10 +98,10 @@ class _Reads:
             return
         index = self.affine(expr, locals_)
         if index is None:
-            raise _Unsupported
-        access = index.to_pw_aff().as_map().intersect_domain(domain)
+            raise _Unsupported(f"{name} has a non-affine index")
+        access = index.as_map().intersect_domain(domain)
         if not access.range().is_subset(self.bounds):
-            raise _Unsupported
+            raise _Unsupported(f"{name} can read outside its cache")
         self.maps[name] = self.maps[name].union(access) if name in self.maps else access
 
     def expression(self, expr, domain, locals_):
@@ -148,10 +111,10 @@ class _Reads:
                 return
         elif isinstance(expr, ast.Name) and (expr.id == self.axis or expr.id in locals_):
             return
-        elif isinstance(expr, ast.Attribute) and _self_attr(expr) in self.refs:
+        elif isinstance(expr, ast.Attribute) and _self_attr(expr, self.receiver) in self.refs:
             return
         elif isinstance(expr, ast.Call):
-            name = _self_attr(expr.func)
+            name = _self_attr(expr.func, self.receiver)
             if name in self.candidates and len(expr.args) == 1 and not expr.keywords:
                 self.index(name, expr.args[0], domain, locals_)
                 return
@@ -165,16 +128,23 @@ class _Reads:
                 self.expression(expr.left, domain, locals_)
                 self.expression(expr.right, domain, locals_)
                 return
-        elif isinstance(expr, ast.Compare) and all(type(op) in _COMPARISONS for op in expr.ops):
-            for operand in (expr.left, *expr.comparators):
-                self.expression(operand, domain, locals_)
+        elif isinstance(expr, ast.Compare) and all(type(op) in COMPARISONS for op in expr.ops):
+            self.expression(expr.left, domain, locals_)
+            left = expr.left
+            for op, right in zip(expr.ops, expr.comparators):
+                self.expression(right, domain, locals_)
+                if right is not expr.comparators[-1]:
+                    # A later comparator is evaluated only after a match.
+                    domain, _ = self.split(ast.Compare(left, [op], [right]), domain, locals_)
+                left = right
             return
         elif isinstance(expr, ast.BoolOp):
             is_and = isinstance(expr.op, ast.And)
             for value in expr.values:
                 self.expression(value, domain, locals_)
-                yes, no = self.split(value, domain, locals_)
-                domain = yes if is_and else no
+                if value is not expr.values[-1]:
+                    yes, no = self.split(value, domain, locals_)
+                    domain = yes if is_and else no
             return
         elif isinstance(expr, ast.IfExp):
             self.expression(expr.test, domain, locals_)
@@ -182,7 +152,7 @@ class _Reads:
             self.expression(expr.body, yes, locals_)
             self.expression(expr.orelse, no, locals_)
             return
-        raise _Unsupported
+        raise _Unsupported(f"unsupported {type(expr).__name__} at line {getattr(expr, 'lineno', '?')}")
 
     def block(self, statements, domain, locals_):
         locals_ = locals_.copy()
@@ -193,8 +163,8 @@ class _Reads:
             elif (isinstance(statement, ast.Assign) and len(statement.targets) == 1
                   and isinstance(statement.targets[0], ast.Name)):
                 name = statement.targets[0].id
-                if name in (self.axis, MX_SELF):
-                    raise _Unsupported
+                if name in (self.axis, self.receiver):
+                    raise _Unsupported(f"assignment to {name}")
                 self.expression(statement.value, domain, locals_)
                 locals_[name] = self.affine(statement.value, locals_)
                 self.locals.add(name)
@@ -213,21 +183,27 @@ class _Reads:
                         locals_[key] = left if equal else None
                 domain = yes.union(no)
             elif not isinstance(statement, ast.Pass):
-                raise _Unsupported
+                raise _Unsupported(f"unsupported {type(statement).__name__} at line {statement.lineno}")
         return domain, locals_
 
 
 def _components(reads):
     # Only groups with a recursive call need an alternative entry point.
-    graph = nx.DiGraph()
-    graph.add_nodes_from(reads)
-    graph.add_edges_from((key, dep) for key, deps in reads.items() for dep in deps)
-    for keys in nx.weakly_connected_components(graph):
-        if not nx.is_directed_acyclic_graph(graph.subgraph(keys)):
-            yield {key: reads[key] for key in reads if key in keys}
+    calls = [(name, dep) for name, deps in reads.items() for dep in deps]
+    missing = {dep for _, dep in calls if dep not in reads}
+    if missing:
+        rejected = FiniteRelation([*reads, *missing], calls).reachable(missing, reverse=True)
+        _logger.debug("Scalar loop excluded %s, unavailable dependencies %s", rejected, missing)
+        reads = {key: deps for key, deps in reads.items() if key not in rejected}
+        calls = [(a, b) for a, b in calls if a in reads]
+    # Only inline the recurrence itself. Other producers are called through
+    # their ordinary caches at the actual read, independently of siblings.
+    for keys in FiniteRelation(reads, calls).groups():
+        yield {key: {k: access for k, access in reads[key].items() if k in keys}
+               for key in reads if key in keys}
 
 
-def _schedule(reads, bounds, size):
+def _schedule(reads, bounds, size, *, lazy=False):
     """Generate an incremental loop nest for the complete guarded dependence map."""
     ctx = bounds.get_ctx()
     ids = {key: f"S{i}" for i, key in enumerate(reads)}
@@ -243,8 +219,17 @@ def _schedule(reads, bounds, size):
             f"{name}[i] : i < {limit}" for name in ids.values()) + "}", ctx).intersect(domain)
 
     context = isl.Set("[start,stop] -> { : 0 <= start < stop <= " + str(size) + " }", ctx)
-    return Program(domain, deps).lower(context=context, requested=request("stop"),
-                                       completed=request("start"), names={v: k for k, v in ids.items()})
+    program = Program(domain, deps)
+    requested = request("stop")
+    if lazy:
+        # Share the prefix cursor only when every possible root needs that
+        # entire prefix. A stride, reset or reverse scan may leave holes.
+        for name in ids.values():
+            root = isl.UnionSet(f"[start,stop] -> {{ {name}[stop - 1] }}", ctx).intersect(domain)
+            if not requested.intersect_params(context).is_subset(program.demand(root)):
+                raise _Unsupported("a single read does not require this prefix")
+    return program.lower(context=context, requested=requested,
+                         completed=request("start"), names={v: k for k, v in ids.items()})
 
 
 def _class_loops(cls, formulas, first_number):
@@ -260,48 +245,54 @@ def _class_loops(cls, formulas, first_number):
             axis = cells.params[0]
             if axis_spec is None or axis == axis_spec:
                 axes[axis].add(name)
+                continue
+        if name in formulas:
+            _logger.debug("%s.%s excluded from scalar loops, requires a single dense integer axis "
+                          "with a traced cached formula, positional calls and no closures", cls.fqname, name)
     for axis, candidates in axes.items():
         size = cls.cells_arg_sizes[(axis,)][0]
         if not 0 < size < 2**31:
+            _logger.debug("%s.%s excluded from scalar loops, invalid cache size %s", cls.fqname, axis, size)
             continue
         bounds = isl.Set("{ [i] : 0 <= i < " + str(size) + " }", isl.Context())
         reads = {}
         locals_ = {}
         for name, formula in formulas.items():
-            if name not in candidates:
+            if name not in candidates or formula.args.args[0].arg != MX_RECEIVER:
                 continue
-            analysis = _Reads(axis, bounds, candidates, refs)
+            analysis = _Reads(axis, bounds, candidates, refs, MX_RECEIVER)
             body = formula.body
             if (isinstance(body[0], ast.Expr) and isinstance(body[0].value, ast.Constant)
                     and isinstance(body[0].value.value, str)):
                 body = body[1:]
             try:
                 remaining, _ = analysis.block(body, bounds, {})
-                if remaining.is_empty():
-                    reads[name] = analysis.maps
-                    locals_[name] = tuple(sorted(analysis.locals))
-            except (_Unsupported, isl.Error):
-                continue
-        while True:
-            supported = {name: deps for name, deps in reads.items() if deps.keys() <= reads.keys()}
-            if len(supported) == len(reads):
-                break
-            reads = supported
+                if not remaining.is_empty():
+                    raise _Unsupported("incomplete return coverage")
+                reads[name] = analysis.maps
+                locals_[name] = tuple(sorted(analysis.locals))
+            except (_Unsupported, isl.Error) as error:
+                _logger.debug("%s.%s excluded from scalar loops, %s", cls.fqname, name, error)
         for component in _components(reads):
             try:
-                program = _schedule(component, bounds, size)
-            except (_Unsupported, isl.Error):
-                # Unschedulable reads keep their checked cache entry points.
+                program = _schedule(component, bounds, size, lazy=True)
+            except (_Unsupported, isl.Error) as error:
+                _logger.debug("%s cannot schedule %s, %s", cls.fqname, tuple(component), error)
                 continue
+            _logger.debug("%s scheduled on 0 <= %s < %d, reads %s, program %s",
+                          cls.fqname, axis, size, component, program)
             yield Loop(axis, first_number, {k: locals_[k] for k in component}, program)
             first_number += 1
 
 
 def plan_loops(module):
     """Return proven loop plans grouped by their exported space class."""
+    if not module.spec.scalar_loops:
+        _logger.debug("%s scalar loops disabled by spec", module.fqname)
+        return {}
     by_class = {}
     number = 0
-    for name, formulas in module.cell_formulas.items():
+    for name, formulas in module.ordinary_formulas.items():
         loops = tuple(_class_loops(module.classes[name], formulas, number))
         if loops:
             by_class[name] = loops
@@ -328,7 +319,7 @@ class StepBody(cst.CSTTransformer):
     def leave_Call(self, original_node, updated_node):
         target = updated_node.func
         if (isinstance(target, cst.Attribute) and isinstance(target.value, cst.Name)
-                and target.value.value == MX_SELF and target.attr.value in self.loop.locals):
+                and target.value.value == MX_RECEIVER and target.attr.value in self.loop.locals):
             name = target.attr.value
             index = updated_node.args[0].value
             return cst.Subscript(

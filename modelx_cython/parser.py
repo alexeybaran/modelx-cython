@@ -27,14 +27,8 @@ builder later combines with runtime trace information to produce the
 typing information used by the Cython transformer.
 """
 
-from abc import ABC, abstractmethod
+from dataclasses import dataclass, field
 from typing import Union, Sequence, Mapping
-
-try:
-    from types import NoneType
-except ImportError:  # Python -3.9
-    NoneType = type(None)
-
 from functools import cached_property
 import libcst as cst
 import libcst.matchers as m
@@ -44,103 +38,47 @@ from modelx_cython.consts import (
     FORMULA_PREF,
     GLOBAL_PREF,
     SPACE_PREF,
-    MX_SELF,
+    MX_RECEIVER as MX_SELF,
     MX_ASSIGN_REFS,
     MX_LOCK,
     is_user_defined,
 )
 
 
+@dataclass(eq=False)
 class LexicalBaseMemberInfo:
-    """Base class for lexical information on a space class member.
-
-    Identifies a member (a cells method or a ref) of a space class by
-    the module, class, and member name found in the source code.
-
-    Attributes
-    ----------
-    module : str
-        Name of the module the member is defined in.
-    cls : str
-        Name of the space class the member belongs to.
-    name : str
-        Name of the member itself.
-    """
-
     module: str
     cls: str
     name: str
 
-    def __init__(self, module, cls, name):
-        """Store the module, class, and member names."""
-        self.module: str = module
-        self.cls: str = cls
-        self.name: str = name
-
     @cached_property
-    @abstractmethod
     def fqname(self):
-        """Fully-qualified name of the member.
-
-        Abstract cached property; subclasses build the dotted name from
-        ``module``, ``cls``, and ``name``.
-        """
-        pass
+        return f"{self.module}.{self.cls}.{self.name}"
 
 
+@dataclass(eq=False)
 class LexicalCellsInfo(LexicalBaseMemberInfo):
-    """Lexical information on a cells method of a space class.
-
-    Attributes
-    ----------
-    params : Sequence[str]
-        Parameter names as collected from the formula signature
-        (positional parameters, excluding ``self``).
-    params_with_defaults : Sequence[str]
-        Names of the parameters in ``params`` that have default
-        values in the formula signature.
-    """
+    """Lexical signature of an exported Cell and its optional formula."""
 
     params: Sequence[str]
-    params_with_defaults: Sequence[str]
-
-    def __init__(self, module, cls, name, params, params_with_defaults=()) -> None:
-        """Store identifying names and the parameter name lists."""
-        super().__init__(module, cls, name)
-        self.params: Sequence[str] = params
-        self.params_with_defaults: Sequence[str] = params_with_defaults
+    params_with_defaults: Sequence[str] = ()
+    param_defaults: Mapping[str, cst.BaseExpression] = field(default_factory=dict)
 
     def is_special(self):
-        """Return whether the cells name is a special (dunder) name.
-
-        Returns
-        -------
-        bool
-            ``True`` if ``name`` both starts and ends with ``"__"``
-            (e.g. ``__call__``), ``False`` otherwise.
-        """
         return self.name[:2] == self.name[-2:] == "__"
 
     @cached_property
     def fqname(self):
-        """Fully-qualified name of the cells' formula method.
+        prefix = "" if self.is_special() else FORMULA_PREF
+        return f"{self.module}.{self.cls}.{prefix}{self.name}"
 
-        Returns ``"<module>.<cls>._f_<name>"``, where the ``_f_``
-        (:data:`FORMULA_PREF`) prefix is omitted for special (dunder)
-        names such as ``__call__``.
-        """
-        pref = "" if self.is_special() else FORMULA_PREF
-        result = self.module + "." + self.cls + "." + pref + self.name
-        return result
+    @cached_property
+    def method_fqname(self):
+        return f"{self.module}.{self.cls}.{self.name}"
 
 
 class LexicalRefInfo(LexicalBaseMemberInfo):
-    """Lexical information on a ref assigned in ``_mx_assign_refs``."""
-
-    @cached_property
-    def fqname(self):
-        """Fully-qualified name: ``"<module>.<cls>.<name>"``."""
-        return self.module + "." + self.cls + "." + self.name
+    """Reference assigned by the generated Space."""
 
 
 class ParentScopeAddin:
@@ -171,14 +109,6 @@ class ParentScopeAddin:
 
         Checks the scope of the ancestor ``level`` parents above
         ``node``.
-
-        Returns
-        -------
-        bool
-            ``True`` if that scope is a :class:`ClassScope` whose name
-            starts with ``_c_`` (:data:`SPACE_PREF`) and whose parent
-            scope is the module's :class:`GlobalScope`, i.e. the body
-            of a top-level space class.
         """
         scope = self._get_scope(node, level)
         return bool(
@@ -197,49 +127,6 @@ class ModuleVisitor(m.MatcherDecoratableVisitor, ParentScopeAddin):
     only from top-level space classes (names prefixed ``_c_``), while
     the ``classes`` list records every ``_c_``-prefixed class found
     anywhere in the module.
-
-    Attributes
-    ----------
-    module : str
-        Name of the module being parsed.
-    source : str
-        Source code of the module.
-    cells_info : dict
-        Maps each space class name to a dict mapping cells names to
-        :class:`LexicalCellsInfo` objects.
-    ref_info : dict
-        Maps each space class name to a dict mapping ref names to
-        :class:`LexicalRefInfo` objects.
-    classes : list of str
-        Names of all classes prefixed ``_c_`` found in the module.
-    spaces : dict
-        Maps each space class name to the list of child space names
-        assigned to ``self`` in its ``__init__``.
-    cimports : list
-        Always left empty by this visitor.
-    formula_defs : dict
-        Maps each space class name to the set of cells names for
-        which a ``_f_<name>`` formula method exists in the source.
-        Cells that modelx exports as uncached have no ``_f_`` method.
-    closure_funcs : dict
-        Maps each space class name to the set of cells method names
-        whose bodies contain a construct Cython compiles as a closure
-        (nested function, lambda, generator expression or yield).
-    generator_funcs : dict
-        Maps each space class name to the set of ``_f_`` method names
-        containing a ``yield``.
-    locked_classes : set of str
-        Names of the classes whose ``__init__`` assigns ``self._mx_lock``:
-        the spaces that modelx exported with ``locked_spaces``, whose
-        cells run their formulas under the model lock.  The generated
-        model class assigns the lock too, so it is listed when its module
-        is parsed.
-    kwarg_called_names : set of str
-        Names of functions/methods called with keyword arguments
-        anywhere in the module, collected after the visit by
-        :meth:`_collect_kwarg_called_names`.
-    wrapper : cst.metadata.MetadataWrapper
-        Metadata wrapper around the parsed module.
     """
 
     METADATA_DEPENDENCIES = (ScopeProvider, ParentNodeProvider)
@@ -248,6 +135,7 @@ class ModuleVisitor(m.MatcherDecoratableVisitor, ParentScopeAddin):
         """Parse ``source`` and visit it to collect member info."""
         super().__init__()
         self.module = module
+        from modelx_cython.export_compat import ordinary_module
         self.source = source
         self.cells_info = {}
         self.ref_info = {}  # {class_name: {name: CombinedRefInfo}}
@@ -257,8 +145,10 @@ class ModuleVisitor(m.MatcherDecoratableVisitor, ParentScopeAddin):
         self.formula_defs = {}  # {class_name: set of cells names with _f_ defs}
         self.closure_funcs = {}  # {class_name: set of method names containing closures}
         self.generator_funcs = {}  # {class_name: set of method names containing yield}
-        self.locked_classes = set()  # classes whose __init__ assigns self._mx_lock
-        self.wrapper = cst.metadata.MetadataWrapper(cst.parse_module(source))
+        self.param_rebinds = {}  # {class_name: {method name: {param: [binding]}}}
+        self.local_bindings = {}  # (class, method) -> other formula bindings
+        self.locked_classes = set()  # classes whose __init__ assigns _self._mx_lock
+        self.wrapper = ordinary_module(source)
         self.wrapper.visit(self)
         self.kwarg_called_names = self._collect_kwarg_called_names()
 
@@ -302,127 +192,231 @@ class ModuleVisitor(m.MatcherDecoratableVisitor, ParentScopeAddin):
             self.classes.append(name)
 
     @m.call_if_inside(m.ClassDef())
-    @m.call_if_inside(m.FunctionDef(name=cst.Name("__init__")))
-    @m.leave(m.SimpleStatementLine())
-    def collect_space_info(self, original_node):
-        """Record child spaces from ``self.<name>`` assignments in a
-        space class's ``__init__``, for names without a leading
-        underscore, into ``self.spaces``; and the class into
-        ``self.locked_classes`` when it assigns ``self._mx_lock``."""
-        if self.is_space_scope(original_node, level=2):
-            # SimpleStatement in IndentedBlock in FunctionDef in IndentedBlock in ClassDef
-            node = original_node
-
-            # Retrieve class node
-            cls_node = original_node
-            for _ in range(4):
-                cls_node = self.get_metadata(ParentNodeProvider, cls_node)
-            cls_name = cst.ensure_type(cls_node, cst.ClassDef).name.value
-
-            try:
-                target = cst.ensure_type(node.body[0], cst.Assign).targets[0].target
-            except Exception:
-                return
-
-            if target.value.value == MX_SELF and target.attr.value == MX_LOCK:
-                self.locked_classes.add(cls_name)
-                return
-
-            # Assuming all member assignments in __init__ to names without prefix "_" are child spaces
-            # TODO: Rewrite to a robuster condition. Make modelx.export output child space list
-            if (target.value.value == MX_SELF and is_user_defined(target.attr.value)):
-                self.spaces.setdefault(cls_name, []).append(target.attr.value)
-
-    @m.call_if_inside(m.ClassDef())
-    @m.call_if_inside(m.FunctionDef(name=cst.Name(MX_ASSIGN_REFS)))
-    @m.leave(m.SimpleStatementLine())
-    def collect_refs_info(self, original_node):
-        """Record a :class:`LexicalRefInfo` in ``self.ref_info`` for
-        each attribute assignment in a space class's
-        ``_mx_assign_refs`` method; non-assignments are ignored."""
-
-        if self.is_space_scope(original_node, level=2):
-            # SimpleStatement in IndentedBlock in FunctionDef in IndentedBlock in ClassDef
-
-            # Retrieve class node
-            cls_node = original_node
-            for _ in range(4):
-                cls_node = self.get_metadata(ParentNodeProvider, cls_node)
-            cls_name = cst.ensure_type(cls_node, cst.ClassDef).name.value
-
-            try:
-                name = cst.ensure_type(
-                    cst.ensure_type(original_node.body[0], cst.Assign).targets[0],
-                    cst.AssignTarget,
-                ).target.attr.value
-            except Exception:  # igonore other than assignments, such as 'pass'
-                return
-
-            self.ref_info.setdefault(cls_name, {})[name] = LexicalRefInfo(
-                self.module,
-                cls_name,
-                name
-            )
-
-    @m.call_if_inside(m.ClassDef())
     @m.visit(m.FunctionDef())
     def collect_methods(self, original_node):
-        """Record a :class:`LexicalCellsInfo` in ``self.cells_info``
-        for each cells method of a space class, skipping ``_f_`` and
-        ``_mx_`` prefixed methods and any method whose name starts
-        with ``__`` other than ``__call__``.  Also records, for each
-        ``_f_`` method, the corresponding cells name in
-        ``formula_defs`` (and the ``_f_``-prefixed method name in
-        ``generator_funcs`` when it contains ``yield``), cells whose
-        bodies contain closures in ``closure_funcs``, and parameters
-        with default values in the cells' ``params_with_defaults``."""
-
-        if self.is_space_scope(original_node):
-            cls_name = cst.ensure_type(
-                self.get_parent(original_node, level=2),
-                cst.ClassDef,
-            ).name.value
-
-            if original_node.name.value[: len(FORMULA_PREF)] == FORMULA_PREF:
-                # _f_ methods
-                name = original_node.name.value
-                self.formula_defs.setdefault(cls_name, set()).add(
-                    name[len(FORMULA_PREF):])
-                if self._is_generator(original_node):
-                    self.generator_funcs.setdefault(cls_name, set()).add(name)
-            elif original_node.name.value[: len(GLOBAL_PREF)] == GLOBAL_PREF:
-                # _mx_ methods
-                pass
-            elif (
-                    original_node.name.value[:2] == "__"
-                    and original_node.name.value != "__call__"
-            ):
-                # Special methods
-                pass
-            else:
-                # cells
-                name = original_node.name.value
-                param_nodes = [
-                    p
-                    for p in original_node.params.params
-                             + original_node.params.posonly_params
-                    if p.name.value != MX_SELF
-                ]
-                params = [p.name.value for p in param_nodes]
-                params_with_defaults = [
-                    p.name.value for p in param_nodes if p.default is not None
-                ]
-                if self._has_closure(original_node):
-                    self.closure_funcs.setdefault(cls_name, set()).add(name)
-
-                ci = LexicalCellsInfo(
-                    module=self.module,
-                    cls=cls_name,
-                    name=name,
-                    params=params,
-                    params_with_defaults=params_with_defaults
-                )
-                self.cells_info.setdefault(cls_name, {})[name]  = ci
-
+        """Index direct Space members once, excluding nested Python scopes."""
+        if not self.is_space_scope(original_node):
+            return False
+        cls = self.get_parent(original_node, level=2).name.value
+        name = original_node.name.value
+        if name in ("__init__", MX_ASSIGN_REFS):
+            self._attributes(cls, original_node, name == MX_ASSIGN_REFS)
+        elif name.startswith(FORMULA_PREF):
+            self.formula_defs.setdefault(cls, set()).add(name[len(FORMULA_PREF):])
+            if self._is_generator(original_node):
+                self.generator_funcs.setdefault(cls, set()).add(name)
+            self._collect_rebinds(cls, original_node)
+        elif name == "__call__" or not name.startswith((GLOBAL_PREF, "__")):
+            args = (original_node.params.posonly_params + original_node.params.params)[1:]
+            defaults = {p.name.value: p.default for p in args if p.default is not None}
+            if self._has_closure(original_node):
+                self.closure_funcs.setdefault(cls, set()).add(name)
+            self._collect_rebinds(cls, original_node)
+            self.cells_info.setdefault(cls, {})[name] = LexicalCellsInfo(
+                self.module, cls, name, [p.name.value for p in args], list(defaults), defaults)
         return False
 
+    def _attributes(self, cls, method, refs):
+        for line in method.body.body:
+            if not isinstance(line, cst.SimpleStatementLine) or not isinstance(line.body[0], cst.Assign):
+                continue
+            target = line.body[0].targets[0].target
+            if not (isinstance(target, cst.Attribute) and isinstance(target.value, cst.Name)
+                    and target.value.value == MX_SELF):
+                continue
+            name = target.attr.value
+            if refs:
+                self.ref_info.setdefault(cls, {})[name] = LexicalRefInfo(self.module, cls, name)
+            elif name == MX_LOCK:
+                self.locked_classes.add(cls)
+            elif is_user_defined(name):
+                self.spaces.setdefault(cls, []).append(name)
+
+    def _collect_rebinds(self, cls_name, funcdef: cst.FunctionDef):
+        """Record in ``param_rebinds`` what the body of ``funcdef``
+        binds to its parameters, if anything."""
+        params = [p.name.value
+                  for p in (funcdef.params.posonly_params + funcdef.params.params)[1:]]
+        rebinds, locals_ = collect_bindings(funcdef, params)
+        if locals_:
+            self.local_bindings[cls_name, funcdef.name.value] = locals_
+        if rebinds:
+            self.param_rebinds.setdefault(cls_name, {})[
+                funcdef.name.value] = rebinds
+
+
+# ---------------------------------------------------------------------------
+# Parameters a formula binds again
+#
+# A cells parameter is declared with the C type of the values the sample
+# passed to it.  If the formula then binds the parameter to a value of
+# another type -- ``rate = rate / 100`` for an integer ``rate`` --
+# Cython rejects the formula ("Cannot assign type 'double' to 'long
+# long'"), or, for ``t /= 2``, silently truncates the result.  The
+# builder therefore types such a parameter ``object`` in the formula
+# unless every value bound to it is provably of its C type (see
+# :func:`modelx_cython.powers.demote_rebound_params`); this collects the
+# bindings.
+
+_AUG_OPS = {
+    cst.AddAssign: cst.Add,
+    cst.SubtractAssign: cst.Subtract,
+    cst.MultiplyAssign: cst.Multiply,
+    cst.DivideAssign: cst.Divide,
+    cst.FloorDivideAssign: cst.FloorDivide,
+    cst.ModuloAssign: cst.Modulo,
+    cst.PowerAssign: cst.Power,
+}
+
+
+class _FormulaBindings(cst.CSTVisitor):
+    """Collect parameter and local writes with the same scope rules."""
+
+    def __init__(self, params):
+        super().__init__()
+        self.params = frozenset(params)
+        self.rebinds = {}
+        self.locals = {}
+        self._nested = 0    # inside a nested def, class or lambda
+        self._comp = 0      # inside a comprehension
+
+    def _bind(self, name, value):
+        bindings = self.rebinds if name in self.params else self.locals
+        bindings.setdefault(name, []).append(value)
+
+    def _bind_target(self, target, value, what):
+        """Record what ``target`` binds: ``value`` for a name bound
+        to a value the formula's own scope evaluates, else ``what``."""
+        if self._nested:
+            return  # the name is local to the nested scope
+        if isinstance(target, cst.Name):
+            if value is None or self._comp:
+                value = what
+            self._bind(target.value, value)
+        elif isinstance(target, (cst.Tuple, cst.List)):
+            for element in target.elements:
+                self._bind_target(element.value, None, "unpacking")
+        elif isinstance(target, cst.StarredElement):
+            self._bind_target(target.value, None, "unpacking")
+        # an attribute or a subscript binds no name
+
+    # nested scopes: their own bindings do not rebind the parameters
+
+    def visit_FunctionDef(self, node):
+        if not self._nested:
+            self._bind(node.name.value, "a nested def")
+        self._nested += 1
+
+    def leave_FunctionDef(self, original_node):
+        self._nested -= 1
+
+    def visit_ClassDef(self, node):
+        if not self._nested:
+            self._bind(node.name.value, "a nested class")
+        self._nested += 1
+
+    def leave_ClassDef(self, original_node):
+        self._nested -= 1
+
+    def visit_Lambda(self, node):
+        self._nested += 1
+
+    def leave_Lambda(self, original_node):
+        self._nested -= 1
+
+    def _enter_comp(self, node):
+        self._comp += 1
+
+    def _leave_comp(self, original_node):
+        self._comp -= 1
+
+    visit_ListComp = visit_SetComp = visit_DictComp = visit_GeneratorExp = (
+        _enter_comp)
+    leave_ListComp = leave_SetComp = leave_DictComp = leave_GeneratorExp = (
+        _leave_comp)
+
+    # bindings
+
+    def visit_Assign(self, node):
+        for target in node.targets:
+            self._bind_target(target.target, node.value, "an assignment")
+
+    def visit_AnnAssign(self, node):
+        self._bind_target(node.target, None, "an annotated assignment")
+
+    def visit_AugAssign(self, node):
+        op = _AUG_OPS.get(type(node.operator))
+        value = None
+        if op is not None and isinstance(node.target, cst.Name):
+            value = cst.BinaryOperation(
+                left=cst.Name(node.target.value), operator=op(),
+                right=node.value)
+        self._bind_target(node.target, value, "an augmented assignment")
+
+    def visit_NamedExpr(self, node):
+        self._bind_target(node.target, node.value, "an assignment expression")
+
+    def visit_For(self, node):
+        # Preserve the iterator for local inference. A rebound parameter
+        # stays conservative irrespective of the iterator's type.
+        local = isinstance(node.target, cst.Name) and node.target.value not in self.params
+        self._bind_target(node.target, node if local else None, "a for loop")
+
+    def visit_CompFor(self, node):
+        self._bind_target(node.target, None, "a comprehension")
+
+    def visit_WithItem(self, node):
+        if node.asname is not None:
+            self._bind_target(node.asname.name, None, "a with statement")
+
+    def visit_ExceptHandler(self, node):
+        if node.name is not None:
+            self._bind_target(node.name.name, None, "an except clause")
+
+    def visit_ExceptStarHandler(self, node):
+        if node.name is not None:
+            self._bind_target(node.name.name, None, "an except clause")
+
+    def visit_ImportAlias(self, node):
+        if node.asname is not None:
+            target = node.asname.name
+        else:
+            target = node.name
+            while isinstance(target, cst.Attribute):
+                target = target.value
+        self._bind_target(target, None, "an import")
+
+    def visit_Del(self, node):
+        self._bind_target(node.target, None, "a del statement")
+
+    def visit_Global(self, node):
+        for item in node.names:
+            self._bind(item.name.value, "a global statement")
+
+    def visit_Nonlocal(self, node):
+        for item in node.names:
+            self._bind(item.name.value, "a nonlocal statement")
+
+    def visit_MatchAs(self, node):
+        if node.name is not None:
+            self._bind_target(node.name, None, "a match pattern")
+
+    def visit_MatchStar(self, node):
+        if node.name is not None:
+            self._bind_target(node.name, None, "a match pattern")
+
+    def visit_MatchMapping(self, node):
+        if node.rest is not None:
+            self._bind_target(node.rest, None, "a match pattern")
+
+
+def collect_bindings(funcdef: cst.FunctionDef, params):
+    """Return parameter rebindings and local definitions from one CST visit."""
+    visitor = _FormulaBindings(params)
+    funcdef.body.visit(visitor)
+    return visitor.rebinds, visitor.locals
+
+
+def collect_param_rebinds(funcdef: cst.FunctionDef, params):
+    """What the body of ``funcdef`` binds to the names in ``params``."""
+    return collect_bindings(funcdef, params)[0]

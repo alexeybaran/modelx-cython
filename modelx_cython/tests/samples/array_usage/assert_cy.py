@@ -5,6 +5,7 @@ from ArrayUsage_nomx_cy import mx_model
 arr = np.array([1.0, 2.0, 3.0, 4.0, 5.0])
 
 for i in range(3):
+    assert type(mx_model.Data.elem(i)) is np.float64
     assert math.isclose(mx_model.Data.elem(i), arr[i] * 2.0)
 
 arr2d = np.array([[1.0, 2.0], [3.0, 4.0]])

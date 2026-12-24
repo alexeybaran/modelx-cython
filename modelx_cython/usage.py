@@ -34,7 +34,6 @@ import numbers
 from typing import Dict, List, Mapping, Optional, Sequence, Set, Tuple, Union
 
 import libcst as cst
-import libcst.matchers as m
 from libcst.metadata import (
     GlobalScope,
     ParentNodeProvider,
@@ -43,10 +42,11 @@ from libcst.metadata import (
 )
 
 from modelx_cython.consts import (
+    FORMULA_PREF,
     MODULE_PREF,
     MX_MODEL_MOD,
     MX_SPACE_MOD,
-    MX_SELF,
+    MX_RECEIVER as MX_SELF,
     SPACE_PREF,
 )
 from modelx_cython.parser import ParentScopeAddin
@@ -56,26 +56,7 @@ _logger = logging.getLogger(__name__)
 
 @dataclass
 class UsageVerdict:
-    """Aggregated classification of one candidate cells' call sites.
-
-    Attributes
-    ----------
-    fqname : str
-        Fully-qualified name of the candidate cells.
-    ndim : int
-        Number of dimensions of the cells' sampled return array.
-    only_element_access : bool
-        ``True`` while every classified use of the returned value is
-        scalar element access (or a discarded expression); set to
-        ``False`` when the first unsafe site is recorded.
-    has_internal_uses : bool
-        Whether any model-internal call site resolved to this cells.
-    unsafe_sites : list of str
-        ``"<module>:<line> <reason>"`` entries, one per call site
-        classified unsafe — either a use that failed the
-        element-access check, or an unresolvable call that poisoned
-        this cells because it shares the cells' name.
-    """
+    """Aggregated classification of one candidate cells' call sites."""
 
     fqname: str
     ndim: int
@@ -128,24 +109,6 @@ class CellsResolver:
         is followed through child spaces and space-valued refs whose
         classes are among the parsed modules; the last name is then
         looked up among the cells of the class reached.
-
-        Parameters
-        ----------
-        cls_fqname : str
-            Fqname of the mx_class in which the call site occurs.
-        chain : sequence of str
-            Attribute names after ``self``, e.g. ``["bar", "qux"]`` for
-            ``self.bar.qux(...)``.
-
-        Returns
-        -------
-        tuple of (str, str)
-            ``(RESOLVED, <cells fqname>)`` on success;
-            ``(NOT_CELLS, "")`` when the chain passes through a
-            non-space ref or ends on a non-cells attribute;
-            ``(UNKNOWN, <called name>)`` when a link cannot be resolved
-            (unparsed module or untracked attribute such as
-            ``_parent``).
         """
         cur = cls_fqname
         for attr in chain[:-1]:
@@ -172,7 +135,7 @@ class CellsResolver:
         return NOT_CELLS, ""                # itemspace call, non-cells attribute
 
     def is_scalar_ref(self, cls_fqname: str, chain: Sequence[str]) -> bool:
-        """Whether a non-call attribute chain rooted at self names a ref
+        """Whether a non-call attribute chain rooted at ``_self`` names a ref
         whose sampled value is a plain number."""
         cur = cls_fqname
         for attr in chain[:-1]:
@@ -205,8 +168,8 @@ class _Unresolved:
 def _extract_self_chain(
     func: cst.BaseExpression,
 ) -> Union[List[str], _Unresolved, None]:
-    """["bar", "Qux", "qux"] for self.bar.Qux.qux; _Unresolved(called name)
-    for attribute chains not rooted at self; None for non-attribute callees."""
+    """["bar", "Qux", "qux"] for _self.bar.Qux.qux; _Unresolved(called name)
+    for attribute chains not rooted at _self; None for non-attribute callees."""
     if not isinstance(func, cst.Attribute):
         return None
     names = []
@@ -247,8 +210,9 @@ class UsageClassifier:
     ) -> None:
         self._resolver = resolver
         self._array_returning = (
-            set(candidates) if array_returning is None else array_returning
+            {k for k, ndim in candidates.items() if ndim} if array_returning is None else array_returning
         )
+        self._sources = {}
         self.verdicts: Dict[str, UsageVerdict] = {
             fqname: UsageVerdict(fqname, ndim)
             for fqname, ndim in candidates.items()
@@ -266,22 +230,26 @@ class UsageClassifier:
 
     def result(self) -> Dict[str, UsageVerdict]:
         """The accumulated verdicts, keyed by candidate cells fqname."""
+        # A scalar helper can relay its NumPy result through any number
+        # of other Cells. Propagate a required object return back to the
+        # indexed source regardless of the order in which modules arrived.
+        pending = [key for key, verdict in self.verdicts.items() if not verdict.only_element_access]
+        while pending:
+            consumer = pending.pop()
+            for source in self._sources.get(consumer, ()):
+                verdict = self.verdicts[source]
+                if verdict.only_element_access:
+                    verdict.only_element_access = False
+                    verdict.unsafe_sites.append(f"scalar origin observable via {consumer}")
+                    pending.append(source)
         return self.verdicts
 
     # Called by UsageVisitor
 
-    def handle_call(
-        self, visitor: "UsageVisitor", cls_fqname: str, node: cst.Call
-    ) -> None:
-        """Classify one call site found in the class ``cls_fqname``.
-
-        Non-attribute callees are ignored. Attribute chains not rooted
-        at self, and self-rooted chains that cannot be resolved, poison
-        every candidate whose name matches the called name. Chains that
-        resolve to a candidate cells have their use classified and, if
-        not proven to be element access, marked unsafe.
-        """
-        chain = _extract_self_chain(node.func)
+    def handle_reference(self, visitor, cls_fqname, node):
+        """A bound method can escape without calling the Cell at this site."""
+        called = isinstance(node, cst.Call)
+        chain = _extract_self_chain(node.func if called else node)
         if chain is None:
             return
         if isinstance(chain, _Unresolved):
@@ -297,7 +265,13 @@ class UsageClassifier:
         if verdict is None:
             return      # not a candidate
         verdict.has_internal_uses = True
-        safe, reason = self._classify_use(visitor, cls_fqname, node, verdict.ndim)
+        if not called:
+            safe, reason = False, "bound method used as a value"
+        elif verdict.ndim == 0:
+            safe = not self._observable(visitor, cls_fqname, node, payload)
+            reason = "scalar origin observable at call site"
+        else:
+            safe, reason = self._classify_use(visitor, cls_fqname, node, verdict)
         if not safe:
             self._mark_unsafe(visitor, node, verdict, reason)
 
@@ -329,12 +303,12 @@ class UsageClassifier:
         visitor: "UsageVisitor",
         cls_fqname: str,
         node: cst.Call,
-        ndim: int,
+        verdict: UsageVerdict,
     ) -> Tuple[bool, str]:
         """Walk up from a candidate call until the value is proven to be
         consumed as a scalar element (safe) or anything else (unsafe)."""
         current: cst.BaseExpression = node
-        remaining = ndim
+        remaining = verdict.ndim
         while True:
             parent = visitor.get_parent(current, level=1)
             if isinstance(parent, cst.Subscript) and parent.value is current:
@@ -358,6 +332,8 @@ class UsageClassifier:
                 if n_slice == 0 and n_index == remaining:
                     if self._is_store_target(visitor, parent):
                         return False, "element store target"
+                    if self._observable(visitor, cls_fqname, parent, verdict.fqname):
+                        return False, "NumPy scalar origin used as a value"
                     return True, ""     # scalar element access
                 remaining -= n_index    # the result is still a memoryview
                 current = parent
@@ -366,10 +342,71 @@ class UsageClassifier:
             else:
                 return False, f"used as {type(parent).__name__}"
 
+    def _observable(self, visitor, cls_fqname, node, source):
+        """Follow scalar uses by binding, including aliases and closure reads."""
+        todo, seen = [node], set()
+        while todo:
+            value = todo.pop()
+            if value in seen:
+                continue
+            seen.add(value)
+            use = visitor.get_parent(value, level=1)
+            if isinstance(use, (cst.If, cst.IfExp, cst.While)) and use.test is value:
+                continue
+            if isinstance(use, cst.UnaryOperation) and isinstance(use.operator, cst.Not):
+                continue
+            if isinstance(use, cst.BinaryOperation) and isinstance(
+                    use.operator, (cst.Divide, cst.FloorDivide, cst.Modulo)):
+                # NumPy controls the result and error policy at a zero
+                # denominator, even in a condition or an explicit cast.
+                if not isinstance(use.right, (cst.Integer, cst.Float)) or not use.right.evaluated_value:
+                    return True
+            if isinstance(use, (cst.UnaryOperation, cst.BinaryOperation, cst.BooleanOperation,
+                                cst.ComparisonTarget, cst.IfExp)):
+                todo.append(use)
+            elif isinstance(use, cst.Comparison):
+                # A helper's C type can trigger Python's mixed comparison
+                # rule, which differs from NumPy even inside an if.
+                if self.verdicts[source].ndim == 0 or not _truth_only(visitor, use):
+                    return True
+            elif isinstance(use, (cst.Assign, cst.AnnAssign)):
+                targets = [t.target for t in use.targets] if isinstance(use, cst.Assign) else [use.target]
+                for target in targets:
+                    if not isinstance(target, cst.Name):
+                        return True
+                    scope = visitor.get_metadata(ScopeProvider, target)
+                    for binding in scope[target.value]:
+                        if binding.node is target:
+                            todo.extend(ref.node for ref in binding.references)
+            elif isinstance(use, cst.Arg):
+                call = visitor.get_parent(use, level=1)
+                if not isinstance(call, cst.Call) or not isinstance(call.func, cst.Name):
+                    return True
+                scope = visitor.get_metadata(ScopeProvider, call.func)
+                if any(isinstance(a, cst.metadata.Assignment) for a in scope[call.func.value]):
+                    return True
+                if call.func.value in ("min", "max", "abs"):
+                    todo.append(call)
+                elif call.func.value not in ("bool", "int", "float", "range"):
+                    return True
+            elif isinstance(use, cst.Return):
+                fn = visitor.get_metadata(ScopeProvider, use).node
+                if not isinstance(fn, cst.FunctionDef):
+                    return True
+                name = fn.name.value.removeprefix(FORMULA_PREF)
+                status, consumer = self._resolver.resolve_chain(cls_fqname, [name])
+                if not isinstance(visitor.get_metadata(ScopeProvider, fn), cst.metadata.ClassScope):
+                    return True
+                if status == RESOLVED and consumer in self.verdicts:
+                    self._sources.setdefault(consumer, set()).add(source)
+            elif not isinstance(use, (cst.Expr, cst.Index)):
+                return True
+        return False
+
     @staticmethod
     def _is_store_target(visitor: "UsageVisitor", node: cst.CSTNode) -> bool:
         """Whether the completed subscript is written to or deleted, as in
-        'self.arr()[t] = v', '+=', 'del self.arr()[t]' or unpacking."""
+        '_self.arr()[t] = v', '+=', 'del _self.arr()[t]' or unpacking."""
         parent = visitor.get_parent(node, level=1)
         while isinstance(
                 parent, (cst.Element, cst.Tuple, cst.List, cst.StarredElement)):
@@ -396,6 +433,16 @@ class UsageClassifier:
         scanner = _IndexExprScanner(self, cls_fqname)
         expr.visit(scanner)
         return not scanner.unsafe
+
+
+def _truth_only(visitor, value):
+    # and/or return one of their operands unchanged.
+    use = visitor.get_parent(value, level=1)
+    while isinstance(use, cst.BooleanOperation):
+        value, use = use, visitor.get_parent(use, level=1)
+    if isinstance(use, cst.UnaryOperation) and isinstance(use.operator, cst.Not):
+        return True
+    return isinstance(use, (cst.If, cst.IfExp, cst.While)) and use.test is value
 
 
 class _IndexExprScanner(cst.CSTVisitor):
@@ -474,12 +521,16 @@ class UsageVisitor(cst.CSTVisitor, ParentScopeAddin):
         """Pop the entry pushed by ``visit_ClassDef``."""
         self._cls_stack.pop()
 
-    def visit_Call(self, node: cst.Call) -> bool:
-        """Hand the call to the classifier when the innermost enclosing
-        class is a space class."""
-        if self._cls_stack and self._cls_stack[-1]:
-            self._classifier.handle_call(self, self._cls_stack[-1], node)
-        return True
+    def visit_Attribute(self, node: cst.Attribute):
+        if not self._cls_stack or not self._cls_stack[-1]:
+            return
+        # Restrict work to possible producers. For a call, classify the
+        # complete result expression. A reference alone can be stored,
+        # forwarded, or consumed by an uninspectable callback.
+        if self._classifier._resolver.cells_with_name(node.attr.value):
+            parent = self.get_parent(node, level=1)
+            site = parent if isinstance(parent, cst.Call) and parent.func is node else node
+            self._classifier.handle_reference(self, self._cls_stack[-1], site)
 
 
 # Wrappers connecting the classifier to builder objects
@@ -494,7 +545,11 @@ def collect_candidates(module_infos) -> Tuple[Dict[str, int], Set[str]]:
     for info in module_infos.values():
         for cls_info in info.classes.values():
             for cells in cls_info.cells.values():
-                if not cells.has_typeinfo() or not cells.is_array_returned:
+                if not cells.has_typeinfo():
+                    continue
+                if not cells.is_array_returned:
+                    if cells.needs_scalar_guard:
+                        candidates[cells.fqname] = 0
                     continue
                 array_returning.add(cells.fqname)
                 if (
@@ -583,6 +638,6 @@ def apply_verdicts(units, verdicts: Mapping[str, UsageVerdict]) -> None:
                     cells.usage = verdict
                     if not verdict.only_element_access:
                         _logger.info(
-                            f"return type of {cells.fqname} falls back to "
+                            f"return type of {cells.formula_fqname} falls back to "
                             "object: " + "; ".join(verdict.unsafe_sites[:3])
                         )
