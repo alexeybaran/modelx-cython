@@ -47,7 +47,7 @@ def _arguments(project, *, mode="--translate-only", no_spec=False):
     return [str(project.source), "--sample", str(project.sample), mode, *spec_args]
 
 
-def _run_cli(project, *, blocked=(), mode="--translate-only", no_spec=False):
+def _run_cli(project, *, blocked=(), mode="--translate-only", no_spec=False, before_main=""):
     # Fail the subprocess if an optional module is imported on these paths.
     bootstrap = f"""
 import runpy
@@ -59,6 +59,7 @@ class BlockedImports:
             raise AssertionError('unexpected import: ' + fullname)
 
 sys.meta_path.insert(0, BlockedImports())
+{before_main}
 runpy.run_module('modelx_cython', run_name='__main__')
 """
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
@@ -120,9 +121,11 @@ def test_direct_auto_and_off_match_default_translation(project):
     assert project.journal.read_text(encoding="utf-8") == "sample\nsample\nsample\n"
 
 
-def test_direct_require_rejects_before_import_sample_or_writes(project):
+@pytest.mark.parametrize("key", ['"loops"', '"loo" "ps"', r'"l\x6fops"', r'"lo" "\157ps"'])
+def test_direct_require_rejects_before_import_sample_or_writes(project, key):
     project.spec.write_text(
-        '{"loops": {"targets": ["Projection.pay"], "mode": "require"}}',
+        '{' + key + ': {"targets": ["Projection.pay"], "mode": "require"}, '
+        r'"unused": "\q"}',
         encoding="utf-8",
     )
     project.journal.write_text("sample sentinel", encoding="utf-8")
@@ -144,6 +147,22 @@ def test_direct_require_rejects_before_import_sample_or_writes(project):
         "'reason': 'no_qualified_kernel', 'selected': 0, 'total': 1}",
     ]
     assert not model_import.exists()
+    assert _snapshot(project.path) == before
+
+
+def test_preliminary_parser_uses_the_callers_integer_literal_limit(project):
+    project.spec.write_text(
+        '{"loops": {"targets": ["pay"], "mode": "require"}, "unused": '
+        + "9" * 5000 + "}",
+        encoding="utf-8",
+    )
+    before = _snapshot(project.path)
+    result = _run_cli(project, before_main="""
+if hasattr(sys, 'set_int_max_str_digits'):
+    sys.set_int_max_str_digits(0)
+""")
+    assert result.returncode == 1
+    assert "no_qualified_kernel" in result.stderr
     assert _snapshot(project.path) == before
 
 
@@ -207,11 +226,63 @@ def test_missing_ordinary_spec_reports_existing_error_after_sample(project):
     assert not project.setup.exists()
 
 
-def test_preliminary_parse_does_not_duplicate_spec_warnings(project):
-    project.spec.write_text(r'{"unknown": "\z"}', encoding="utf-8")
+@pytest.mark.parametrize("initial, replacement, warning_count", [
+    (r'{"unknown": "\z"}', None, 1),
+    (r'{"unknown": "\z"}', '{}', 0),
+    ('{}', r'{"unknown": "\z"}', 1),
+])
+def test_spec_warnings_follow_the_sample(project, initial, replacement, warning_count):
+    project.spec.write_text(initial, encoding="utf-8")
+    with project.sample.open("a", encoding="utf-8") as sample:
+        sample.write("import sys\nprint('sample finished', file=sys.stderr)\n")
+        if replacement is not None:
+            sample.write(
+                f"Path({str(project.spec)!r}).write_text({replacement!r}, encoding='utf-8')\n"
+            )
     result = _run_cli(project)
     assert result.returncode == 0, result.stderr
-    assert result.stderr.count("invalid escape sequence") == 1
+    assert result.stderr.startswith("sample finished\n")
+    assert result.stderr.count("invalid escape sequence") == warning_count
+
+
+@pytest.mark.parametrize("spec", ['{}', '{"loops": {"targets": ["pay"], "mode": "off"}}'])
+def test_preliminary_parse_preserves_warning_registry(project, spec):
+    project.spec.write_text(spec, encoding="utf-8")
+    (project.path / "warning_probe.py").write_text(
+        "import warnings\n"
+        "def emit():\n"
+        "    warnings.warn('repeated event')\n",
+        encoding="utf-8",
+    )
+    with project.sample.open("a", encoding="utf-8") as sample:
+        sample.write("import warning_probe\nwarning_probe.emit()\n")
+
+    result = _run_cli(project, before_main="""
+import modelx_cython.cli
+import warning_probe
+warning_probe.emit()
+""")
+    assert result.returncode == 0, result.stderr
+    assert result.stderr.count("UserWarning: repeated event") == 1
+
+
+@pytest.mark.parametrize("failure", ["launch", "exit", "response"])
+def test_failed_preliminary_parser_refuses_before_writes(project, monkeypatch, failure):
+    project.spec.write_text("{}", encoding="utf-8")
+    before = _snapshot(project.path)
+
+    def broken_parser(command, **kwargs):
+        if failure == "launch":
+            raise OSError("cannot start child")
+        if failure == "exit":
+            return subprocess.CompletedProcess(command, 2)
+        return subprocess.CompletedProcess(command, 0, stdout=b"invalid response")
+
+    monkeypatch.setattr(subprocess, "run", broken_parser)
+    stderr = io.StringIO()
+    assert main(_arguments(project), io.StringIO(), stderr) == 1
+    assert "could not check the static spec" in stderr.getvalue()
+    assert _snapshot(project.path) == before
 
 
 def test_auto_does_not_retry_sample_on_error(project):

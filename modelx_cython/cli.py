@@ -38,8 +38,8 @@ import ast
 import argparse
 import dataclasses
 import logging
+import marshal
 import subprocess
-import warnings
 from typing import IO, TYPE_CHECKING, Sequence, Optional, Tuple
 
 from modelx_cython.consts import MX_MODEL_MOD, MX_SPACE_MOD, MX_SYS_MOD
@@ -54,6 +54,18 @@ from modelx_cython.powers import build_kind_maps, demote_rebound_params
 
 _logger = logging.getLogger(__name__)
 _NO_LOOP_BLOCK = object()
+_LOOP_PREFLIGHT = """\
+import ast
+import marshal
+import sys
+
+try:
+    spec = ast.literal_eval(sys.stdin.buffer.read().decode("utf-8"))
+except (SyntaxError, ValueError, TypeError):
+    spec = None
+block = (spec["loops"],) if isinstance(spec, dict) and "loops" in spec else ()
+sys.stdout.buffer.write(marshal.dumps(block))
+"""
 
 
 def increment_backups(
@@ -215,16 +227,26 @@ def _loop_block(spec):
 
 
 def _read_early_loop_block(spec_path):
-    # Keep the regular read after the sample, including its errors and warnings.
     try:
-        if spec_path.is_file():
-            source = spec_path.read_text(encoding="utf-8")
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
-                return _loop_block(ast.literal_eval(source))
-    except (OSError, ValueError, SyntaxError, TypeError, RecursionError, MemoryError):
-        pass
-    return _NO_LOOP_BLOCK
+        if not spec_path.is_file():
+            return _NO_LOOP_BLOCK
+        source = spec_path.read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return _NO_LOOP_BLOCK
+
+    # Keep parser warnings at the regular read after the sample and isolate
+    # warning filters from the caller. Only the trusted child emits the payload.
+    command = [sys.executable, "-I", "-S", "-B", "-W", "ignore"]
+    if hasattr(sys, "get_int_max_str_digits"):
+        command.extend(["-X", f"int_max_str_digits={sys.get_int_max_str_digits()}"])
+    command.extend(["-c", _LOOP_PREFLIGHT])
+    result = subprocess.run(command, input=source.encode("utf-8"), capture_output=True)
+    if result.returncode:
+        raise ValueError(f"parser exited with status {result.returncode}")
+    block = marshal.loads(result.stdout)
+    if not isinstance(block, tuple) or len(block) > 1:
+        raise ValueError("unexpected parser response")
+    return block[0] if block else _NO_LOOP_BLOCK
 
 
 def main_handler(args: argparse.Namespace, stdout: IO[str], stderr: IO[str]) -> int:
@@ -300,7 +322,11 @@ def main_handler(args: argparse.Namespace, stdout: IO[str], stderr: IO[str]) -> 
     if not args.compile_only:
         if not args.no_spec:
             spec_path = pathlib.Path(args.spec)
-            early_block = _read_early_loop_block(spec_path)
+            try:
+                early_block = _read_early_loop_block(spec_path)
+            except (OSError, subprocess.SubprocessError, ValueError, EOFError, TypeError) as exc:
+                print(f"loops: could not check the static spec: {exc}", file=stderr)
+                return 1
             if early_block is not _NO_LOOP_BLOCK:
                 from modelx_cython.loops import _request_from_spec
 
