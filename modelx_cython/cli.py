@@ -39,6 +39,7 @@ import argparse
 import dataclasses
 import logging
 import subprocess
+import warnings
 from typing import IO, TYPE_CHECKING, Sequence, Optional, Tuple
 
 from modelx_cython.consts import MX_MODEL_MOD, MX_SPACE_MOD, MX_SYS_MOD
@@ -52,6 +53,7 @@ from modelx_cython.usage import (
 from modelx_cython.powers import build_kind_maps, demote_rebound_params
 
 _logger = logging.getLogger(__name__)
+_NO_LOOP_BLOCK = object()
 
 
 def increment_backups(
@@ -206,6 +208,25 @@ def iter_module_files(model_path: pathlib.Path):
             yield ".".join(rel.parts), path
 
 
+def _loop_block(spec):
+    if isinstance(spec, dict):
+        return spec.get("loops", _NO_LOOP_BLOCK)
+    return _NO_LOOP_BLOCK
+
+
+def _read_early_loop_block(spec_path):
+    # Keep the regular read after the sample, including its errors and warnings.
+    try:
+        if spec_path.is_file():
+            source = spec_path.read_text(encoding="utf-8")
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                return _loop_block(ast.literal_eval(source))
+    except (OSError, ValueError, SyntaxError, TypeError, RecursionError, MemoryError):
+        pass
+    return _NO_LOOP_BLOCK
+
+
 def main_handler(args: argparse.Namespace, stdout: IO[str], stderr: IO[str]) -> int:
     """Run the translate and compile pipeline for a parsed command line.
 
@@ -213,6 +234,9 @@ def main_handler(args: argparse.Namespace, stdout: IO[str], stderr: IO[str]) -> 
     directory ``<name>_cy`` next to it, along with the ``setup.py``
     location (``args.setup`` if given, otherwise ``setup.py`` in the
     same parent directory).
+
+    A top-level ``loops`` declaration is checked before translation effects.
+    The sample must preserve the declaration provided in the static spec.
 
     Unless ``args.compile_only`` is set, performs the translation:
     rotates backups of the output directory, copies the model there,
@@ -252,14 +276,13 @@ def main_handler(args: argparse.Namespace, stdout: IO[str], stderr: IO[str]) -> 
         Output stream; accepted for interface compatibility but not
         used.
     stderr : IO[str]
-        Error stream; accepted for interface compatibility but not
-        used.
+        Error stream for diagnostics about the optional loops declaration.
 
     Returns
     -------
     int
-        0 when only translating, otherwise the exit code of the
-        compilation subprocess.
+        1 for an invalid or rejected loops request, 0 when only translating,
+        otherwise the exit code of the compilation subprocess.
 
     Raises
     ------
@@ -275,6 +298,22 @@ def main_handler(args: argparse.Namespace, stdout: IO[str], stderr: IO[str]) -> 
     setup_file = pathlib.Path(args.setup) if args.setup else work_dir / "setup.py"
 
     if not args.compile_only:
+        if not args.no_spec:
+            spec_path = pathlib.Path(args.spec)
+            early_block = _read_early_loop_block(spec_path)
+            if early_block is not _NO_LOOP_BLOCK:
+                from modelx_cython.loops import _request_from_spec
+
+                try:
+                    request = _request_from_spec(early_block)
+                except ValueError as exc:
+                    print(f"loops: {exc}", file=stderr)
+                    return 1
+                if request.mode != "off":
+                    print(f"loops: {request.explain()}", file=stderr)
+                if request.route == "reject":
+                    return 1
+
         increment_backups(model_path)
         shutil.copytree(orig_path, model_path)
         shutil.copy(pathlib.Path(__file__).parent / (MX_SYS_MOD + ".pxd"), model_path)
@@ -284,9 +323,13 @@ def main_handler(args: argparse.Namespace, stdout: IO[str], stderr: IO[str]) -> 
             d = {}
         else:
             try:
-                d = ast.literal_eval(pathlib.Path(args.spec).read_text(encoding="utf-8"))
+                d = ast.literal_eval(spec_path.read_text(encoding="utf-8"))
             except FileNotFoundError as e:
                 raise FileNotFoundError(f"{e}. Add '--no-spec' to omit the spec file.") from e
+            if _loop_block(d) != early_block:
+                print("loops: the declaration must be defined before the sample and preserved by it",
+                      file=stderr)
+                return 1
 
         spec = TransSpec(d)
         rel_model_path = model_path.relative_to(model_path.parent)
