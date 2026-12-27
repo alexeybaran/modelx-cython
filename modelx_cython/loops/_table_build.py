@@ -83,6 +83,70 @@ def __init__(_self, parent):
     return _cold_fields(initializer)
 
 
+def _attribute_path(node):
+    parts = []
+    while isinstance(node, ast.Attribute):
+        parts.append(node.attr)
+        node = node.value
+    return (node.id, *reversed(parts)) if isinstance(node, ast.Name) else ()
+
+
+def _reference_graph(tree, start):
+    """Record generated bindings for the report host and every flat owner it reaches."""
+    classes = {node.name[3:]: node for node in tree.body
+               if isinstance(node, ast.ClassDef) and node.name.startswith("_c_")}
+    owners, pending = {}, [start]
+    while pending:
+        space = pending.pop()
+        if space in owners:
+            continue
+        methods = {node.name: node for node in classes[space].body if isinstance(node, ast.FunctionDef)}
+        fields = {}
+        for stmt in methods["_mx_assign_refs"].body:
+            if isinstance(stmt, ast.Pass):
+                continue
+            target = _attribute_path(stmt.targets[0]) if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 else ()
+            if len(target) != 2 or target[0] != "_self" or target[1].startswith("_") or target[1] in fields:
+                raise ValueError("unsupported export reference assignment")
+            name, value = target[1], stmt.value
+            attr = _attribute_path(value)
+            if isinstance(value, ast.Constant) and type(value.value) in (bool, int, float, str, type(None)):
+                fields[name] = ("type", type(value.value).__name__)
+            elif (isinstance(value, ast.Call) and _attribute_path(value.func) == ("_mx_sys", "import_module")
+                  and not value.keywords and len(value.args) == 1 and isinstance(value.args[0], ast.Constant)
+                  and type(value.args[0].value) is str):
+                fields[name] = ("module", value.args[0].value)
+            elif len(attr) == 3 and attr[:2] == ("_self", "_parent"):
+                fields[name] = ("owner", attr[2])
+                pending.append(attr[2])
+            else:
+                raise ValueError("unsupported export reference value")
+        copies = {}
+        for stmt in methods["_mx_copy_refs"].body:
+            if isinstance(stmt, ast.Pass):
+                continue
+            if not isinstance(stmt, ast.Assign) or len(stmt.targets) != 1:
+                raise ValueError("unsupported export reference copy")
+            target = _attribute_path(stmt.targets[0])
+            if len(target) != 2 or target[0] != "_self" or target[1] in copies:
+                raise ValueError("unsupported export reference copy")
+            name = target[1]
+            if isinstance(stmt.value, ast.IfExp):
+                attr = _attribute_path(stmt.value.body)
+                if len(attr) != 3 or fields.get(name) != ("owner", attr[-1]):
+                    raise ValueError("inconsistent relative export reference")
+                expression = f"_self._parent.{attr[-1]} if base.{name}._mx_is_in(base_root) else base.{name}"
+            else:
+                expression = f"base.{name}"
+            if ast.dump(stmt.value) != ast.dump(ast.parse(expression, mode="eval").body):
+                raise ValueError("unsupported export reference copy")
+            copies[name] = None
+        if copies.keys() != fields.keys():
+            raise ValueError("incomplete export reference copies")
+        owners[space] = fields
+    return owners
+
+
 @dataclass(frozen=True)
 class ReportBuild:
     generated: str
@@ -93,13 +157,18 @@ class ReportBuild:
         return _sources(original) == expected and (copied is None or _sources(copied) == expected)
 
     def stage(self, path):
+        from ._table_binding import _TABLE_MODULE
+
         key = sha256((self.generated + json.dumps(self.metadata, sort_keys=True)).encode()).hexdigest()
         directory = path.parent / (path.name + "_loops")
         directory.mkdir(exist_ok=True)
-        source = directory / ("_mx_table_" + key[:16] + ".py")
-        source.write_text(self.generated + f"\n_mx_table_id = {key!r}\n", encoding="utf-8")
-        manifest = dict(self.metadata, module=source.stem, build_id=key)
-        (directory / "report.json").write_text(json.dumps(manifest), encoding="utf-8")
+        source = directory / (_TABLE_MODULE + ".py")
+        manifest = json.dumps(dict(self.metadata, module=_TABLE_MODULE, build_id=key),
+                              sort_keys=True, allow_nan=False).encode("utf-8")
+        fingerprint = sha256(manifest).hexdigest()
+        source.write_text(self.generated + f"\ndef _mx_table_contract():\n    return {fingerprint!r}\n",
+                          encoding="utf-8")
+        (directory / "report.json").write_bytes(manifest)
         return source.relative_to(path.parent)
 
 
@@ -120,7 +189,8 @@ def inspect_report(plan, path, sources):
         exporter = Path(find_spec("modelx").origin).parent / "export" / "_mx_sys.py"
         if exporter.read_text(encoding="utf-8") != (path / "_mx_sys.py").read_text(encoding="utf-8"):
             raise ValueError("unrecognized export runtime")
-        cls = next(node for node in ast.parse(sources[cell.site.module]).body
+        tree = ast.parse(sources[cell.site.module])
+        cls = next(node for node in tree.body
                    if isinstance(node, ast.ClassDef) and node.name == cell.site.cls)
         methods = {fn.name: fn for fn in cls.body if isinstance(fn, ast.FunctionDef)}
         release = ast.parse("""\
@@ -130,6 +200,7 @@ def __delitem__(_self, item):
         if ast.dump(methods[release.name]) != ast.dump(release):
             raise ValueError("unrecognized item release")
         dictionaries, flags = _check_boot(methods, space)
+        owner_refs = _reference_graph(tree, space)
     except (OSError, KeyError, StopIteration, SyntaxError, ValueError) as exc:
         raise Unsupported("report_factory_abi", root.target, site=cell.site) from exc
 
@@ -140,7 +211,7 @@ def __delitem__(_self, item):
         inputs=[(item.path, item.dtype) for item in plan.inputs],
         refs=[guard.args for guard in plan.guards if guard.kind == "reference"],
         thunks=[thunk.path for thunk in plan.thunks], sources=identity,
-        cold_dicts=dictionaries, cold_flags=flags,
+        cold_dicts=dictionaries, cold_flags=flags, owner_refs=owner_refs,
     )
     from ._emit_table import emit_table
 

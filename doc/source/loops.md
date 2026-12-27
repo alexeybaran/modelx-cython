@@ -97,6 +97,12 @@ removed or replaced ItemSpace, and a book factory with outstanding items
 are rejected before policy calculations. Public Data methods keep their
 ordinary behavior, including their caches.
 
+Each call verifies the native module, report metadata, and Python export
+used to build it. References on the prepared Space and its reachable
+exported owners must retain their original primitive types or bindings.
+Only references used as fixed values by the plan must retain the same
+value.
+
 ## Optional dependency
 
 `pip install "modelx-cython[loops]"` adds islpy 2026.2.2 as a build-time
