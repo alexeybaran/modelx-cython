@@ -1,0 +1,118 @@
+"""Private, immutable hand-off from the loop planner to the emitter."""
+
+from dataclasses import dataclass
+from typing import Optional, Tuple
+
+
+@dataclass(frozen=True)
+class Site:
+    module: str
+    cls: str
+    cell: str
+    key: tuple
+    line: int
+    column: int = 0
+
+
+class Unsupported(Exception):
+    """The selected request cannot be lowered before execution."""
+
+    def __init__(self, reason, target, key=(), site=None):
+        self.reason = reason
+        self.target = target
+        self.key = key
+        self.site = site
+        super().__init__(f"{reason}: {target} {key!r} at {site!r}")
+
+
+@dataclass(frozen=True)
+class Expr:
+    tag: str
+    type: str
+    args: tuple
+    site: Site
+
+
+@dataclass(frozen=True)
+class Stmt:
+    tag: str
+    args: tuple
+    site: Site
+
+
+@dataclass(frozen=True)
+class Input:
+    id: int
+    kind: str
+    dtype: str
+    shape: Tuple[int, ...]
+    owner: str
+
+
+@dataclass(frozen=True)
+class Storage:
+    kind: str
+    slots: int
+
+
+@dataclass(frozen=True)
+class Cell:
+    id: int
+    axes: Tuple[str, ...]
+    type: str
+    body: Tuple[Stmt, ...]
+    storage: Storage
+    site: Site
+
+
+@dataclass(frozen=True)
+class Root:
+    target: str
+    cell: int
+
+
+@dataclass(frozen=True)
+class Guard:
+    kind: str
+    args: tuple
+    site: Site
+
+
+@dataclass(frozen=True)
+class Output:
+    cell: int
+    read: Optional[Expr]
+    key: tuple
+    shape: Tuple[int, ...]
+    reduction: str
+
+
+@dataclass(frozen=True)
+class Plan:
+    roots: Tuple[Root, ...]
+    inputs: Tuple[Input, ...]
+    cells: Tuple[Cell, ...]
+    control: Tuple[Stmt, ...]
+    guards: Tuple[Guard, ...]
+    outputs: Tuple[Output, ...]
+
+# Expr arguments:
+# const(value), param(position), local(name), cur/hist(cell_id, indices),
+# index(input_id, indices), select(test, then, otherwise), op(operator, *values).
+# Scalar types are bool, i64 and f64. A bare index retains source array
+# semantics until float conversion or a typed Cell return.
+# Operators: +, -, *, /, float, ==, !=, <, <=, >, >=, and, or, not.
+#
+# Stmt arguments:
+# let(name, value), if(test, then, otherwise), return(value),
+# range(name, start, stop, step, body), call(cell_id, indices).
+# Names for locals/iterators are strings scoped to the current body.
+# Expr/Stmt branches and indices are tuples and the range bounds are Exprs.
+#
+# The root's sole indexed read is identified by Output.read. At this read,
+# run control on a scratch cursor, initially zero, through its outer range.
+# Increment the cursor after each complete outer iteration. In control,
+# param(0) is the original requested index and param(1) is the cursor.
+# Guard('domain', (cell_id, start, stop), site) gives exact visited keys.
+# Input.kind='array' denotes a direct reference slot named by owner, with
+# shape describing the minimum admitted lengths checked before execution.
