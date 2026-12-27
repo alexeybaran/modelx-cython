@@ -11,6 +11,7 @@ class _Request(_NamedTuple):
     mode: str
     route: str
     reason: str
+    selected: int = 0
 
     def explain(self):
         return {
@@ -18,7 +19,7 @@ class _Request(_NamedTuple):
             "targets": list(self.targets),
             "route": self.route,
             "reason": self.reason,
-            "selected": 0,
+            "selected": self.selected,
             "total": len(self.targets),
         }
 
@@ -50,11 +51,19 @@ def _request_from_spec(block):
 
 
 class _Query:
-    __slots__ = ("_host", "_request")
+    __slots__ = ("_host", "_request", "_entry")
 
     def __init__(self, host, request):
         self._host = host
         self._request = request
+        self._entry = None
+        if request.mode == "require":
+            from ._binding import find
+
+            self._entry = find(host, request.targets)
+            if self._entry is not None:
+                self._request = request._replace(
+                    route="kernel", reason="native_kernel", selected=len(request.targets))
 
     def explain(self):
         """Return a fresh description of the route and selected root count."""
@@ -63,6 +72,9 @@ class _Query:
     def run(self):
         """Call the roots in order and return their values by target name."""
         request = self._request
+        if self._entry is not None:
+            bound = self._entry.bind(self._host)
+            return {request.targets[0]: self._entry.run(bound)}
         if request.route == "reject":
             raise RuntimeError(f"loops: {request.reason} for {request.targets[0]!r}")
 
@@ -81,6 +93,7 @@ def prepare(host, *, targets, mode="auto"):
     Pass a nonempty list of unique dotted names. The returned query describes
     its route with ``explain()`` and resolves the names only when ``run()``
     is called. ``off`` and ``auto`` use the host when no qualified kernel is
-    available. ``require`` raises on ``run()`` if the request cannot use one.
+    available. ``require`` binds the native root on ``run()`` and raises if
+    the requested host, target or inputs cannot use it.
     """
     return _Query(host, _make_request(targets, mode))

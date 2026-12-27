@@ -60,10 +60,13 @@ import marshal
 import sys
 
 try:
-    spec = ast.literal_eval(sys.stdin.buffer.read().decode("utf-8"))
+    source = sys.stdin.buffer.read().decode("utf-8")
+    spec = ast.literal_eval(source)
 except (SyntaxError, ValueError, TypeError):
     spec = None
 block = (spec["loops"],) if isinstance(spec, dict) and "loops" in spec else ()
+if block and isinstance(block[0], dict) and block[0].get("mode") == "require":
+    block += (spec, source)
 sys.stdout.buffer.write(marshal.dumps(block))
 """
 
@@ -229,10 +232,10 @@ def _loop_block(spec):
 def _read_early_loop_block(spec_path):
     try:
         if not spec_path.is_file():
-            return _NO_LOOP_BLOCK
+            return _NO_LOOP_BLOCK, None, None
         source = spec_path.read_text(encoding="utf-8")
     except (OSError, ValueError):
-        return _NO_LOOP_BLOCK
+        return _NO_LOOP_BLOCK, None, None
 
     # Keep parser warnings at the regular read after the sample and isolate
     # warning filters from the caller. Only the trusted child emits the payload.
@@ -244,9 +247,40 @@ def _read_early_loop_block(spec_path):
     if result.returncode:
         raise ValueError(f"parser exited with status {result.returncode}")
     block = marshal.loads(result.stdout)
-    if not isinstance(block, tuple) or len(block) > 1:
+    if not isinstance(block, tuple) or len(block) not in (0, 1, 3):
         raise ValueError("unexpected parser response")
-    return block[0] if block else _NO_LOOP_BLOCK
+    if len(block) == 3:
+        return block
+    return (block[0] if block else _NO_LOOP_BLOCK), None, None
+
+
+def _read_loop_sources(path, model_name):
+    return {
+        model_name + name[len(path.name):]: source.read_text(encoding="utf-8")
+        for name, source in iter_module_files(path)
+    }
+
+
+def _finalize_modules(module_infos):
+    """Resolve U0 types and calling conventions before code generation."""
+    pairs = [(info.visitor, info) for info in module_infos.values()]
+    apply_verdicts(pairs, analyze_usage(pairs))
+
+    # C-level calls are positional-only. Keep keyword-called methods in Python.
+    kwarg_names = set().union(*(visitor.kwarg_called_names for visitor, _ in pairs))
+    for module in module_infos.values():
+        for cls_info in module.classes.values():
+            for cells in cls_info.cells.values():
+                if cells.name in kwarg_names:
+                    cells.called_with_kwargs = True
+                    _logger.info(
+                        f"{cells.method_fqname} stays a Python method because "
+                        "a call with keyword arguments matches its name")
+
+    resolver = build_resolver(module_infos)
+    cells_kinds, ref_kinds = build_kind_maps(module_infos)
+    demote_rebound_params(module_infos, resolver, cells_kinds, ref_kinds)
+    return resolver, cells_kinds, ref_kinds
 
 
 def main_handler(args: argparse.Namespace, stdout: IO[str], stderr: IO[str]) -> int:
@@ -320,10 +354,11 @@ def main_handler(args: argparse.Namespace, stdout: IO[str], stderr: IO[str]) -> 
     setup_file = pathlib.Path(args.setup) if args.setup else work_dir / "setup.py"
 
     if not args.compile_only:
+        loop_build = None
         if not args.no_spec:
             spec_path = pathlib.Path(args.spec)
             try:
-                early_block = _read_early_loop_block(spec_path)
+                early_block, early_spec, early_text = _read_early_loop_block(spec_path)
             except (OSError, subprocess.SubprocessError, ValueError, EOFError, TypeError) as exc:
                 print(f"loops: could not check the static spec: {exc}", file=stderr)
                 return 1
@@ -335,10 +370,26 @@ def main_handler(args: argparse.Namespace, stdout: IO[str], stderr: IO[str]) -> 
                 except ValueError as exc:
                     print(f"loops: {exc}", file=stderr)
                     return 1
+                if request.mode == "require":
+                    # The optional planner is available from Python 3.10.
+                    if sys.version_info < (3, 10):
+                        print(f"loops: {request.explain()}", file=stderr)
+                        return 1
+                    from modelx_cython.loops._ir import Unsupported
+                    from modelx_cython.loops._translate import preflight
+
+                    sources = _read_loop_sources(orig_path, model_name)
+                    try:
+                        loop_build = preflight(sources, request.targets, early_spec, _finalize_modules)
+                    except Unsupported as exc:
+                        print(f"loops: {request._replace(reason=exc.reason).explain()}", file=stderr)
+                        if exc.reason != "no_qualified_kernel":
+                            print(f"loops: {exc}", file=stderr)
+                        return 1
+                    request = request._replace(route="kernel", reason="native_kernel",
+                                               selected=len(request.targets))
                 if request.mode != "off":
                     print(f"loops: {request.explain()}", file=stderr)
-                if request.route == "reject":
-                    return 1
 
         increment_backups(model_path)
         shutil.copytree(orig_path, model_path)
@@ -349,12 +400,23 @@ def main_handler(args: argparse.Namespace, stdout: IO[str], stderr: IO[str]) -> 
             d = {}
         else:
             try:
-                d = ast.literal_eval(spec_path.read_text(encoding="utf-8"))
+                spec_text = spec_path.read_text(encoding="utf-8")
+                d = ast.literal_eval(spec_text)
             except FileNotFoundError as e:
                 raise FileNotFoundError(f"{e}. Add '--no-spec' to omit the spec file.") from e
             if _loop_block(d) != early_block:
                 print("loops: the declaration must be defined before the sample and preserved by it",
                       file=stderr)
+                return 1
+        if loop_build is not None:
+            if (spec_text != early_text or _read_loop_sources(orig_path, model_name) != sources
+                    or _read_loop_sources(model_path, model_name) != sources):
+                print("loops: the sample changed the admitted source or spec", file=stderr)
+                return 1
+            try:
+                loop_build.apply_static_types(logger)
+            except Unsupported as exc:
+                print(f"loops: {exc}", file=stderr)
                 return 1
 
         spec = TransSpec(d)
@@ -396,41 +458,30 @@ def main_handler(args: argparse.Namespace, stdout: IO[str], stderr: IO[str]) -> 
                 m, source, visitor, module_info,
                 abs_src_path, rel_src_path, abs_pxd_path, abs_init_path))
 
-        # Phase 2: classify cross-module usage of array-returning cells
-        # so that get_rettype_expr can fall back to object where needed.
-        pairs = [(u.visitor, u.module_info) for u in units]
-        apply_verdicts(pairs, analyze_usage(pairs))
-
-        # Cells called with keyword arguments anywhere in the model must
-        # keep plain Python public methods: Cython C-level calls are
-        # positional-only.
-        kwarg_names = set().union(
-            *(u.visitor.kwarg_called_names for u in units))
-        for u in units:
-            for cls_info in u.module_info.classes.values():
-                for cells in cls_info.cells.values():
-                    if cells.name in kwarg_names:
-                        cells.called_with_kwargs = True
-                        _logger.info(
-                            f"{cells.method_fqname} stays a Python method because "
-                            "a call with keyword arguments matches its name")
-
-        # Every cells return type is final by now, so the operands of a
-        # '**' can be typed: see modelx_cython.powers.  So can the values
-        # a formula binds to its parameters: a parameter bound to a value
-        # not provably of its C type is typed object in the formula.
+        # Phase 2: finalize U0 type, signature and cache decisions.
         module_infos = {u.module_info.fqname: u.module_info for u in units}
-        resolver = build_resolver(module_infos)
-        cells_kinds, ref_kinds = build_kind_maps(module_infos)
-        demote_rebound_params(module_infos, resolver, cells_kinds, ref_kinds)
+        resolver, cells_kinds, ref_kinds = _finalize_modules(module_infos)
+        if loop_build is not None:
+            try:
+                loop_build.check_abi(module_infos)
+            except Unsupported as exc:
+                print(f"loops: {exc}", file=stderr)
+                return 1
 
         # Phase 3: transform and write out
         for u in units:
+            loop_parts = {}
+            if loop_build is not None:
+                loop_parts = {
+                    "loop_formulas": loop_build.fragments.formulas,
+                    "loop_module": loop_build.fragments.modules.get(u.fqname, ""),
+                }
             trans = ModuleTransformer(
                 u.source, u.module_info,
                 resolver=resolver,
                 cells_kinds=cells_kinds,
                 ref_kinds=ref_kinds,
+                **loop_parts,
             )
             pxd = PXDGenerator(u.module_info)
 

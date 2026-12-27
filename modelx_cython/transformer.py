@@ -44,7 +44,7 @@ alias ``_mx_cy`` (for example ``@_mx_cy.cclass`` for
 injects as ``import cython as _mx_cy``.
 """
 
-from typing import Union, Sequence, Mapping
+from typing import Union, Sequence, Mapping, NamedTuple
 try:
     from types import NoneType
 except ImportError: # Python -3.9
@@ -83,6 +83,42 @@ from modelx_cython.consts import (
 )
 
 from modelx_cython.typedefs import CY_FLAG_T, CY_FLAG_T_P
+
+
+def _cache_publish(value, flag, result, locked):
+    store = f"{flag} = True"
+    if locked:
+        store = f"{MX_SYS_MOD}._mx_store_flag({CY_MOD}.address({flag}), True)"
+    return f"{value} = {result}\n{store}\n"
+
+
+class _ArrayCacheParts(NamedTuple):
+    bounds: str
+    has: str
+    value: str
+    locked: bool
+
+    @property
+    def load(self):
+        if self.locked:
+            return f"{MX_SYS_MOD}._mx_load_flag({CY_MOD}.address({self.has}))"
+        return self.has
+
+    def publish(self, result):
+        return _cache_publish(self.value, self.has, result, self.locked)
+
+
+def array_cache_parts(cells, indices, *, receiver=MX_SELF):
+    """Use the same bounded cache fields and publication in U0 and loops."""
+    sizes = cells.parent.cells_arg_sizes[tuple(cells.params)]
+    if len(indices) != len(sizes):
+        raise ValueError(f"incorrect cache rank for {cells.method_fqname}")
+    key = "".join(f"[{index}]" for index in indices)
+    bounds = " and ".join(f"(0 <= {index} < {size})"
+                          for index, size in zip(indices, sizes))
+    return _ArrayCacheParts(bounds, f"{receiver}.{HAS_PREF}{cells.name}{key}",
+                            f"{receiver}.{VAR_PREF}{cells.name}{key}", cells.is_locked)
+
 
 class PXDGenerator:
     """Generate a Cython ``.pxd`` declaration file for a model module.
@@ -491,6 +527,8 @@ class ModuleTransformer(m.MatcherDecoratableTransformer, ParentScopeAddin):
         resolver=None,
         cells_kinds=None,
         ref_kinds=None,
+        loop_formulas=None,
+        loop_module="",
     ) -> None:
         """Parse ``source`` and record the module info and package.
 
@@ -507,6 +545,8 @@ class ModuleTransformer(m.MatcherDecoratableTransformer, ParentScopeAddin):
         self._resolver = resolver
         self._cells_kinds = cells_kinds or {}
         self._ref_kinds = ref_kinds or {}
+        self._loop_formulas = loop_formulas or {}
+        self._loop_module = loop_module
 
     def _rewrite_powers(self, node, cls_info, cells):
         """Rewrite the provably real ``**`` of one formula body.
@@ -540,6 +580,10 @@ class ModuleTransformer(m.MatcherDecoratableTransformer, ParentScopeAddin):
                 f"from cython.cimports.{parent} import {child}",
                 config=updated_node.config_for_parsing,
             ))
+        suffix = ()
+        if self._loop_module:
+            suffix = cst.parse_module(
+                self._loop_module, config=updated_node.config_for_parsing).body
 
         return updated_node.with_changes(
             body=(
@@ -552,6 +596,7 @@ class ModuleTransformer(m.MatcherDecoratableTransformer, ParentScopeAddin):
                     f"import cython as {CY_MOD}", config=updated_node.config_for_parsing
                 ),
                 *updated_node.body,
+                *suffix,
             )
         )
 
@@ -855,6 +900,12 @@ class ModuleTransformer(m.MatcherDecoratableTransformer, ParentScopeAddin):
 
                 updated_node = self._rewrite_powers(
                     updated_node, cls_info, cells)
+                prefix = self._loop_formulas.get((self.module.fqname, cls_name, meth_name))
+                if prefix:
+                    config = self._module_node.config_for_parsing
+                    body = cst.ensure_type(updated_node.body, cst.IndentedBlock)
+                    updated_node = updated_node.with_changes(body=body.with_changes(
+                        body=(*cst.parse_module(prefix, config=config).body, *body.body)))
 
                 decorators = [
                     cst.Decorator(
@@ -970,34 +1021,24 @@ class ModuleTransformer(m.MatcherDecoratableTransformer, ParentScopeAddin):
                     if cells.has_typeinfo() and cells.is_arrayable():
 
                         # Construct indented_block to replace the original one
-                        c_idx_expr = ''.join([f"[{p}]" for p in cells.params])
                         param_expr = f"{', '.join([p for p in cells.params])}"
-
-                        has_expr = f"{MX_SELF}.{HAS_PREF}{meth_name}{c_idx_expr}"
-                        v_expr = f"{MX_SELF}.{VAR_PREF}{meth_name}{c_idx_expr}"
                         f_expr = f"{MX_SELF}.{FORMULA_PREF}{meth_name}({param_expr})"
-
-                        args = tuple(cells.params)
-                        size = cls_info.cells_arg_sizes[args]
-
-                        idx_range = " and ".join(
-                            [f"(0 <= {p} < {i})" for p, i in zip(args, size)])
+                        cache = array_cache_parts(cells, cells.params)
 
                         if cells.is_locked:
                             cache_body = self._locked_body(
-                                has_expr, v_expr, f_expr, indent=4)
+                                cache.has, cache.value, f_expr, indent=4)
                         else:
                             cache_body = textwrap.dedent(f"""\
-                                if {has_expr}:
-                                    return {v_expr}
+                                if {cache.load}:
+                                    return {cache.value}
                                 else:
                                     {MX_VAL} = {f_expr}
-                                    {v_expr} = {MX_VAL}
-                                    {has_expr} = True
-                                    return {MX_VAL}
                                 """)
+                            cache_body += textwrap.indent(cache.publish(MX_VAL), " " * 4)
+                            cache_body += f"    return {MX_VAL}\n"
                         if_stmt = (
-                            f"if {idx_range}:\n"
+                            f"if {cache.bounds}:\n"
                             + textwrap.indent(cache_body, " " * 4)
                             + "else:\n"
                             + '    raise IndexError("array index out of range")\n')
@@ -1067,7 +1108,6 @@ class ModuleTransformer(m.MatcherDecoratableTransformer, ParentScopeAddin):
         Returns the statements as source, indented by ``indent`` spaces.
         """
         load = f"{MX_SYS_MOD}._mx_load_flag({CY_MOD}.address({has_expr}))"
-        store = f"{MX_SYS_MOD}._mx_store_flag({CY_MOD}.address({has_expr}), True)"
         body = textwrap.dedent(f"""\
             if {load}:
                 return {v_expr}
@@ -1075,10 +1115,9 @@ class ModuleTransformer(m.MatcherDecoratableTransformer, ParentScopeAddin):
                 if {has_expr}:
                     return {v_expr}
                 {MX_VAL} = {f_expr}
-                {v_expr} = {MX_VAL}
-                {store}
-                return {MX_VAL}
             """)
+        body += textwrap.indent(_cache_publish(v_expr, has_expr, MX_VAL, True), " " * 4)
+        body += f"    return {MX_VAL}\n"
         return textwrap.indent(body, " " * indent)
 
     def _add_dict_assign(self, meth_name: str, updated_node) -> cst.IndentedBlock:
