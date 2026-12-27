@@ -665,8 +665,8 @@ def _mx_assign_params(_mx_space, {p}):
                 raise
             raise Unsupported("missing_islpy", self.target, site=length.site) from exc
         try:
-            warm, cells, inputs, thunks = verify(self, tuple(control), outputs)
-            guards.extend(warm)
+            proved, cells, inputs, thunks = verify(self, tuple(control), outputs)
+            guards.extend(proved)
         except isl.Error as exc:
             raise Unsupported("report_isl_proof", self.target, site=length.site) from exc
         head = Cell(0, (), "table", (), Storage("table", 0), root.site(self.defs[self.root]))

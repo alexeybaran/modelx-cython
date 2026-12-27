@@ -437,6 +437,133 @@ def _minimum_offsets(active, lag, outputs, roles):
     return offsets
 
 
+def _read_map(reads, consumer, producer, site, *, certain=False):
+    result = None
+    for read, relation in reads[consumer, producer, site]:
+        if not certain or read.path.certain:
+            result = relation if result is None else result.union(relation)
+    return result
+
+
+def _is_key(expression, tag, value):
+    return expression.tag == tag and expression.args == (value,)
+
+
+def _arithmetic_keys(keys):
+    return all(node.tag in ("param", "const", "box", "narrow") or
+               node.tag == "op" and node.args[0] in ("+", "-") for node in _tree(keys))
+
+
+def _dense_walk(cell, cells, roles, domains, reads):
+    walk = cell.walk
+    if walk is None or cell.type != "f64" or len(cell.axes) != 2 or roles.get(cell.id) != 0:
+        return None
+    if walk.live or len(walk.resume) != 1 or walk.resume[0].tag != "return":
+        return None
+    product, = walk.resume[0].args
+    if product.tag != "op" or product.type != "f64" or product.args[0] != "*" or len(product.args) != 3:
+        return None
+    _, previous, weight = product.args
+    if not _is_key(previous, "local", walk.result) or weight.tag != "hist" or weight.type != "f64":
+        return None
+    weight_id, weight_keys = weight.args
+    if len(cells[weight_id].axes) != 1 or not _arithmetic_keys(weight_keys):
+        return None
+    *prefix, recur = cell.body
+    if recur.tag != "recur" or not _arithmetic_keys(recur.args[0]):
+        return None
+    # Reaching recur bypasses every early return. Its remaining work is a
+    # fixed sequence of cached scalar reads and total comparisons.
+    prefix_reads = []
+    for branch in prefix:
+        if branch.tag != "if" or branch.args[2] or not branch.args[1] or branch.args[1][-1].tag != "return":
+            return None
+        for node in _tree(branch.args[0]):
+            if node.tag == "hist":
+                _, keys = node.args
+                if keys and (len(keys) != 1 or not _is_key(keys[0], "param", 0)):
+                    return None
+                prefix_reads.append(node)
+            elif node.tag not in ("const", "param") and not (
+                    node.tag == "op" and node.args[0] in (*_COMPARE, "and", "or", "not", "chain")):
+                return None
+
+    ident = cell.id
+    recursive = _read_map(reads, ident, ident, recur.site)
+    certain = _read_map(reads, ident, ident, recur.site, certain=True)
+    if certain is None or not certain.is_equal(recursive):
+        return None
+    delta = recursive.deltas()
+    shift = delta.plain_get_val_if_fixed(isl.dim_type.set, 1)
+    if not shift.is_int() or not shift.is_neg():
+        return None
+    diagonal = isl.Set(f"{{ c{ident}[d, j] : d = -1 and j = {shift} }}")
+    if not delta.is_subset(diagonal):
+        return None
+    recurrence = recursive.domain()
+    later = isl.Map(f"{{ c{ident}[t, j] -> c{ident}[u, k] : u = t and k > j }}")
+    if not later.intersect_domain(recurrence).range().intersect(domains[ident]).is_subset(recurrence):
+        return None
+    weights = _read_map(reads, ident, weight_id, weight.site)
+    shifted = isl.Map(f"{{ c{ident}[t, j] -> c{weight_id}[k] : k = j + ({shift}) }}")
+    if weights is None or not weights.is_equal(shifted.intersect_domain(recurrence)):
+        return None
+    for read in prefix_reads:
+        relation = _read_map(reads, ident, read.args[0], read.site, certain=True)
+        if relation is None or not recurrence.is_subset(relation.domain()):
+            return None
+    return Guard("dense_walk", (ident, weight_id, shift.to_python(), tuple(prefix_reads)), recur.site)
+
+
+def _fold_weights(body, amount, iterator, cells):
+    for expression in _tree(body):
+        if not isinstance(expression, Expr) or expression.tag != "op" or expression.args[0] != "*":
+            continue
+        _, left, right = expression.args
+        for value, weight in ((left, right), (right, left)):
+            if not _is_key(value, "local", amount) or weight.tag != "hist" or weight.type != "f64":
+                continue
+            ident, keys = weight.args
+            if len(cells[ident].axes) == len(keys) == 1 and _is_key(keys[0], "local", iterator):
+                yield ident, weight.site
+
+
+def _dense_folds(cells, roles, domains, active, lags, outputs, first):
+    reads = defaultdict(list)
+    for read, relation, _ in active:
+        reads[read.consumer, read.producer, read.site].append((read, relation))
+    cells = {cell.id: cell for cell in cells}
+    walks = {cell.id: guard for cell in cells.values()
+             if (guard := _dense_walk(cell, cells, roles, domains, reads)) is not None}
+    # The first column completes all earlier rows before the current row
+    # starts. Later columns run only after the entire first column completes.
+    offsets = _minimum_offsets(active, lags, outputs[:1], roles)
+    folds, used = [], {}
+    for consumer, cell in cells.items():
+        if roles.get(consumer) != 0 or len(cell.axes) != 1:
+            continue
+        for statement in cell.body:
+            if statement.tag != "range":
+                continue
+            iterator, _, _, step, body = statement.args
+            if not _is_key(step, "const", 1) or not body or body[0].tag != "let":
+                continue
+            amount, read = body[0].args
+            if read.tag != "hist" or read.args[0] not in walks:
+                continue
+            walk_id, (row, column) = read.args
+            if not _is_key(row, "param", 0) or not _is_key(column, "local", iterator):
+                continue
+            relation = _read_map(reads, consumer, walk_id, read.site)
+            if relation is None or not relation.range().is_subset(first[walk_id]):
+                continue
+            mode = "build" if offsets.get(consumer) == 0 else "ready"
+            weights = tuple(_fold_weights(body[1:], amount, iterator, cells))
+            folds.append(Guard("dense_fold", (consumer, walk_id, mode, read.site, weights), statement.site))
+            used[walk_id] = walks[walk_id]
+    return (*used.values(), *folds)
+
+
 def _outside(values):
     return _or([f"({value}) < {-2 ** 63} or ({value}) >= {2 ** 63}" for value in values])
 
@@ -651,4 +778,6 @@ def verify(report, control, outputs):
     _phase_order(analysis.cells, cold, analysis.fail, "unproved_report_call_depth")
     guards = tuple(Guard("warm_read", (consumer, producer), site)
                    for (consumer, producer, site), warm in certified.items() if warm)
-    return (guards, *_Widths(analysis, relations, domains, horizon_id).materialize(outputs))
+    cells, inputs, thunks = _Widths(analysis, relations, domains, horizon_id).materialize(outputs)
+    guards += _dense_folds(cells, roles, domains, active, lags, outputs, first)
+    return guards, cells, inputs, thunks

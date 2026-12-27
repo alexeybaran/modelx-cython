@@ -13,7 +13,7 @@ def source(tmp_path_factory):
     return _export_source(tmp_path_factory)
 
 
-def _export_source(tmp_path_factory, *, decay=None, initial=None):
+def _export_source(tmp_path_factory, *, decay=None, initial=None, dense=False):
     pytest.importorskip("islpy")
     pd = pytest.importorskip("pandas")
     model = mx.new_model("TablePlanSource")
@@ -33,6 +33,16 @@ def _export_source(tmp_path_factory, *, decay=None, initial=None):
         roll.pd = pd
         roll.owner = data
         roll.balance = 2 ** 80
+        if dense:
+            roll.new_cells(formula="def weight(age):\n    return 0.5\n")
+            roll.new_cells(formula=
+                           "def weighted(month):\n"
+                           "    value = 0.0\n"
+                           "    for age in range(1, width(month) + 1):\n"
+                           "        amount = cohort(month, age)\n"
+                           "        if amount != 0.0:\n"
+                           "            value = value + amount * weight(age)\n"
+                           "    return value\n")
         for code in (
             "def model_item():\n    return owner.roster().iloc[physical]\n",
             "def extent():\n    return 5\n",
@@ -78,6 +88,13 @@ def _export_source(tmp_path_factory, *, decay=None, initial=None):
                 code = code.replace("return (1.0 - min(indexed(month), 1.0)) ** 0.5", decay)
             if initial is not None and code.startswith("def sum_count("):
                 code = code.replace("value = 0.0", f"value = {initial}")
+            if dense and code.startswith("def cohort("):
+                code = code.replace("month == 0", "month < entry()")
+                code = code.replace("* 0.5", "* weight(age - 1)")
+                roll.new_cells(formula="def entry():\n    return 1\n")
+            if dense and code.startswith("def results("):
+                code = code.replace("'Cumulative':", "'Weighted': [weighted(month) for month in coords],\n"
+                                    "         'Cumulative':")
             roll.new_cells(formula=code)
         model.export(path)
         return (path / "_mx_classes.py").read_text(encoding="utf-8")
@@ -86,7 +103,8 @@ def _export_source(tmp_path_factory, *, decay=None, initial=None):
 
 
 def _plan(source, *, width=5, months=5):
-    specs = {"spaces": {"Engine": {"cells_param_size": {"month": months, ("month", "age"): (months, width)}}}}
+    sizes = {"month": months, "age": width, ("month", "age"): (months, width)}
+    specs = {"spaces": {"Engine": {"cells_param_size": sizes}}}
     return plan({"TablePlanSource._mx_classes": source}, ("Engine.results",), specs)
 
 
@@ -101,6 +119,36 @@ def test_renamed_export_has_two_native_walks_and_ordered_columns(source):
     assert [s.tag for s in result.control] == ["let", "range", "range"]
     assert {cell.site.cell for cell in result.cells if cell.walk is not None} == {"cohort", "reserve"}
     assert [value.path for value in result.thunks] == [("extent",)]
+
+
+@pytest.fixture(scope="module")
+def dense_source(tmp_path_factory):
+    return _export_source(tmp_path_factory, dense=True)
+
+
+def test_dense_fold_shares_first_column_history(dense_source):
+    result = _plan(dense_source)
+    names = {cell.id: cell.site.cell for cell in result.cells}
+    walk, = [guard for guard in result.guards if guard.kind == "dense_walk"]
+    walk_id, weight_id, shift, prefix = walk.args
+    assert (names[walk_id], names[weight_id], shift) == ("cohort", "weight", -1)
+    assert [(names[read.args[0]], read.args[1]) for read in prefix] == [("entry", ())]
+    folds = [guard.args for guard in result.guards if guard.kind == "dense_fold"]
+    assert [(names[consumer], walk_id == producer, phase, tuple(names[i] for i, _ in weights))
+            for consumer, producer, phase, _, weights in folds] == [
+        ("sum_count", True, "build", ()), ("weighted", True, "ready", ("weight",)),
+    ]
+
+
+@pytest.mark.parametrize(("before", "after"), [
+    ("or age == 1:", "or age == 1 or age == 3:"),
+    ("or age == 1:", "or (age == 2 and month < _self.entry()) or age == 1:"),
+    ("_self.weight(age - 1)", "_self.weight(age)"),
+])
+def test_unproved_dense_walk_keeps_original_schedule(dense_source, before, after):
+    modified = dense_source.replace(before, after)
+    assert modified != dense_source
+    assert not any(guard.kind.startswith("dense_") for guard in _plan(modified).guards)
 
 
 def test_report_rejects_bad_axis_extent(source):

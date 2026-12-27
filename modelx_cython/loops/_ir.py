@@ -175,3 +175,12 @@ def _tree(*nodes):
 # ValueError from None, evaluating the message only on that path.
 # A Walk prefix can end at recur(indices). Its resume block sees the
 # predecessor value as local(walk.result), plus the frame's keys and live locals.
+# Guard('dense_walk', (cell, weight, shift, prefix_reads), recur_site) certifies
+# a recurrence suffix in each bounded row. At each suffix point the same prefix
+# reads run in source order, then (row-1, col+shift) is multiplied by weight at
+# col+shift. A successful recurrence in the row witnesses the suffix.
+# Guard('dense_fold', (consumer, walk, mode, read_site, weights), range_site)
+# certifies the fold reads (row, iterator) in order. Ready mode can read the
+# already completed row. Build mode must check readiness before reusing data.
+# Each (cell, site) in weights admits an unchecked address, with a cold fallback
+# at the original read site. The fold keeps the original lazy control flow.
