@@ -49,6 +49,7 @@ class _DirectRead:
     slot: str
     ready: str = "False"
     build: object = None
+    build_ready: bool = False
 
 
 @dataclass(frozen=True)
@@ -78,6 +79,10 @@ class _ReportEmitter(_Emitter):
         self.dense_folds = {}
         self.direct_reads = {}
         self.direct_previous = None
+        self.shared_build = {}
+        self.shared_late = {}
+        self.shared_weights = set()
+        self.local_aliases = {}
         for guard in plan.guards:
             if guard.kind == "axis_domain":
                 identifier, bounds, predicate = guard.args
@@ -91,6 +96,21 @@ class _ReportEmitter(_Emitter):
             elif guard.kind == "dense_fold":
                 consumer, *proof = guard.args
                 self.dense_folds[consumer, guard.site] = proof
+        for guard in plan.guards:
+            if guard.kind == "shared_folds":
+                builder, members = guard.args
+                walk, _, _, _ = self.dense_folds[builder, guard.site]
+                group = len(self.shared_build)
+                count = sum(len(member[2]) for member in members)
+                self.shared_build[builder, guard.site] = (group, walk, count, members)
+                self.shared_weights.add(self.dense_walks[walk][0])
+                offset = 0
+                for member in members:
+                    consumer, site, names, weight, test = member
+                    self.shared_late[consumer, site] = group, count, offset, names, weight, test
+                    offset += len(names)
+                    if weight is not None:
+                        self.shared_weights.add(weight.args[0])
         self.prefix = "_mx_h_"
         self.traced = traced
         self.consumer = self.root.cell
@@ -175,14 +195,19 @@ class _ReportEmitter(_Emitter):
     def error(self, body, message, keys=()):
         body.line(f"raise RuntimeError({message!r} + str({_tuple(keys)}))")
 
+    def local(self, name):
+        return self.local_aliases.get(name, _local(name))
+
     def expr(self, body, expression, params, *, root=False):
         tag, args, dtype = expression.tag, expression.args, expression.type
 
         def get(value):
             return self.expr(body, value, params)
 
-        if tag == "local" and self.direct_previous and args[0] == self.direct_previous[0]:
-            return self.direct_previous[1]
+        if tag == "local":
+            if self.direct_previous and args[0] == self.direct_previous[0]:
+                return self.direct_previous[1]
+            return self.local(args[0])
         if tag == "lookup":
             identifier, coordinates = args
             rank = self.arrays.get(identifier)
@@ -233,8 +258,6 @@ class _ReportEmitter(_Emitter):
             return result
         if tag == "input":
             return f"{_CTX}.input_{args[0]}"
-        if tag == "local" and dtype == "pyint":
-            return _local(args[0])
         if tag == "const" and dtype in ("str", "pyint"):
             return repr(args[0])
         if tag in ("box", "narrow"):
@@ -333,9 +356,9 @@ class _ReportEmitter(_Emitter):
                 self.scoped(body, "try:", calculate)
                 self.scoped(body, "except OverflowError:",
                             lambda: body.line(f"raise ValueError({self.expr(body, message, params)}) from None"))
-            elif tag == "let" and args[1].type == "pyint":
+            elif tag == "let":
                 local, value = args
-                name = body.declare(_local(local), "object")
+                name = body.declare(self.local(local), _REPORT_TYPES[value.type])
                 body.line(f"{name} = {self.expr(body, value, params)}")
             elif tag == "range" and (self.consumer, statement.site) in self.dense_folds:
                 self.dense_fold(body, statement, params)
@@ -358,10 +381,23 @@ class _ReportEmitter(_Emitter):
             return body.assign(_TYPES[expression.type], value)
         flag = self.flags_at(memo, direct.slot)
         result = body.temporary(_TYPES[expression.type])
+        if direct.build_ready:
+            self.scoped(body, f"with {_CY}.overflowcheck(False):",
+                        lambda: self.dense_point(body, self.cells[identifier], keys, direct.slot, result, direct.build))
+            return result
         body.line(f"if {direct.ready} or {flag} == 2:")
         body.line(f"    {result} = {value}")
         if direct.build:
+            build = direct.build
+            weight = self.memo[self.dense_walks[identifier][0]]
+            checks = (
+                f"{build.start} <= {keys[1]} < {build.stop}", f"{flag} == 0",
+                f"{self.flags_at(weight, build.weight_slot)} == 2",
+            )
+            body.line(f"elif {' and '.join(checks)}:")
+            body.depth += 1
             self.dense_point(body, self.cells[identifier], keys, direct.slot, result, direct.build)
+            body.depth -= 1
         body.line("else:")
         body.line(f"    {result} = {call}")
         if direct.build:
@@ -376,18 +412,9 @@ class _ReportEmitter(_Emitter):
         body.line(f"    {build.start} = max({build.window_start}, {witness}[1] + 1)")
 
     def dense_point(self, body, cell, keys, slot, result, build):
-        _, column = keys
         weight_id, _, prefix_reads = self.dense_walks[cell.id]
-        weight = self.memo[weight_id]
         memo = self.memo[cell.id]
-        flag = self.flags_at(memo, slot)
-        checks = (
-            f"{build.start} <= {column} < {build.stop}", f"{flag} == 0",
-            f"{self.flags_at(weight, build.weight_slot)} == 2",
-        )
-        body.line(f"elif {' and '.join(checks)}:")
-        body.depth += 1
-        body.line(f"{flag} = 1")
+        body.line(f"{self.flags_at(memo, slot)} = 1")
         previous_consumer, previous_reads = self.consumer, self.direct_reads
         self.consumer = cell.id
         # The witnessed recurrence reached these same memo reads at invariant
@@ -413,7 +440,6 @@ class _ReportEmitter(_Emitter):
         self.finish_cell(body, cell, slot, result, keys)
         self.direct_previous = None
         self.consumer, self.direct_reads = previous_consumer, previous_reads
-        body.depth -= 1
 
     def dense_fold(self, body, statement, params):
         iterator, start, stop, step, statements = statement.args
@@ -462,12 +488,161 @@ class _ReportEmitter(_Emitter):
         for weight_id, site in weights:
             (lo, _), = self.memo[weight_id].bounds
             self.direct_reads[weight_id, site] = _DirectRead(f"{column} - {lo}")
-        self.scoped(body, f"for {column} in range({first}, {last}):",
-                    lambda: self.statements(body, statements, params))
+        shared = self.shared_build.get((self.consumer, statement.site))
+        late = self.shared_late.get((self.consumer, statement.site))
+        if shared and build and all(weight is None or self.memo[weight.args[0]].predicate is None
+                                    for _, _, _, weight, _ in shared[3]):
+            self.shared_fold(body, params, statements, column, index, first, last, (walk_id, read_site), base, shared)
+        else:
+            begin = self.partial_fold(body, params, statements, column, index, first, last, late) if late else first
+            self.scoped(body, f"for {column} in range({begin}, {last}):",
+                        lambda: self.statements(body, statements, params))
         self.direct_reads = old_reads
         body.line(f"{interval}[2 * {index}] = {first}")
         body.line(f"{interval}[2 * {index} + 1] = {last}")
         body.depth -= 1
+
+    def weight_prefix(self, body, identifier, first):
+        memo = self.memo[identifier]
+        (lo, hi), = memo.bounds
+        prefix = f"{_CTX}.shared_weight_{identifier}"
+        end = body.assign(_INT, first)
+        body.line(f"if {lo} <= {first} < {hi}:")
+        body.depth += 1
+        body.line(f"if {prefix}[0] <= {first} <= {prefix}[1]:")
+        body.line(f"    {end} = {prefix}[1]")
+        flag = self.flags_at(memo, f"{end} - {lo}")
+        self.scoped(body, f"with {_CY}.overflowcheck(False):",
+                    lambda: self.scoped(body, f"while {end} < {hi} and {flag} == 2:",
+                                        lambda: body.line(f"{end} += 1")))
+        body.line(f"{prefix}[0] = {first}")
+        body.line(f"{prefix}[1] = {end}")
+        body.depth -= 1
+        return end
+
+    def member_locals(self, body, member):
+        consumer, site, names, _, _ = member
+        cell = self.cells[consumer]
+        init = {}
+        for fold in cell.body:
+            if fold.site == site and fold.tag == "range":
+                break
+            if fold.tag == "let" and fold.args[0] in names:
+                init[fold.args[0]] = fold.args[1]
+        iterator, _, _, _, statements = fold.args
+        aliases = {iterator: body.temporary(_INT)}
+        aliases.update((name, body.temporary(_TYPES["f64"])) for name in names)
+        for stmt in _tree(statements):
+            if isinstance(stmt, Stmt) and stmt.tag == "let":
+                name, value = stmt.args
+                if name not in aliases:
+                    aliases[name] = body.temporary(_TYPES[value.type])
+        for name in names:
+            body.line(f"{aliases[name]} = {self.expr(body, init[name], ())}")
+        return fold, aliases
+
+    def shared_fold(self, body, params, statements, column, row, first, last, access, base, shared):
+        group, walk, count, members = shared
+        recurrence_weight, lag, _ = self.dense_walks[walk]
+        weights = tuple(dict.fromkeys(member[3].args[0] for member in members if member[3] is not None))
+        ends = {weight: self.weight_prefix(body, weight, first)
+                for weight in dict.fromkeys((recurrence_weight, *weights))}
+        end = body.assign(_INT, "min(" + ", ".join((last, *[ends[weight] for weight in weights])) + ")"
+                          if weights else last)
+        state = f"{_CTX}.shared_state_{group}"
+        saved = []
+        folds = []
+        for member in members:
+            fold, aliases = self.member_locals(body, member)
+            saved.extend(aliases[name] for name in member[2])
+            folds.append((member, fold, aliases))
+
+        direct = self.direct_reads[access]
+        build = direct.build
+        limit = body.assign(_INT, f"min({end}, {build.stop}, {ends[recurrence_weight]} - ({lag}))")
+        cursor = body.assign(_INT, first)
+
+        def iteration(hot):
+            body.line(f"{column} = {cursor}")
+            if hot:
+                self.direct_reads[access] = _DirectRead(direct.slot, build=build, build_ready=True)
+            self.statements(body, statements[:1], params)
+            self.direct_reads[access] = direct
+            amount = body.assign(_TYPES["f64"], self.local(statements[0].args[0]))
+            self.statements(body, statements[1:], params)
+            if hot:
+                self.scoped(body, f"with {_CY}.overflowcheck(False):",
+                            lambda: shared_steps(amount))
+            else:
+                self.scoped(body, f"if {cursor} < {end}:", lambda: shared_steps(amount))
+            self.scoped(body, f"with {_CY}.overflowcheck(False):", lambda: body.line(f"{cursor} += 1"))
+
+        def shared_steps(amount):
+            traced, accesses = self.traced, self.direct_reads
+            self.traced = False
+            for member, fold, aliases in folds:
+                _, _, _, weight, _ = member
+                iterator, _, _, _, (initial, *updates) = fold.args
+                self.local_aliases = aliases
+                body.line(f"{aliases[iterator]} = {cursor}")
+                body.line(f"{aliases[initial.args[0]]} = {amount}")
+                self.direct_reads = {}
+                if weight is not None:
+                    identifier = weight.args[0]
+                    (lo, _), = self.memo[identifier].bounds
+                    self.direct_reads[identifier, weight.site] = _DirectRead(f"{cursor} - {lo}", "True")
+                self.statements(body, updates, params)
+            self.traced, self.direct_reads, self.local_aliases = traced, accesses, {}
+
+        flag = self.flags_at(self.memo[walk], f"{base} + {cursor}")
+
+        def hot_loop():
+            body.line(f"while {cursor} < {limit}:")
+            body.depth += 1
+            self.scoped(body, f"with {_CY}.overflowcheck(False):",
+                        lambda: self.scoped(body, f"if {flag} != 0:", lambda: body.line("break")))
+            iteration(True)
+            body.depth -= 1
+
+        body.line(f"while {cursor} < {last}:")
+        body.depth += 1
+        self.scoped(body, f"if {build.start} <= {cursor} and {first} - ({lag}) <= {cursor}:",
+                    hot_loop)
+        self.scoped(body, f"if {cursor} < {last}:", lambda: iteration(False))
+        body.depth -= 1
+        for offset, value in enumerate(saved):
+            body.line(f"{state}[{count} * {row} + {offset}] = {value}")
+        span = f"{_CTX}.shared_span_{group}"
+        body.line(f"{span}[2 * {row}] = {first}")
+        body.line(f"{span}[2 * {row} + 1] = {end}")
+
+    def partial_fold(self, body, params, statements, column, row, first, last, late):
+        group, count, offset, names, weight, test = late
+        span = f"{_CTX}.shared_span_{group}"
+        state = f"{_CTX}.shared_state_{group}"
+        end = body.assign(_INT, f"{span}[2 * {row} + 1]")
+        begin = body.assign(_INT, first)
+        body.line(f"if {span}[2 * {row}] == {first} and {first} < {end} <= {last}:")
+        body.depth += 1
+        for i, name in enumerate(names, offset):
+            body.line(f"{self.local(name)} = {state}[{count} * {row} + {i}]")
+        if self.traced:
+            self.scoped(body, f"if {_CTX}.trace is not None:",
+                        lambda: self.scoped(body, f"for {column} in range({first}, {end}):",
+                                            lambda: self.replay_fold_reads(body, statements[0], params,
+                                                                           weight, test)))
+        body.line(f"{begin} = {end}")
+        body.depth -= 1
+        return begin
+
+    def replay_fold_reads(self, body, initial, params, weight, test):
+        # Replay reads from published storage at the actual consumer site.
+        accesses = self.direct_reads
+        self.direct_reads = {key: _DirectRead(read.slot, "True") for key, read in accesses.items()}
+        self.statements(body, (initial,), params)
+        if weight is not None:
+            self.scoped(body, f"if {self.expr(body, test, params)}:", lambda: self.expr(body, weight, params))
+        self.direct_reads = accesses
 
     def boxed_range(self, body, statement, params):
         iterator, start, stop, step, statements = statement.args
@@ -768,6 +943,12 @@ class _ReportEmitter(_Emitter):
             if cell.id in self.dense_walks:
                 fields.append(f"dense_witness_{cell.id}: {_INT}[2]")
                 fields.append(f"dense_interval_{cell.id}: {_INT}[{2 * cell.storage.shape[0]}]")
+        for group, walk, count, _ in self.shared_build.values():
+            rows = self.memo[walk].shape[0]
+            fields.append(f"shared_span_{group}: {_INT}[{2 * rows}]")
+            fields.append(f"shared_state_{group}: {_TYPES['f64']}[{count * rows}]")
+        for identifier in sorted(self.shared_weights):
+            fields.append(f"shared_weight_{identifier}: {_INT}[2]")
         return f"@{_CY}.cclass\nclass {_WORK}:\n" + "".join(f"    {line}\n" for line in fields)
 
     def allocate_workspace(self, body):
@@ -842,6 +1023,11 @@ class _ReportEmitter(_Emitter):
             interval = f"{_CTX}.dense_interval_{identifier}"
             body.line(f"_mx_h_memset({interval}, 0, {_CY}.sizeof({interval}))")
             body.line(f"{_CTX}.dense_witness_{identifier}[0] = -1")
+        for group, _, _, _ in self.shared_build.values():
+            span = f"{_CTX}.shared_span_{group}"
+            body.line(f"_mx_h_memset({span}, 0, {_CY}.sizeof({span}))")
+        for identifier in sorted(self.shared_weights):
+            body.line(f"{_CTX}.shared_weight_{identifier}[1] = -1")
         if self.sizes["pyint"]:
             body.line(f"{_CTX}.values_pyint = [None] * {self.sizes['pyint']}")
         body.line(f"{_CTX}.host = host")
