@@ -33,7 +33,7 @@ def length():
 def count(t):
     if fail and policy == 2 and t == 1:
         raise ValueError("first column")
-    return float((policy + t) % 3) + left
+    return float((policy + t) % 3) + left + float(offset - (1 << 90))
 
 
 def value(t):
@@ -78,7 +78,7 @@ def run_rows(host, inputs, trace=None, *, count=None, validate=None):
     for t in range(n):
         if inputs[0] and key == 2 and t == 1:
             raise ValueError('first column')
-        first[t] = (key + t) % 3 + inputs[1]
+        first[t] = (key + t) % 3 + inputs[1] + float(inputs[3] - (1 << 90))
     for t in range(n):
         if inputs[0] and key == 2:
             raise ValueError('second column')
@@ -106,6 +106,7 @@ def _build(project):
         cover.scale = 1.0
         cover.left = 0.25
         cover.right = 2.0
+        cover.offset = 1 << 90
         for formula in (length, count, value, report):
             cover.new_cells(formula=formula)
         model.export(path)
@@ -117,7 +118,8 @@ def _build(project):
     dictionaries, flags = _check_boot(methods, "Cover")
     metadata = dict(target="Cover.report", cls=cls.name, space="Cover", parameter="policy",
                     pandas_ref=["pd"], index_name="month", max_rows=3, labels=["lives", "cost"],
-                    row_table=["ledger", "rows"], inputs=[(["fail"], "bool"), (["left"], "f64"), (["right"], "f64")], refs=[],
+                    row_table=["ledger", "rows"], refs=[],
+                    inputs=[(["fail"], "bool"), (["left"], "f64"), (["right"], "f64"), (["offset"], "pyint")],
                     thunks=[["length"], ["ledger", "rows"]], sources=_sources(path),
                     cold_dicts=dictionaries, cold_flags=flags, owner_refs=_reference_graph(tree, "Cover"))
     sidecar = ReportBuild(_SIDECAR, metadata).stage(path)
@@ -183,6 +185,23 @@ expected = pd.concat([ordinary.Cover(i).report() for i in range(3)]).groupby(lev
 actual = query(projection).totals(3)['report']
 assert type(actual.index) is type(ordinary.Cover(0).report().index)
 pd.testing.assert_frame_equal(actual, expected)
+
+wide = fresh()
+wide.Cover.offset += 3
+ordinary = fresh()
+ordinary.Cover.offset += 3
+result = query(wide.Cover(0)).run()['report']
+pd.testing.assert_frame_equal(result, ordinary.Cover(0).report())
+assert result['lives'].tolist() == [3.25, 4.25, 5.25]
+del wide.Cover[0]
+reference = pd.concat([ordinary.Cover(i).report() for i in range(3)]).groupby(level=0).sum()
+pd.testing.assert_frame_equal(query(wide.Cover).totals(3)['report'], reference)
+
+class IntegerSubclass(int):
+    pass
+
+wide.Cover.offset = IntegerSubclass(wide.Cover.offset)
+reject(lambda: query(wide.Cover).totals(3), 'report_reference_changed')
 
 projection.fail = True
 try:

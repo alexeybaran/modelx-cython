@@ -3,12 +3,15 @@
 import importlib
 import subprocess
 import sys
+from dataclasses import replace
 
 import numpy as np
 import pytest
 
 from modelx_cython.loops._emit_table import emit_table
-from modelx_cython.loops._ir import Cell, Expr, Guard, Output, Plan, Report, Root, Site, Stmt, Storage, Thunk, Walk
+from modelx_cython.loops._ir import (
+    Cell, Expr, Guard, Input, Output, Plan, Report, Root, Site, Stmt, Storage, Thunk, Unsupported, Walk,
+)
 
 
 N = 9
@@ -424,3 +427,114 @@ def test_native_book_preserves_numpy_exception(native_tables):
     with np.errstate(over="raise"), pytest.raises(FloatingPointError, match="overflow encountered in add"):
         native_tables.run_rows(book, count=2)
     assert book.calls == [("create", 0), ("delete", 0), ("create", 1), ("delete", 1)]
+
+
+def wide_plan():
+    row = expr("local", "i64", "t")
+    key = expr("param", "i64", 0)
+    source = expr("input", "pyint", 0)
+    base = expr("host", "pyint", 1, ())
+    divisor = expr("host", "pyint", 2, ())
+    previous = expr("cur", "pyint", 1, (row,))
+    power_of_two = expr("const", "pyint", 1 << 64)
+    difference = op("-", "pyint", source, base)
+    choose = expr("select", "pyint", op("==", "bool", key, integer(0)), source,
+                  expr("const", "pyint", -(1 << 63)))
+    cell = Cell(1, ("t",), "pyint", (stmt("return", choose),), Storage("table", N, (N,)), SITE)
+    exact = op("+", "pyint", integer((1 << 63) - 1), integer(6))
+    after_subtraction = expr("narrow", "i64", op("-", "pyint", exact, integer((1 << 63) - 1)))
+    multiplied = op("*", "pyint", op("-", "pyint", previous), power_of_two)
+    quotient = op("//", "pyint", multiplied, divisor)
+    ratio = op("%", "pyint", quotient, integer(59))
+    shifted = op("+", "pyint", op("abs", "pyint", previous), integer(1))
+    result = op("+", "f64", shifted, expr("const", "f64", 0.5))
+    control = (
+        stmt("let", "n", expr("host", "i64", 0, ())),
+        stmt("range", "unused", integer(0), expr("const", "pyint", -(1 << 100)), integer(1),
+             (stmt("eval", expr("host", "f64", 3, ())),)),
+        stmt("range", "unused_reverse", integer(0), expr("const", "pyint", 1 << 100), integer(-1),
+             (stmt("eval", expr("host", "f64", 3, ())),)),
+        stmt("range", "t", expr("box", "pyint", integer(0)), difference, integer(1), (
+            stmt("emit", 0, row, result),
+            stmt("emit", 1, row, op("float", "f64", ratio)),
+            stmt("emit", 2, row, op("float", "f64", after_subtraction)),
+            stmt("emit", 3, row, op("==", "bool", previous, expr("const", "f64", float(1 << 53)))),
+        )),
+    )
+    outputs = tuple(Output(0, None, (), (N,), "column", str(i), dtype)
+                    for i, dtype in enumerate(("f64", "f64", "f64", "bool")))
+    thunks = tuple(Thunk(i, (name,), (), dtype, (), SITE) for i, (name, dtype) in enumerate(
+        (("horizon", "i64"), ("base", "pyint"), ("divisor", "pyint"), ("undemanded", "f64")),
+    ))
+    inputs = (Input(0, "scalar", "pyint", (), "value"),)
+    return Plan((Root("Space.total", 0),), inputs, (cell,), control, (), outputs,
+                Report(("Space",), "id", "month", N, ("pd",)), thunks)
+
+
+@pytest.fixture(scope="module")
+def native_wide(tmp_path_factory):
+    return build_report(tmp_path_factory, wide_plan(), "native_wide")
+
+
+def test_emit_refuses_integer_true_division():
+    report = wide_plan()
+    numerator = op("+", "pyint", integer(9007199254740991), integer(2))
+    divided = op("/", "f64", numerator, integer(3))
+    report = replace(report, control=report.control[:1] + (stmt("eval", divided),))
+    with pytest.raises(Unsupported, match="unproven_integer_division"):
+        emit_table(report)
+
+
+class WideHost:
+    def __init__(self, value, divisor):
+        self.value = value
+        self.denominator = divisor
+        self.calls = []
+
+    def horizon(self):
+        self.calls.append("horizon")
+        return 2
+
+    def base(self):
+        self.calls.append("base")
+        return self.value - 2
+
+    def divisor(self):
+        self.calls.append("divisor")
+        return self.denominator
+
+    def undemanded(self):
+        raise AssertionError("iterated an empty range")
+
+
+@pytest.mark.parametrize("value", [(1 << 53) - 1, 1 << 53, (1 << 53) + 1, 1 << 63, -(1 << 100), 1 << 100])
+def test_wide_arithmetic_narrowing_and_history(native_wide, value):
+    host, trace = WideHost(value, -3), []
+    length, columns = native_wide.run_rows(host, (value,), trace)
+    operands = [value, -(1 << 63)]
+    assert length == 2
+    assert list(columns[0]) == [abs(operand) + 1 + 0.5 for operand in operands]
+    assert list(columns[1]) == [float((-operand * (1 << 64) // -3) % 59) for operand in operands]
+    assert list(columns[2]) == [6.0, 6.0]
+    assert list(columns[3]) == [operand == float(1 << 53) for operand in operands]
+    assert [event[3] for event in trace if event[:2] == ("point", 1)] == operands
+    assert host.calls == ["horizon", "base", "divisor"]
+
+
+def test_wide_first_error_and_item_release(native_wide):
+    value = int("123456789012345678901234567890123456789")
+    first, failing, last = WideHost(value, -3), WideHost(value, 0), WideHost(value, 3)
+    book = Book([first, failing, last])
+    retained = sys.getrefcount(value)
+    with pytest.raises(ZeroDivisionError, match="integer division or modulo by zero"):
+        native_wide.run_rows(book, (value,), count=3)
+    assert book.calls == [("create", 0), ("delete", 0), ("create", 1), ("delete", 1)]
+    assert not book.registry and not last.calls
+    assert sys.getrefcount(value) == retained
+
+    value = 1 << 2000
+    host = WideHost(value, 0)
+    with pytest.raises(OverflowError, match="int too large to convert to float"):
+        native_wide.run_rows(host, (value,))
+    assert host.calls == ["horizon", "base"]
+    assert native_wide.run_rows(WideHost(1 << 100, -3), (1 << 100,))[0] == 2

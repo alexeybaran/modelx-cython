@@ -14,6 +14,8 @@ _NUMPY = {"bool": "bool_", "i64": "int64", "f64": "float64"}
 _PYTHON = {"bool": "bool", "i64": "int", "f64": "float"}
 _ARRAY_RANK = {"array1": 1, "array2": 2}
 _REPORT_TYPES = dict(_TYPES, pyint="object")
+_INTEGER = {"i64", "pyint"}
+_OBJECT_BINARY = {"+", "-", "*", "/", "//", "%", "==", "!=", "<", "<=", ">", ">="}
 _POWER = f"""\
 _mx_h_python_pow = float.__pow__
 
@@ -65,10 +67,12 @@ class _ReportEmitter(_Emitter):
         self.traced = traced
         self.consumer = self.root.cell
         self.walk_prefix = None
-        self.sizes = dict.fromkeys(_TYPES, 0)
+        self.sizes = dict.fromkeys(_REPORT_TYPES, 0)
         self.flags = 0
         self.memo = {}
         for cell in self.cells.values():
+            if cell.walk and (cell.type == "pyint" or any(dtype == "pyint" for _, dtype in cell.walk.live)):
+                self.unsupported("report_object_walk_abi", cell.site)
             shape = cell.storage.shape
             bounds, predicate = domains.get(cell.id, (tuple((0, n) for n in shape), None))
             if len(cell.axes) != len(shape) or (shape and prod(shape) > cell.storage.slots):
@@ -91,6 +95,8 @@ class _ReportEmitter(_Emitter):
             raise Unsupported("report_storage_size", self.root.target)
         if any(value.kind != "scalar" for value in self.inputs.values()):
             raise Unsupported("report_input_abi", self.root.target)
+        if any(dtype not in _NUMPY for dtype in self.output_types):
+            raise Unsupported("report_output_abi", self.root.target)
         self.check_cold_calls()
 
     def check_cold_calls(self):
@@ -178,7 +184,7 @@ class _ReportEmitter(_Emitter):
             return result
         if tag in ("hist", "cur", "host"):
             identifier, coordinates = args
-            keys = tuple(body.assign(_INT, get(coord)) for coord in coordinates)
+            keys = self.native_keys(body, coordinates, params)
             if tag == "host":
                 name = f"host_{identifier}"
             elif (self.consumer, identifier, expression.site) in self.warm:
@@ -194,8 +200,16 @@ class _ReportEmitter(_Emitter):
             return f"{_CTX}.input_{args[0]}"
         if tag == "local" and dtype == "pyint":
             return _local(args[0])
-        if tag == "const" and dtype == "str":
+        if tag == "const" and dtype in ("str", "pyint"):
             return repr(args[0])
+        if tag in ("box", "narrow"):
+            return body.assign(_REPORT_TYPES[dtype], get(args[0]))
+        if tag == "select" and dtype == "pyint":
+            test, yes, no = args
+            result = body.temporary("object")
+            self.scoped(body, f"if {get(test)}:", lambda: body.line(f"{result} = {get(yes)}"))
+            self.scoped(body, "else:", lambda: body.line(f"{result} = {get(no)}"))
+            return result
         if tag == "attribute" and dtype == "str":
             path, = args
             return body.assign("object", f"{_CTX}.host.{'.'.join(path)}")
@@ -206,14 +220,17 @@ class _ReportEmitter(_Emitter):
             return body.assign("object", " + ".join(formatted) or "''")
         if tag == "op":
             op, *operands = args
+            boxed = dtype == "pyint" or any(isinstance(x, Expr) and x.type == "pyint" for x in operands)
+            if op == "/" and all(x.type in _INTEGER for x in operands):
+                self.unsupported("unproven_integer_division", expression.site)
             if op == "**":
                 return self.power(body, expression, params, checked=False)
             if op == "chain":
                 operators, first, *rest = operands
                 result = body.assign(_BOOL, "True")
-                prior = body.assign(_REPORT_TYPES[first.type], get(first))
+                prior = body.assign("object" if boxed else _REPORT_TYPES[first.type], get(first))
                 for operator, operand in zip(operators, rest):
-                    next_value = body.temporary(_REPORT_TYPES[operand.type])
+                    next_value = body.temporary("object" if boxed else _REPORT_TYPES[operand.type])
                     body.line(f"if {result}:")
                     body.depth += 1
                     body.line(f"{next_value} = {get(operand)}")
@@ -221,9 +238,17 @@ class _ReportEmitter(_Emitter):
                     body.depth -= 1
                     prior = next_value
                 return result
-            if op in ("==", "!=", "<", "<=", ">", ">=") and any(x.type == "pyint" for x in operands):
-                left, right = (body.assign(_REPORT_TYPES[x.type], get(x)) for x in operands)
-                return body.assign(_BOOL, f"{left} {op} {right}")
+            if boxed:
+                values = [body.assign("object", get(value)) for value in operands]
+                if op in _OBJECT_BINARY and len(values) == 2:
+                    left, right = values
+                    return body.assign(_REPORT_TYPES[dtype], f"{left} {op} {right}")
+                if op in ("+", "-", "neg", "not") and len(values) == 1:
+                    operator = "-" if op == "neg" else op
+                    return body.assign(_REPORT_TYPES[dtype], f"{operator} {values[0]}")
+                if op in ("abs", "int", "float", "bool", "min", "max"):
+                    return body.assign(_REPORT_TYPES[dtype], _call(op, values))
+                self.unsupported("report_object_arithmetic", expression.site)
             if op in ("min", "max", "abs", "//"):
                 values = [body.assign(_REPORT_TYPES[x.type], get(x)) for x in operands]
                 if op in ("min", "max"):
@@ -253,7 +278,7 @@ class _ReportEmitter(_Emitter):
             tag, args = statement.tag, statement.args
             if tag == "emit":
                 column, row, expression = args
-                key = body.assign(_INT, self.expr(body, row, params))
+                key, = self.native_keys(body, (row,), params)
                 value = self.expr(body, expression, params)
                 body.line(f"{_CTX}.out_{column}[{key}] = {value}")
                 self.event(body, "output", str(column), key, value)
@@ -277,6 +302,8 @@ class _ReportEmitter(_Emitter):
                 local, value = args
                 name = body.declare(_local(local), "object")
                 body.line(f"{name} = {self.expr(body, value, params)}")
+            elif tag == "range" and any(end.type == "pyint" for end in args[1:3]):
+                self.boxed_range(body, statement, params)
             elif tag == "recur":
                 self.recur(body, args[0], params)
             elif tag == "return" and self.walk_prefix is not None:
@@ -285,6 +312,30 @@ class _ReportEmitter(_Emitter):
                 body.line("return False")
             else:
                 super().statements(body, (statement,), params, **kwargs)
+
+    def boxed_range(self, body, statement, params):
+        iterator, start, stop, step, statements = statement.args
+        if step.tag != "const" or step.args[0] not in (1, -1):
+            self.unsupported("native_range_step", statement.site)
+        direction, = step.args
+        first, last = (body.assign("object", self.expr(body, end, params)) for end in (start, stop))
+        counter = body.declare(_local(iterator), _INT)
+
+        def nonempty():
+            low, high = (body.assign(_INT, end) for end in (first, last))
+            self.scoped(body, f"for {counter} in range({low}, {high}, {direction}):",
+                        lambda: self.statements(body, statements, params))
+
+        compare = "<" if direction == 1 else ">"
+        self.scoped(body, f"if {first} {compare} {last}:", nonempty)
+
+    def native_keys(self, body, coordinates, params):
+        keys = []
+        for coordinate in coordinates:
+            if coordinate.type != "i64":
+                self.unsupported("report_coordinate_abi", coordinate.site)
+            keys.append(body.assign(_INT, self.expr(body, coordinate, params)))
+        return tuple(keys)
 
     def keys(self, count):
         return tuple(f"_mx_h_k{i}" for i in range(count))
@@ -405,7 +456,7 @@ class _ReportEmitter(_Emitter):
         keys = self.keys(len(cell.axes))
         self.consumer = cell.id
         self.statements(body, cell.body, keys)
-        return body.function(self.name(f"formula_{cell.id}"), self.parameters(len(keys)), _TYPES[cell.type])
+        return body.function(self.name(f"formula_{cell.id}"), self.parameters(len(keys)), _REPORT_TYPES[cell.type])
 
     def normal_demand(self, cell):
         body = _Body()
@@ -413,10 +464,11 @@ class _ReportEmitter(_Emitter):
         keys = self.keys(len(cell.axes))
         slot = self.position(body, memo, keys, cell.site.cell)
         self.probe(body, memo, slot, cell.site.cell, keys)
-        value = body.assign(_TYPES[cell.type], _call(self.name(f"formula_{cell.id}"), (_CTX, *keys)))
+        kind = _REPORT_TYPES[cell.type]
+        value = body.assign(kind, _call(self.name(f"formula_{cell.id}"), (_CTX, *keys)))
         self.finish_cell(body, cell, slot, value, keys)
         body.line(f"return {value}")
-        return body.function(self.name(f"cell_{cell.id}"), self.parameters(len(keys)), _TYPES[cell.type])
+        return body.function(self.name(f"cell_{cell.id}"), self.parameters(len(keys)), kind)
 
     def warm_demand(self, cell):
         body = _Body()
@@ -426,7 +478,7 @@ class _ReportEmitter(_Emitter):
         self.scoped(body, f"if {self.flags_at(memo, slot)} != 2:",
                     lambda: self.error(body, f"{cell.site.cell} lacks a certified warm value ", keys))
         body.line(f"return {self.value_at(memo, slot)}")
-        return body.function(self.name(f"warm_{cell.id}"), self.parameters(len(keys)), _TYPES[cell.type])
+        return body.function(self.name(f"warm_{cell.id}"), self.parameters(len(keys)), _REPORT_TYPES[cell.type])
 
     def frame(self, cell, name, index):
         return f"{_CTX}.stack_{cell.id}_{name}[{index}]"
@@ -435,7 +487,7 @@ class _ReportEmitter(_Emitter):
         cell = self.walk_prefix
         if cell is None or len(coordinates) != len(params):
             raise ValueError("unexpected recursive hand-off")
-        keys = tuple(body.assign(_INT, self.expr(body, coord, params)) for coord in coordinates)
+        keys = self.native_keys(body, coordinates, params)
         self.event(body, "walk_demand", str(cell.id), _tuple(params), _tuple(keys))
         memo = self.memo[cell.id]
         prior = self.position(body, memo, keys, cell.site.cell)
@@ -534,8 +586,10 @@ class _ReportEmitter(_Emitter):
 
     def workspace(self):
         fields = ["host: object", "trace: object", f"flags: {_CY}.pointer[{_FLAG}]"]
-        fields.extend(f"values_{dtype}: {_pointer(dtype)}" for dtype, n in self.sizes.items() if n)
-        fields.extend(f"input_{item.id}: {_TYPES[item.dtype]}" for item in self.inputs.values())
+        fields.extend(f"values_{dtype}: {_pointer(dtype)}" for dtype in _TYPES if self.sizes[dtype])
+        if self.sizes["pyint"]:
+            fields.append("values_pyint: list")
+        fields.extend(f"input_{item.id}: {_REPORT_TYPES[item.dtype]}" for item in self.inputs.values())
         fields.extend(f"method_{thunk.id}: object" for thunk in self.thunks.values())
         fields.extend(f"object_{identifier}: object" for identifier in sorted(self.objects))
         fields.extend(f"out_{i}: {self.output_view(dtype)}" for i, dtype in enumerate(self.output_types))
@@ -554,7 +608,8 @@ class _ReportEmitter(_Emitter):
         return f"@{_CY}.cclass\nclass {_WORK}:\n" + "".join(f"    {line}\n" for line in fields)
 
     def allocate_workspace(self, body):
-        for dtype, n in self.sizes.items():
+        for dtype in _TYPES:
+            n = self.sizes[dtype]
             if n:
                 name = f"{_CTX}.values_{dtype}"
                 size = f"{n} * {_CY}.sizeof({_TYPES[dtype]})"
@@ -567,7 +622,7 @@ class _ReportEmitter(_Emitter):
 
     def close(self):
         body = _Body()
-        for field in ("flags", *(f"values_{dtype}" for dtype, n in self.sizes.items() if n)):
+        for field in ("flags", *(f"values_{dtype}" for dtype in _TYPES if self.sizes[dtype])):
             body.line(f"_mx_h_free({_CTX}.{field})")
         return body.function(self.name("close"), ((_CTX, _WORK),), f"{_CY}.void")
 
@@ -613,20 +668,26 @@ class _ReportEmitter(_Emitter):
 
     def run_item(self, horizon):
         body = _Body()
+        body.line("try:")
+        body.depth += 1
         for i, item in enumerate(self.inputs.values()):
             body.line(f"{_CTX}.input_{item.id} = inputs[{i}]")
         self.scoped(body, f"if {_CTX}.flags == {_CY}.NULL:", lambda: self.allocate_workspace(body))
         body.line("else:")
         body.line(f"    _mx_h_memset({_CTX}.flags, 0, {self.flags})")
+        if self.sizes["pyint"]:
+            body.line(f"{_CTX}.values_pyint = [None] * {self.sizes['pyint']}")
         body.line(f"{_CTX}.host = host")
-        body.line("try:")
-        body.depth += 1
         self.publish(body, self.host_memo[horizon.id], "0", "n")
         body.line(f"{self.name('control')}({_CTX}, n)")
         body.depth -= 1
         body.line("finally:")
-        for field in ("host", *(f"method_{item.id}" for item in self.thunks.values()),
-                      *(f"object_{identifier}" for identifier in sorted(self.objects))):
+        fields = ["host", *(f"method_{item.id}" for item in self.thunks.values()),
+                  *(f"object_{identifier}" for identifier in sorted(self.objects)),
+                  *(f"input_{item.id}" for item in self.inputs.values() if item.dtype == "pyint")]
+        if self.sizes["pyint"]:
+            fields.append("values_pyint")
+        for field in fields:
             body.line(f"    {_CTX}.{field} = None")
         args = ((_CTX, _WORK), ("host", "object"), ("inputs", "tuple"), ("n", _INT))
         return body.function(self.name("run_item"), args, f"{_CY}.void")

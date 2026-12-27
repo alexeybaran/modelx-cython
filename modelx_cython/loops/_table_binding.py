@@ -448,8 +448,16 @@ class _TableEntry:
                 raise self.fail("report_reference_changed")
         for path in self.owner_paths:
             self._owner(host, path, model, base, classes)
-        return tuple(bind_input(_follow(host, path), "scalar", dtype, (), self.metadata["target"], None)
-                     for path, dtype in self.metadata["inputs"])
+        values = []
+        for path, dtype in self.metadata["inputs"]:
+            value = _follow(host, path)
+            if dtype == "pyint":
+                if type(value) is not int:
+                    raise self.fail("input_scalar_type")
+            else:
+                value = bind_input(value, "scalar", dtype, (), self.metadata["target"], None)
+            values.append(value)
+        return tuple(values)
 
     def bind(self, host):
         authorized = self._authorize(host)
