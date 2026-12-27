@@ -32,6 +32,7 @@ installation
 tutorial
 cli
 spec
+loops
 freethreading
 implementation
 releases
