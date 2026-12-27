@@ -40,10 +40,11 @@ FORMULA_PREF : str
 VAR_PREF : str
     ``"_v_"``.  Prefix of instance attributes caching cells values.
 HAS_PREF : str
-    ``"_has_"``.  Prefix of boolean instance attributes recording
-    whether the corresponding ``_v_`` cache entry holds a value.
+    ``"_has_"``.  Prefix of the instance attributes, one-byte flags,
+    recording whether the corresponding ``_v_`` cache entry holds a
+    value.
 MX_SELF : str
-    ``"self"``.  Name of the instance parameter in generated
+    ``"_self"``.  Name of the instance parameter in generated
     methods.
 MX_MODEL_MOD : str
     ``"_mx_model"``.  Module defining the model class.
@@ -62,6 +63,10 @@ MX_LOCK : str
     ``"_mx_lock"``.  Attribute holding the ``threading.RLock`` shared
     by the locked spaces of a model.  Its assignment in a space's
     ``__init__`` marks the space class as locked.
+MX_VAL : str
+    ``"_mx_val"``.  Local variable in which a generated cache method
+    keeps the value of the formula before it stores it.  It has the
+    prefix so that no parameter of the cells can have its name.
 BASE_MODEL : str
     ``"BaseModel"``.  Name of the model base class defined in
     ``_mx_sys``.
@@ -87,7 +92,7 @@ SPACE_PREF = "_c_"
 FORMULA_PREF = "_f_"
 VAR_PREF = "_v_"
 HAS_PREF = "_has_"
-MX_SELF = "self"
+MX_SELF = "_self"
 
 MX_MODEL_MOD = FILE_PREF + "model"
 MX_SPACE_MOD = FILE_PREF + "classes"
@@ -96,6 +101,7 @@ MX_SYS_MOD = FILE_PREF + "sys"
 MX_ASSIGN_REFS = GLOBAL_PREF + "assign_refs"
 MX_COPY_REFS = GLOBAL_PREF + "copy_refs"
 MX_LOCK = GLOBAL_PREF + "lock"
+MX_VAL = GLOBAL_PREF + "val"
 MX_POW = GLOBAL_PREF + "pow"
 BASE_MODEL = "BaseModel"
 SPACE_PARAMS = VAR_PREF + "space_params"

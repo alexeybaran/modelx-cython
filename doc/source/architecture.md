@@ -35,11 +35,19 @@ Running `mx2cy Model_nomx` executes the following phases, orchestrated by
    {py:class}`~modelx_cython.tracer.MxCallTracer`, a tracer derived from
    [MonkeyType](https://github.com/Instagram/MonkeyType) that records
    *values* rather than types
-   ({py:class}`~modelx_cython.monkeytype_tracing.CallTrace`).  When
+   ({py:class}`~modelx_cython.monkeytype_tracing.CallTrace`) of the
+   formula methods (`_f_*`), of the public methods of uncached cells
+   ({ref}`uncached-cells`) and of the spaces' `__call__`.  A trace that
+   changes nothing that the type summary below derives from the traces
+   kept so far — no new argument type, no larger integer argument, no
+   change to the merged return type and no new fallback to log — is
+   dropped as it arrives, so a function called many times keeps only a
+   few traces alive, and the summary, its log messages included, is the
+   one all the traces give.  When
    tracing finishes, {py:class}`~modelx_cython.tracer.MxCallTraceLogger`
    condenses the traces into per-cells type summaries
    ({py:class}`~modelx_cython.tracer.RuntimeCellsInfo`), reference-value
-   types read off the traced `self` from either its `__dict__` or its
+   types read off the traced `_self` from either its `__dict__` or its
    slots, and space parameter types, and records the maximum observed
    value of every integer argument.
 
@@ -47,7 +55,8 @@ Running `mx2cy Model_nomx` executes the following phases, orchestrated by
    [libcst](https://libcst.readthedocs.io/), and
    {py:class}`~modelx_cython.parser.ModuleVisitor` collects the lexical
    structure: space classes, their cells methods and parameters
-   (including which parameters have default values), their refs, and
+   (including their default values, and what each formula binds to
+   its parameters), their refs, and
    their child spaces.  All space modules are included even when the
    sample never exercised their cells, since other modules may
    reference their classes; an `_mx_model` module is included only
@@ -65,7 +74,10 @@ Running `mx2cy Model_nomx` executes the following phases, orchestrated by
    call sites of cells whose sampled return value is a real-valued NumPy
    array.  A cells consumed only through element subscripting keeps a
    typed-memoryview return type; any other use makes it fall back to
-   `object` (see {ref}`memoryview-analysis`).
+   `object` (see {ref}`memoryview-analysis`).  With every return type
+   now final, the parameters that a formula binds to values not
+   provably of their C types fall back to `object`
+   ({ref}`parameter-fallbacks`).
 
 6. **Transform** — {py:class}`~modelx_cython.transformer.ModuleTransformer`
    rewrites each module's CST in Cython's pure Python mode:
@@ -135,10 +147,50 @@ The runtime type summaries follow a few widening rules, implemented in
   under copy-on-write, be coerced.
 
 Most fallback decisions — conflicting argument or return types,
-usage-analysis fallbacks, spec sizes overridden by observed maxima, and
-cells demoted to plain Python methods — are logged at `INFO` level (run
-`mx2cy` with `--log-level INFO` to see them).
+usage-analysis fallbacks, parameter fallbacks, spec sizes overridden by
+observed maxima, and cells demoted to plain Python methods — are logged
+at `INFO` level (run `mx2cy` with `--log-level INFO` to see them).
 
+(parameter-fallbacks)=
+### Parameters typed `object` whatever was traced
+
+A parameter is declared with the C type of the values the sample passed,
+but Cython also compiles the formula's own uses of the name, and two of
+them can contradict that type.  `mx2cy` types such a parameter `object`,
+and logs it:
+
+* **A default value not of the type.**  `y=None` for a `double`
+  parameter fails with "Signature not compatible with previous
+  declaration", and `k=0.5` for a `long long` one with "Cannot assign
+  type 'double' to 'long long'".  Only a literal of the type is taken
+  to fit it ({py:func}`~modelx_cython.builder.default_fits`): an
+  integer literal for `long long`, an integer or float literal for
+  `double`, `True` or `False` for `bint`, a string literal or `None` for
+  `str`.  The parameter is then `object` in the public method and in the
+  formula.
+* **A value bound to it in the formula that is not provably of the
+  type.**  `rate = rate / 100` for a `long long` `rate` fails with
+  "Cannot assign type 'double' to 'long long'", and `t /= 2` compiles
+  and truncates the quotient.  Every binding of the name in the formula
+  is collected ({py:func}`~modelx_cython.parser.collect_param_rebinds`):
+  an assignment, an augmented assignment (`t += 1` binds `t + 1`) or an
+  assignment expression binds a value, and any other binding (a `for`
+  loop, unpacking, `del`, a `with` or `except` target, an import, a
+  comprehension, a `nonlocal` declaration in a nested function) binds an
+  unknown one.
+  {py:func}`~modelx_cython.powers.demote_rebound_params` keeps the type
+  only if every value is provably of it by the classifier of
+  {ref}`real-valued-powers`: an integer expression without `**` for
+  `long long` (`2 ** -t` is a double in Cython), and an integer or
+  floating expression for `double`; nothing for `bint` or `str`.  The
+  check is repeated until no parameter changes, since a parameter typed
+  `object` is unknown to the classifier.  For a cached cells, the
+  parameter is `object` in the `_f_` formula only: the public method,
+  which looks up the cache, keeps the C type, and the cache keeps its C
+  array.  For an uncached cells, whose public method is the formula, the
+  parameter is `object`.
+
+(real-valued-powers)=
 ## Real-valued `**`
 
 Cython gives `**` the semantics of Python's, so a `double` base raised
@@ -160,8 +212,11 @@ value while `(1 + rate(t)) ** (1 / 12)` does not have to.
 
 The proof is a conservative classifier over the formula's syntax tree.
 An operand is known to be floating or integral only when it is a
-numeric literal, a parameter or reference mx2cy has already typed, a
-call to a cells the resolver reaches, or arithmetic over those; true
+numeric literal, a parameter or reference mx2cy has already typed (a
+parameter keeps its C type in the formula only if every value the
+formula binds to it is provably of that type, see
+{ref}`parameter-fallbacks`), a call to a cells the resolver reaches, or
+arithmetic over those; true
 division counts as floating, which is what makes the `1 / 12` idiom
 work.  Everything else — local variables, subscripts, module
 attributes, and anything inside a construct that binds names of its own
@@ -182,17 +237,61 @@ A cells with no parameters is cached in a single typed variable plus a
 `_has_` flag.  A cells whose parameters are all integers and whose value
 is a numeric scalar (not an array) is cached in a fixed-size C array
 indexed by its parameters,
-with a parallel boolean array of `_has_` flags; the array sizes come from
-the spec and the observed argument maxima (see {doc}`spec`).  All other
-cells fall back to a per-cells Python dict keyed by the argument tuple.
+with a parallel array of `_has_` flags; the array sizes come from
+the spec and the observed argument maxima (see {doc}`spec`).  A flag is
+an `unsigned char`, one byte, so the flags of an array of `double` add an
+eighth to its size.  All other cells fall back to a per-cells Python dict
+keyed by the argument tuple.
 Cells that modelx exports as *uncached* have no `_f_` formula method —
 their public method is the formula itself — and get no cache storage
 in the compiled model either.
 
+(uncached-cells)=
+### Uncached cells
+
+The tracer records an uncached cells through its public method:
+{py:class}`~modelx_cython.tracer.MxCodeFilter` admits a method of a space
+class with a user-defined name whose code does not call `_self._f_<name>`,
+which is what the public method of a *cached* cells does (see
+{py:func}`~modelx_cython.tracer.is_uncached_cells_code`).  The public
+methods of cached cells are not traced: they run on every cache hit, and
+their `_f_` formulas carry the types.  The builder looks the uncached
+cells up under the public method's name
+({py:attr}`~modelx_cython.parser.LexicalCellsInfo.method_fqname`), so it
+gets argument and return types by the same rules as a cached one, and
+the method becomes a typed `cpdef` without a cache:
+
+```python
+@_mx_cy.ccall
+def scale(_self, x: _mx_cy.double) -> _mx_cy.double:
+    return x * 2.0
+```
+
+A compiled caller then calls it through the vtable with C arguments, and
+the body runs on typed parameters.  Its integer arguments do not size
+any cache array.  The rules for cached cells apply unchanged: an
+uncached cells called with keyword arguments anywhere in the model, or
+whose body has a closure, stays a plain Python method; one the sample
+never called is `object` throughout; and a parameter whose default, or
+a value the formula binds to it, is not of its traced type is `object`
+({ref}`parameter-fallbacks`).  One rule differs: a real array returned
+by an uncached cells that no compiled caller uses is returned as the
+array (`object`), as before uncached cells were typed, not as the
+memoryview {py:data}`~modelx_cython.builder.MEMORYVIEW_FOR_EXTERNAL_ONLY_ARRAYS`
+gives a cached cells.
+
+Typing an uncached cells changes what a Python caller gets in the same
+ways as for a cached one: an `int` passed to a parameter traced with
+floats only arrives as a `float`, and an int/float return mixture
+returns `double`.  Conversely, a `float` passed to a parameter traced
+with integers only, or returned where only integers were traced, is
+converted to a C `long long`, which Cython 3.2 does by truncating it
+silently: the sample must cover the types the model is used with.
+
 ### Locked spaces
 
 A space that modelx exported with `locked_spaces` (see
-{doc}`freethreading`) assigns `self._mx_lock = self._model._mx_lock` in
+{doc}`freethreading`) assigns `_self._mx_lock = _self._model._mx_lock` in
 its `__init__`; {py:class}`~modelx_cython.parser.ModuleVisitor` records
 such classes in `locked_classes`, and
 {py:attr}`ClassInfo.is_locked <modelx_cython.builder.ClassInfo.is_locked>`
@@ -210,26 +309,29 @@ whose plain load and store carry no ordering:
 
 ```python
 @_mx_cy.ccall
-def scale(self) -> _mx_cy.double:
-    if _mx_sys._mx_load_flag(_mx_cy.address(self._has_scale)):
-        return self._v_scale
-    with self._mx_lock:
-        if self._has_scale:
-            return self._v_scale
-        val = self._f_scale()
-        self._v_scale = val
-        _mx_sys._mx_store_flag(_mx_cy.address(self._has_scale), True)
-        return val
+def scale(_self) -> _mx_cy.double:
+    if _mx_sys._mx_load_flag(_mx_cy.address(_self._has_scale)):
+        return _self._v_scale
+    with _self._mx_lock:
+        if _self._has_scale:
+            return _self._v_scale
+        _mx_val = _self._f_scale()
+        _self._v_scale = _mx_val
+        _mx_sys._mx_store_flag(_mx_cy.address(_self._has_scale), True)
+        return _mx_val
 ```
 
 `_mx_load_flag` and `_mx_store_flag` are declared in `_mx_sys.pxd` by a
 verbatim C block: on a free-threaded build they are
-`_Py_atomic_load_int_acquire` and `_Py_atomic_store_int_release` from
-CPython's `pyatomic.h`, elsewhere plain accesses.  The value is stored
-before the flag, so a reader that sees the flag without the lock sees the
-value.  A dict-cached cells keeps the exported body, whose dict operations
+`_Py_atomic_load_uint8` and `_Py_atomic_store_uint8` from
+CPython's `pyatomic.h`, elsewhere plain accesses.  `pyatomic.h` has no
+acquire and release pair for one byte, so these are its sequentially
+consistent load and store, which order at least as strongly.  The value
+is stored before the flag, so a reader that sees the flag without the
+lock sees the value.
+A dict-cached cells keeps the exported body, whose dict operations
 CPython synchronizes on its own, and `remove_cache_assigns` leaves its
-`self._v_<name> = {}` in `__init__` instead of the lazy initialization
+`_self._v_<name> = {}` in `__init__` instead of the lazy initialization
 that unlocked classes get in `_add_dict_assign`.  `__call__` keeps the
 exported body as well.  The generated `setup.py` always sets the Cython
 directive `freethreading_compatible`, so that importing a compiled model

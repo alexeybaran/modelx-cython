@@ -1,5 +1,114 @@
 # Release Notes
 
+## Unreleased
+
+### The instance of the exported methods is `_self`
+
+modelx now names the instance of the methods it exports `_self`, where it
+named it `self`, so that a formula can use the name `self` for a parameter
+or a local variable
+([fumitoh/modelx#299](https://github.com/fumitoh/modelx/issues/299)).
+modelx-cython follows: it looks for `_self` in the exported package, and
+the code and the declarations it generates name the instance `_self` too.
+
+* This version translates only packages exported by a modelx that has
+  the change, which is the development version after v0.33.0.  On a
+  package exported by modelx v0.33.0 or earlier, which names the instance
+  `self`, `mx2cy` stops with `KeyError: '_self'`.
+* An earlier modelx-cython cannot translate a package exported with the
+  change.  Update modelx and modelx-cython together.
+* The compiled model returns the same values.
+
+### A cells with a parameter named `val`
+
+A cells that has a parameter named `val` returned wrong values in the
+compiled model, with no error
+([fumitoh/modelx#298](https://github.com/fumitoh/modelx/issues/298)).
+The method that caches its values kept the result of the formula in a
+local variable named `val` before storing it, so the result replaced the
+argument.  A later call whose argument equalled an earlier result returned
+that result: for `lambda val: 2 * val` asked for 1 and then 2, the compiled
+model returned 2 and 2.  A cells cached in an array checked the bounds of
+the array with the argument and then wrote at the result, which can lie
+outside the array.
+
+The variable is now named `_mx_val`, which no parameter can have, because
+modelx refuses a parameter that starts with an underscore.
+
+* modelx-cython writes the methods of the cells it caches in arrays, and
+  their forms for locked spaces, from templates of its own.  Those are
+  fixed here.
+* A cells cached in a dict keeps the body that modelx exports, which is
+  fixed in modelx after v0.33.0.
+
+### The flags of the caches take one byte
+
+A cells cached in a typed variable or in a C array has a `_has_` flag for
+each value, which says whether the value is filled.  The flags were
+declared `bint`, which is a C `int` of four bytes, so the flags of an array
+of `double` took half as much memory as its values.  They are declared
+`unsigned char` now, one byte each.
+
+* A space is smaller by three bytes for each entry of each of its C
+  arrays.  An ItemSpace of `Projection` in lifelib's `BasicTerm_SC`, which
+  has 17 arrays of 241 entries, takes 37,472 bytes where it took 49,712
+  (CPython 3.13 on Linux).
+* The flag of a cells without parameters is one byte as well, but the
+  alignment of the field after it usually takes the three bytes back.
+* The compiled model returns the same values, and no difference in speed
+  was measured.
+* In a locked Space the flags are read through `_mx_load_flag` and written
+  through `_mx_store_flag`.  On a free-threaded build these are now
+  `_Py_atomic_load_uint8` and `_Py_atomic_store_uint8`, the sequentially
+  consistent load and store of CPython's `pyatomic.h`, which has no acquire
+  and release pair for one byte.  They order at least as strongly as the
+  pair they replace.
+
+### Uncached cells are typed
+
+Cells that modelx exports as uncached have no `_f_` formula method: their
+public method is the formula itself.  The tracer recorded `_f_` methods
+only, so such a cells compiled as `cpdef object name(self, object ...)`,
+with its body running on Python objects, and every compiled caller paid
+for a Python call.  The tracer now records the public methods of uncached
+cells too, and they get argument and return types by the same rules as
+cached cells and a typed `cpdef` without a cache, which compiled callers
+call through the vtable with C arguments.  The existing fallbacks apply
+to them: keyword calls and closures keep a plain Python method, and an
+untraced uncached cells stays `object`.  A trace that changes nothing
+that the type summary derives from the traces kept so far is now dropped
+as it arrives, so that uncached cells, which run on every call, do not
+grow the memory of the sample run; the types and the messages logged are
+those all the traces give.
+
+Typing an uncached cells changes what Python callers of it get, as it
+does for a cached cells:
+
+* An `int` passed to a parameter the sample passed only floats to
+  arrives as a `float`, so `f(2, 3)` can return `6.0` where the exported
+  model returns `6`; and an uncached cells that returned both integers
+  and floats in the sample now returns `float`.
+* A `float` passed to a parameter the sample passed only integers to, or
+  returned where the sample saw only integers, is converted to a C
+  `long long`, which Cython truncates silently.
+* A real array returned by an uncached cells whose only uses inside the
+  model are element access is now a memoryview, as it is for a cached
+  cells.  One that no formula of the model uses is still returned as the
+  array.
+
+### Type inference
+
+* A parameter is typed `object` when its default value is not a literal
+  of its traced type (`y=None` for a `double`, `k=0.5` for a
+  `long long`), or when the formula binds it to a value not provably of
+  that type (`rate = rate / 100` for a `long long`, `t /= 2`).  Before,
+  the first two and the third failed to compile, and the last compiled
+  and truncated the quotient.  For a cached cells the parameter is
+  `object` in its `_f_` formula only, and the cache keeps its C array.
+  Each such parameter is logged at `INFO` level.
+
+See {doc}`architecture`.
+
 ## v0.1.0 (5 September 2026)
 
 This release supports the two export options that
