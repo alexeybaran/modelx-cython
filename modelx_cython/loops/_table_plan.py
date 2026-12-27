@@ -9,8 +9,9 @@ from ._ir import Cell, Expr, Guard, Input, Output, Plan, Report, Root, Site, Stm
 
 
 _TYPES = {bool: "bool", int: "i64", float: "f64", str: "str"}
-_BUILTINS = {"abs", "bool", "float", "int", "list", "max", "min", "range", "zip", "ValueError"}
-_BIN = {ast.Add: "+", ast.Sub: "-", ast.Mult: "*", ast.Div: "/", ast.FloorDiv: "//", ast.Mod: "%"}
+_BUILTINS = {"abs", "bool", "float", "int", "list", "max", "min", "range", "zip", "OverflowError", "ValueError"}
+_CASTS = {"bool": "bool", "int": "i64", "float": "f64"}
+_BIN = {ast.Add: "+", ast.Sub: "-", ast.Mult: "*", ast.Div: "/", ast.FloorDiv: "//", ast.Mod: "%", ast.Pow: "**"}
 _CMP = {ast.Eq: "==", ast.NotEq: "!=", ast.Lt: "<", ast.LtE: "<=", ast.Gt: ">", ast.GtE: ">="}
 
 
@@ -40,6 +41,58 @@ def _call(node, name, size):
 def _single_name(stmt):
     if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name):
         return stmt.targets[0].id
+    return None
+
+
+def _local_value(fn, name):
+    """Find a uniquely assigned local from a straight-line assignment."""
+    writes = [n for n in ast.walk(fn) if isinstance(n, ast.Name) and n.id == name
+              and isinstance(n.ctx, ast.Store)]
+    if len(writes) != 1:
+        return None
+    for stmt in fn.body:
+        if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1:
+            target, = stmt.targets
+            if target is writes[0]:
+                return stmt.value
+            if (isinstance(target, ast.Tuple) and isinstance(stmt.value, ast.Tuple)
+                    and len(target.elts) == len(stmt.value.elts)):
+                for slot, value in zip(target.elts, stmt.value.elts):
+                    if slot is writes[0]:
+                        return value
+    return None
+
+
+def _shadowed(fn):
+    names = set()
+    for node in ast.walk(fn):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
+            names.add(node.id)
+        elif isinstance(node, ast.arg):
+            names.add(node.arg)
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.ExceptHandler)):
+            names.add(node.name)
+        elif isinstance(node, ast.alias):
+            names.add(node.asname or node.name.split(".")[0])
+    return names
+
+
+def _cast_return(fn):
+    if _CASTS.keys() & _shadowed(fn):
+        return None
+
+    def dtype(node):
+        if isinstance(node, ast.Name):
+            node = _local_value(fn, node.id)
+        if isinstance(node, ast.Constant):
+            return _TYPES.get(type(node.value))
+        return next((kind for name, kind in _CASTS.items() if _call(node, name, 1)), None)
+
+    returns = {dtype(n.value) for n in ast.walk(fn) if isinstance(n, ast.Return)}
+    if len(returns) == 1:
+        result, = returns
+        if result in _CASTS.values():
+            return result
     return None
 
 
@@ -101,7 +154,17 @@ def try_plan(sources, target, spec):
             methods = {n.name: n for n in cls.body if isinstance(n, ast.FunctionDef)}
             fn = methods.get("_f_" + root)
             if fn is not None and _shape_pattern(fn):
-                return _Report(sources, target, spec, module, tree, cls, methods).plan()
+                cold = set()
+                while True:
+                    report = _Report(sources, target, spec, module, tree, cls, methods)
+                    try:
+                        return report.plan(cold)
+                    except Unsupported as exc:
+                        site = exc.site
+                        if (site is None or site.cell not in report.promoted
+                                or site.cell in cold or site.cell in report.recursive_cone):
+                            raise
+                        cold.add(site.cell)
     return None
 
 
@@ -119,6 +182,10 @@ class _Report:
         self.cells = {}
         self.thunks = {}
         self.keys = {}
+        self.promoted = set()
+        self.owner_methods = {}
+        self.owner_strings = {}
+        self.owner_returns = {}
         self.sizes = spec.get("spaces", {}).get(self.space, {}).get("cells_param_size", {})
         self.receiver = self.defs[self.root].args.args[0].arg
         if any(not isinstance(node, ast.FunctionDef) and _single_name(node) != "__slots__" for node in cls.body):
@@ -155,8 +222,7 @@ class _Report:
         fn = self.defs[name]
         if len(fn.args.args) > 3 or not _export_wrapper(fn, self.methods.get(name), self.receiver):
             self.fail("unverified_report_wrapper", name, fn)
-        if any(isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store) and n.id in _BUILTINS
-               for n in ast.walk(fn)) or _BUILTINS.intersection(p.arg for p in fn.args.args):
+        if _BUILTINS & _shadowed(fn):
             self.fail("shadowed_report_builtin", name, fn)
         for node in ast.walk(fn):
             if (isinstance(node, ast.Attribute) and isinstance(node.ctx, (ast.Store, ast.Del))
@@ -223,6 +289,48 @@ def _mx_assign_params(_mx_space, {p}):
             elif path is not None and len(path) == 2 and path[0] == "_parent":
                 self.members[name] = path[1]
         return self.refs
+
+    def owner(self, alias):
+        if alias not in self.owner_methods:
+            cls_name = "_c_" + self.members[alias]
+            classes = [node for node in self.tree.body if isinstance(node, ast.ClassDef) and node.name == cls_name]
+            methods = {} if len(classes) != 1 else {
+                node.name: node for node in classes[0].body if isinstance(node, ast.FunctionDef)
+            }
+            self.owner_methods[alias] = methods
+            assign = methods.get("_mx_assign_refs")
+            self.owner_strings[alias] = set() if assign is None else {
+                stmt.targets[0].attr for stmt in assign.body
+                if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1
+                and isinstance(stmt.targets[0], ast.Attribute)
+                and _path(stmt.targets[0].value, self.receiver) == ()
+                and isinstance(stmt.value, ast.Constant) and type(stmt.value.value) is str
+            }
+        return self.owner_methods[alias]
+
+    def external_type(self, path, rank=0):
+        if not path or len(path) != 2 or path[0] not in self.members:
+            return None
+        if not rank and path in self.owner_returns:
+            return self.owner_returns[path]
+        owner, name = path
+        methods = self.owner(owner)
+        fn, wrapper = methods.get("_f_" + name), methods.get(name)
+        if (fn is None or wrapper is None or ast.dump(fn.args) != ast.dump(wrapper.args)
+                or not _export_wrapper(fn, wrapper, self.receiver)
+                or len(fn.args.args) != 1 or fn.args.args[0].arg != self.receiver):
+            return None
+        if rank:
+            return "array" + str(rank)
+        dtype = _cast_return(fn)
+        self.owner_returns[path] = "pyint" if dtype == "i64" else dtype
+        return self.owner_returns[path]
+
+    def thunk(self, path, axes, dtype, shape, site):
+        thunk = self.thunks.setdefault(path, Thunk(len(self.thunks), path, axes, dtype, shape, site))
+        if thunk.type != dtype:
+            raise Unsupported("inconsistent_report_thunk", self.target, site.key, site)
+        return thunk
 
     def row_table(self, parameter):
         tables = set()
@@ -308,10 +416,14 @@ def _mx_assign_params(_mx_space, {p}):
             path = _path(value.func, self.receiver)
             if path and len(path) == 1:
                 return known.get(path[0])
+            if not value.args and not value.keywords:
+                dtype = self.external_type(path)
+                if dtype is not None:
+                    return dtype
             if isinstance(value.func, ast.Name):
                 name = value.func.id
-                if name in ("float", "int", "bool"):
-                    return {"float": "f64", "int": "i64", "bool": "bool"}[name]
+                if name in _CASTS:
+                    return _CASTS[name]
                 if name in ("min", "max", "abs"):
                     return self.numeric_type(value.args, local, known)
         if isinstance(value, ast.UnaryOp):
@@ -328,7 +440,32 @@ def _mx_assign_params(_mx_space, {p}):
 
     def numeric_type(self, values, local, known):
         items = {self.type_of(value, local, known) for value in values} - {None}
-        return "f64" if "f64" in items else "i64" if "i64" in items else None
+        return next((dtype for dtype in ("f64", "pyint", "i64") if dtype in items), None)
+
+    def power_bound(self, node, upper, active=()):
+        """Bound ordered float values. A NaN stays real and takes the Python path."""
+        if isinstance(node, ast.Constant) and type(node.value) is float and math.isfinite(node.value):
+            return node.value
+        if isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Sub)):
+            subtract = isinstance(node.op, ast.Sub)
+            left = self.power_bound(node.left, upper, active)
+            right = self.power_bound(node.right, upper != subtract, active)
+            if left is not None and right is not None:
+                return left - right if subtract else left + right
+        if isinstance(node, ast.Call):
+            if _call(node, "min" if upper else "max", 2):
+                limits = [arg.value for arg in node.args if isinstance(arg, ast.Constant)
+                          and type(arg.value) is float and math.isfinite(arg.value)]
+                if limits:
+                    return (min if upper else max)(limits)
+            path = _path(node.func, self.receiver)
+            if path and len(path) == 1 and path[0] in self.defs and path[0] not in active:
+                fn = self.defs[path[0]]
+                limits = [self.power_bound(n.value, upper, (*active, path[0]))
+                          for n in ast.walk(fn) if isinstance(n, ast.Return)]
+                if limits and all(bound is not None for bound in limits):
+                    return (max if upper else min)(limits)
+        return None
 
     def root_parts(self):
         fn = self.check_fn(self.root)
@@ -380,12 +517,12 @@ def _mx_assign_params(_mx_space, {p}):
         if len(axes) != len(indices) or name not in self.ret_types:
             raise Unsupported("unproven_report_cell_type", self.target, site.key, site)
         dtype = self.ret_types[name]
+        if dtype == "pyint":
+            raise Unsupported("unproven_report_cell_type", self.target, site.key, site)
         if name in self.opaque:
             if len(indices) > 1 or name in self.recursive_cone:
                 raise Unsupported("opaque_report_dependency", self.target, site.key, site)
-            ident = len(self.thunks)
-            thunk = self.thunks.setdefault(name, Thunk(ident, (name,), axes, dtype,
-                                                        self.extents(axes, name, fn), self.site(name, fn)))
+            thunk = self.thunk((name,), axes, dtype, self.extents(axes, name, fn), self.site(name, fn))
             return Expr("host", dtype, (thunk.id, indices), site)
         key = tuple((i, arg.type, arg.args[0]) for i, arg in enumerate(indices) if arg.tag == "const")
         keys = tuple(v for i, v in enumerate(indices) if all(i != slot for slot, _, _ in key))
@@ -411,7 +548,7 @@ def _mx_assign_params(_mx_space, {p}):
         cell = Cell(ident, axes, self.ret_types[name], body, layout, bound.site(fn))
         return _split_walk(cell, self.target)
 
-    def plan(self):
+    def plan(self, cold):
         parameter = self.factory()
         self.reference_paths()
         horizon, fields, index_name, pandas_ref = self.root_parts()
@@ -423,7 +560,9 @@ def _mx_assign_params(_mx_space, {p}):
         if not path or len(path) != 1 or path[0] not in self.defs or horizon.args or horizon.keywords:
             self.fail("unsupported_report_horizon", self.root, horizon)
         self.horizon = path[0]
-        self.opaque = {self.horizon} | {name for name in graph if _opaque(self.defs[name], self.receiver)}
+        opaque = {self.horizon} | {name for name in graph if _opaque(self.defs[name], self.receiver)}
+        self.promoted = {name for name in opaque if len(self.defs[name].args.args) > 1}
+        self.opaque = opaque - self.promoted | cold
         self.ret_types = self.types(graph)
         root = _Formula(self, self.root, ())
         length = root.expression(horizon, {})
@@ -516,7 +655,7 @@ class _Formula:
     def fail(self, why, node):
         self.report.fail(why, self.name, node, self.key)
 
-    def expression(self, node, local):
+    def expression(self, node, local, *, error=False):
         expr = self.expr
         if isinstance(node, ast.Constant):
             value = node.value
@@ -545,20 +684,31 @@ class _Formula:
                 return expr(node, "input", dtype, ref.id)
         if isinstance(node, ast.Call) and not node.keywords:
             path = _path(node.func, self.report.receiver)
+            if not node.args:
+                dtype = self.report.external_type(path)
+                if dtype is not None:
+                    thunk = self.report.thunk(path, (), dtype, (), self.site(node))
+                    return expr(node, "host", dtype, thunk.id, ())
+            if _call(node, "float", 1) and isinstance(node.args[0], ast.Subscript):
+                return self.lookup(node, local)
             operands = tuple(self.expression(arg, local) for arg in node.args)
             if path and len(path) == 1 and path[0] in self.report.defs:
                 return self.report.call(path[0], operands, self.site(node))
             if isinstance(node.func, ast.Name):
                 name = node.func.id
-                casts = {"bool": "bool", "int": "i64", "float": "f64"}
-                if name in casts and len(operands) == 1 and operands[0].type in ("i64", "f64", "bool"):
+                if name in _CASTS and len(operands) == 1 and operands[0].type in ("i64", "f64", "bool"):
                     if name == "int" and operands[0].type == "f64":
                         self.fail("unproven_report_cast", node)
-                    return expr(node, "op", casts[name], name, *operands)
+                    return expr(node, "op", _CASTS[name], name, *operands)
+                if (name == "min" and len(operands) == 2 and any(a.type == "pyint" for a in operands)
+                        and all(a.type in ("i64", "pyint") for a in operands)):
+                    return expr(node, "op", "pyint", name, *operands)
                 if (name in ("abs", "min", "max") and len(operands) == (1 if name == "abs" else 2)
                         and {a.type for a in operands} in ({"i64"}, {"f64"})):
                     return expr(node, "op", operands[0].type, name, *operands)
         if isinstance(node, ast.BinOp) and type(node.op) in _BIN:
+            if isinstance(node.op, ast.Pow):
+                return self.power(node, local)
             return self.binary(node, _BIN[type(node.op)], self.expression(node.left, local),
                                self.expression(node.right, local))
         if isinstance(node, ast.UnaryOp):
@@ -570,7 +720,8 @@ class _Formula:
         if isinstance(node, ast.Compare) and all(type(op) in _CMP for op in node.ops):
             operators = tuple(_CMP[type(op)] for op in node.ops)
             values = tuple(self.expression(v, local) for v in (node.left, *node.comparators))
-            if len({v.type for v in values}) == 1:
+            types = {v.type for v in values}
+            if len(types) == 1 or types <= {"i64", "pyint"}:
                 if all(value.tag == "const" for value in values):
                     test = _compare(operators, values)
                     return expr(node, "const", "bool", test)
@@ -581,7 +732,7 @@ class _Formula:
             if test.tag == "const":
                 return self.expression(node.body if test.args[0] else node.orelse, local)
             yes, no = (self.expression(arm, local) for arm in (node.body, node.orelse))
-            if yes.type == no.type:
+            if yes.type == no.type and yes.type != "pyint":
                 return expr(node, "select", yes.type, test, yes, no)
         if isinstance(node, ast.BoolOp):
             name = "and" if isinstance(node.op, ast.And) else "or"
@@ -605,11 +756,77 @@ class _Formula:
                 if isinstance(value, ast.Constant) and type(value.value) is str:
                     parts.append(value.value)
                 elif isinstance(value, ast.FormattedValue) and value.conversion == -1 and value.format_spec is None:
+                    path = _path(value.value, self.report.receiver)
+                    if error and path and len(path) == 2 and path[0] in self.report.members:
+                        self.report.owner(path[0])
+                        if path[1] in self.report.owner_strings[path[0]]:
+                            parts.append(self.expr(value.value, "attribute", "str", path))
+                            continue
                     parts.append(self.expression(value.value, local))
                 else:
                     self.fail("unsupported_report_format", value)
             return expr(node, "format", "str", tuple(parts))
         self.fail("unsupported_report_expression", node)
+
+    def lookup(self, node, local):
+        subscript, = node.args
+        receiver, index = subscript.value, subscript.slice
+        path = _path(receiver.func, self.report.receiver) if isinstance(receiver, ast.Call) else None
+        indices = tuple(index.elts) if isinstance(index, ast.Tuple) else (index,)
+        if (not path or receiver.args or receiver.keywords or len(indices) not in (1, 2)
+                or isinstance(index, ast.Tuple) and len(indices) != 2):
+            self.fail("unsupported_report_lookup", node)
+        dtype = self.report.external_type(path, len(indices))
+        if dtype is None:
+            self.fail("unverified_report_lookup", node)
+        thunk = self.report.thunk(path, (), dtype, (), self.site(receiver))
+        coordinates = tuple(self.expression(key, local) for key in indices)
+        if any(key.type not in ("i64", "pyint") for key in coordinates):
+            self.fail("unsupported_report_lookup_index", node)
+        return self.expr(node, "lookup", "f64", thunk.id, coordinates)
+
+    def power(self, node, local, *, checked=False):
+        base, exponent = (self.expression(value, local) for value in (node.left, node.right))
+        if base.type != "f64" or exponent.type not in ("f64", "i64"):
+            self.fail("unsupported_report_power", node)
+        if exponent.type == "f64":
+            source = _local_value(self.report.defs[self.name], node.left.id) if checked else node.left
+            lower = self.report.power_bound(source, False)
+            if lower is None or not lower >= 0:
+                self.fail("unproven_report_real_power", node)
+        return self.expr(node, "op", "f64", "**", base, exponent)
+
+    def checked_power(self, node, local):
+        if len(node.body) != 2 or len(node.handlers) != 1 or node.orelse or node.finalbody:
+            self.fail("unsupported_report_checked_power", node)
+        assign, retry = node.body
+        target = _single_name(assign)
+        if (target is None or target in self.params or target == self.report.receiver
+                or local.get(target, "f64") != "f64" or not isinstance(assign.value, ast.BinOp)
+                or not isinstance(assign.value.op, ast.Pow)):
+            self.fail("unsupported_report_checked_power", node)
+        base, exponent = assign.value.left, assign.value.right
+        if (not isinstance(base, ast.Name) or not isinstance(exponent, ast.Name)
+                or base.id not in local or exponent.id not in local or target in (base.id, exponent.id)):
+            self.fail("unsupported_report_checked_power", node)
+        expected = ast.parse(
+            f"if {target} - {target} != 0.0 and {base.id} - {base.id} == 0.0:\n"
+            f"    raise float.__pow__({base.id}, {exponent.id})"
+        ).body[0]
+        handler, = node.handlers
+        if (ast.dump(retry) != ast.dump(expected) or not _is_name(handler.type, "OverflowError")
+                or handler.name is not None or len(handler.body) != 1):
+            self.fail("unsupported_report_checked_power", node)
+        error, = handler.body
+        if (not isinstance(error, ast.Raise) or not _call(error.exc, "ValueError", 1)
+                or not isinstance(error.cause, ast.Constant) or error.cause.value is not None
+                or any(_is_name(n, target) for n in ast.walk(error.exc))):
+            self.fail("unsupported_report_checked_power", node)
+        value = self.power(assign.value, local, checked=True)
+        message = self.expression(error.exc.args[0], local, error=True)
+        if message.type != "str":
+            self.fail("unsupported_report_exception", error)
+        return Stmt("checked_power", (target, value, message), self.site(node))
 
     def binary(self, node, op, left, right):
         types = {left.type, right.type}
@@ -634,10 +851,15 @@ class _Formula:
                     self.fail("report_return_type_mismatch", node)
                 return tuple(result + [Stmt("return", (value,), site)]), None
             if isinstance(node, ast.Raise) and node.cause is None and _call(node.exc, "ValueError", 1):
-                message = self.expression(node.exc.args[0], local)
+                message = self.expression(node.exc.args[0], local, error=True)
                 if message.type != "str":
                     self.fail("unsupported_report_exception", node)
                 return tuple(result + [Stmt("raise", ("ValueError", message), site)]), None
+            if isinstance(node, ast.Try):
+                stmt = self.checked_power(node, local)
+                local[stmt.args[0]] = "f64"
+                result.append(stmt)
+                continue
             if isinstance(node, ast.If):
                 test = self.test(node.test, local)
                 if test.tag == "const":
@@ -736,8 +958,12 @@ def _split_walk(cell, target):
             resume = (replace(stmt, args=stmt.args[:-1] + (restarted,)),) + cell.body[i + 1:]
             used = {n.args[0] for n in _tree(resume) if isinstance(n, Expr) and n.tag == "local"}
             locals_ = tuple((n, dtype) for n, dtype in live.items() if n in used)
+            if any(dtype == "pyint" for _, dtype in locals_):
+                raise Unsupported("unproven_report_walk_local", target, cell.site.key, read.site)
             return replace(cell, body=cell.body[:i] + (suspended,), walk=Walk(name, resume, locals_, max(cell.storage.shape)))
         if stmt.tag == "let":
             variable, value = stmt.args
             live[variable] = value.type
+        elif stmt.tag == "checked_power":
+            live[stmt.args[0]] = "f64"
     raise Unsupported("unsupported_report_self_order", target, cell.site.key, read.site)

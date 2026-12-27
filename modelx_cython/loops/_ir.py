@@ -156,5 +156,12 @@ class Plan:
 # Report control starts with let(length, host(...)), followed by ordered
 # column ranges and emit(output_id, row, value). Report inputs use
 # input(input_id), and memoized public thunks use host(thunk_id, indices).
+# lookup(thunk_id, indices) acquires its zero-axis array1/array2 thunk
+# before evaluating the indices, then reads and converts the element to f64.
+# Owner integers use pyint for exact comparison, min, formatting and
+# lookups, retaining their Python width until a native index is proved.
+# attribute(path) reads a string slot in a lazy failure message.
+# checked_power(local, power_expr, message) translates OverflowError to
+# ValueError from None, evaluating the message only on that path.
 # A Walk prefix can end at recur(indices). Its resume block sees the
 # predecessor value as local(walk.result), plus the frame's keys and live locals.

@@ -48,7 +48,7 @@ def _symbolic_op(name, operands, dtype, comparisons=()):
             text = (_and if name == "and" else _or)(values)
         elif name == "int":
             text = a
-        elif dtype != "i64":
+        elif dtype not in ("i64", "pyint"):
             return None
         elif not rest and name == "-":
             text = f"-({a})"
@@ -110,11 +110,12 @@ class _Analysis:
         self.thunks = {item.id: item for item in report.thunks.values()}
         self.reads = []
         self.parameters = {f"h{item.id}" for item in self.thunks.values()
-                           if not item.axes and item.type == "i64"}
+                           if not item.axes and item.type in ("i64", "pyint")}
         self.parameters.update(f"p{item.id}" for item in report.inputs.values() if item.dtype == "i64")
         self.symbols = {name: cell.id for cell in self.cells.values() for name in (cell.site.cell,)
                         if not cell.site.key and not cell.axes and cell.type == "i64"}
-        self.hosts = {item.path[0]: item.id for item in self.thunks.values() if not item.axes and item.type == "i64"}
+        self.hosts = {item.path[0]: item.id for item in self.thunks.values()
+                      if len(item.path) == 1 and not item.axes and item.type == "i64"}
 
     def fail(self, reason, site, key=()):
         raise Unsupported(reason, self.report.target, key, site)
@@ -131,13 +132,20 @@ class _Analysis:
             return locals_.get(args[0])
         if tag == "input":
             return _term(f"p{args[0]}") if expr.type == "i64" else None
+        if tag == "lookup":
+            ident, indices = args
+            if record is not None:
+                self.read(record, ident, (), expr.site, thunk=True)
+            for index in indices:
+                self.expr(index, params, locals_, active, record)
+            return None
         if tag in ("hist", "host"):
             ident, indices = args
             keys = tuple(self.expr(index, params, locals_, active, record) for index in indices)
             if record is not None:
                 self.read(record, ident, keys, expr.site, tag == "host")
             if tag == "host":
-                return _term(f"h{ident}") if expr.type == "i64" and not keys else None
+                return _term(f"h{ident}") if expr.type in ("i64", "pyint") and not keys else None
             return self.scalar(ident, keys, active)
         if tag == "select":
             test, yes, no = args
@@ -229,6 +237,13 @@ class _Analysis:
             return tuple(next_ for env, after in branches for next_ in block(tail, env, after))
         if tag == "let":
             locals_ = {**locals_, args[0]: value(args[1])}
+        elif tag == "checked_power":
+            name, power, message = args
+            result = value(power)
+            error_path, = path.branches(None)[0]
+            error_record = None if consumer is None else (consumer, error_path)
+            self.expr(message, params, locals_, active, error_record)
+            locals_ = {**locals_, name: result}
         elif tag == "eval":
             value(args[0])
         elif tag == "range":
