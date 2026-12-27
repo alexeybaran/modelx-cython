@@ -1,0 +1,60 @@
+name: Verify U0 integration with current lifelib
+'on':
+  push:
+    branches:
+    - ci/u0-lifelib-c249bac
+permissions:
+  contents: read
+jobs:
+  integration:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - os: ubuntu-latest
+          python-version: '3.10'
+        - os: ubuntu-latest
+          python-version: '3.11'
+        - os: ubuntu-latest
+          python-version: '3.13'
+        - os: ubuntu-latest
+          python-version: '3.14'
+        - os: windows-latest
+          python-version: '3.11'
+        - os: windows-latest
+          python-version: '3.13'
+        - os: windows-latest
+          python-version: '3.14'
+    steps:
+    - uses: actions/checkout@v4
+    - name: Set up Python ${{ matrix.python-version }}
+      uses: actions/setup-python@v5
+      with:
+        python-version: ${{ matrix.python-version }}
+    - name: Install dependencies
+      shell: bash
+      run: 'python -m pip install --upgrade pip
+
+        # modelx and lifelib come from GitHub, not from PyPI. modelx goes first
+
+        # because lifelib only requires modelx>=0.32 and would pull it from PyPI.
+
+        pip install git+https://github.com/fumitoh/modelx.git
+
+        pip install git+https://github.com/lifelib-dev/lifelib.git
+
+        pip install -e .
+
+        # pandas and openpyxl read the lifelib model inputs; psutil is imported
+
+        # by samples/basicterm_s/benchmark.py and samples/basicterm_sc/benchmark.py
+
+        pip install pytest pandas openpyxl psutil
+
+        '
+    - name: Test with pytest
+      env:
+        PYTEST_ADDOPTS: ${{ runner.os == 'Windows' && '--basetemp=C:/t' || '' }}
+      run: pytest modelx_cython/tests/
