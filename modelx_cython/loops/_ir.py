@@ -47,12 +47,23 @@ class Input:
     dtype: str
     shape: Tuple[int, ...]
     owner: str
+    path: Tuple[str, ...] = ()
+    scope: str = "request"
 
 
 @dataclass(frozen=True)
 class Storage:
     kind: str
     slots: int
+    shape: Tuple[int, ...] = ()
+
+
+@dataclass(frozen=True)
+class Walk:
+    result: str
+    resume: Tuple[Stmt, ...]
+    live: Tuple[Tuple[str, str], ...]
+    max_depth: int
 
 
 @dataclass(frozen=True)
@@ -63,6 +74,7 @@ class Cell:
     body: Tuple[Stmt, ...]
     storage: Storage
     site: Site
+    walk: Optional[Walk] = None
 
 
 @dataclass(frozen=True)
@@ -85,6 +97,27 @@ class Output:
     key: tuple
     shape: Tuple[int, ...]
     reduction: str
+    label: Optional[str] = None
+    dtype: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class Report:
+    space: Tuple[str, ...]
+    parameter: str
+    index_name: str
+    max_rows: int
+    pandas_ref: Tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Thunk:
+    id: int
+    path: Tuple[str, ...]
+    axes: Tuple[str, ...]
+    type: str
+    shape: Tuple[int, ...]
+    site: Site
 
 
 @dataclass(frozen=True)
@@ -95,6 +128,8 @@ class Plan:
     control: Tuple[Stmt, ...]
     guards: Tuple[Guard, ...]
     outputs: Tuple[Output, ...]
+    report: Optional[Report] = None
+    thunks: Tuple[Thunk, ...] = ()
 
 # Expr arguments:
 # const(value), param(position), local(name), cur/hist(cell_id, indices),
@@ -116,3 +151,9 @@ class Plan:
 # Guard('domain', (cell_id, start, stop), site) gives exact visited keys.
 # Input.kind='array' denotes a direct reference slot named by owner, with
 # shape describing the minimum admitted lengths checked before execution.
+#
+# Report control starts with let(length, host(...)), followed by ordered
+# column ranges and emit(output_id, row, value). Report inputs use
+# input(input_id), and memoized public thunks use host(thunk_id, indices).
+# A Walk prefix can end at recur(indices). Its resume block sees the
+# predecessor value as local(walk.result), plus the frame's keys and live locals.
