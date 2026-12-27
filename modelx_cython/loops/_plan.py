@@ -426,9 +426,18 @@ def plan(sources, targets, spec):
     """Prove and lower a single query without executing Python model code."""
     if len(targets) != 1:
         raise Unsupported("no_qualified_kernel", targets[0] if targets else "")
-    export = _Export(sources, targets[0], spec)
-    initial = export.definition(export.root)
-    root, read, bounds, reduction = _Body(export, initial).root()
+    try:
+        export = _Export(sources, targets[0], spec)
+        initial = export.definition(export.root)
+        root, read, bounds, reduction = _Body(export, initial).root()
+    except Unsupported as exc:
+        if exc.reason in ("no_qualified_kernel", "unsupported_space"):
+            from ._table_plan import try_plan
+
+            report = try_plan(sources, targets[0], spec)
+            if report is not None:
+                return report
+        raise
     cells = [root]
     while len(cells) < len(export.definitions):
         definition = tuple(export.definitions.values())[len(cells)]

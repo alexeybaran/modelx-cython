@@ -1,0 +1,474 @@
+"""Check table load coordinates and bound the native demand call graph."""
+
+import ast
+import re
+from dataclasses import dataclass
+from itertools import product
+
+import islpy as isl
+
+from ._ir import Guard, Unsupported
+
+
+_COMPARE = {"==": "=", "!=": "!=", "<": "<", "<=": "<=", ">": ">", ">=": ">="}
+
+
+def _and(conditions):
+    return " and ".join(f"({p})" for p in conditions) or "1=1"
+
+
+def _or(conditions):
+    return " or ".join(f"({p})" for p in conditions) or "1=0"
+
+
+def _term(value):
+    return (((), value),)
+
+
+def _cases(*values):
+    if all(value is not None for value in values):
+        for parts in product(*values):
+            yield tuple(p for piece, _ in parts for p in piece), tuple(text for _, text in parts)
+
+
+def _symbolic_op(name, operands, dtype, comparisons=()):
+    if any(v is None for v in operands):
+        return None
+    if name not in {*_COMPARE, "+", "-", "*", "//", "min", "max", "not", "and", "or", "chain", "int"}:
+        return None
+    result = []
+    for path, values in _cases(*operands):
+        a, *rest = values
+        if name == "chain" or name in _COMPARE:
+            ops = comparisons if name == "chain" else (name,)
+            text = _and([f"({lhs}) {_COMPARE[op]} ({rhs})" for op, lhs, rhs in zip(ops, values, rest)])
+        elif name == "not":
+            text = f"not ({a})"
+        elif name in ("and", "or"):
+            text = (_and if name == "and" else _or)(values)
+        elif name == "int":
+            text = a
+        elif dtype != "i64":
+            return None
+        elif not rest and name == "-":
+            text = f"-({a})"
+        elif name == "*":
+            if re.fullmatch(r"-?\d+", a):
+                text = f"{a} * ({rest[0]})"
+            elif re.fullmatch(r"-?\d+", rest[0]):
+                text = f"({a}) * {rest[0]}"
+            else:
+                return None
+        elif name in ("min", "max"):
+            text = f"{name}({a}, {rest[0]})"
+        elif name == "//":
+            if not rest[0].isdigit() or int(rest[0]) < 1:
+                return None
+            text = f"floor(({a})/{rest[0]})"
+        else:
+            text = f"(({a}) {name} ({rest[0]}))"
+        result.append((path, text))
+    return tuple(result)
+
+
+@dataclass(frozen=True)
+class _Path:
+    conditions: tuple = ()
+    loops: tuple = ()
+    certain: bool = True
+
+    def add(self, conditions):
+        return _Path(self.conditions + conditions, self.loops, self.certain)
+
+    def loop(self, variable, conditions):
+        return _Path(self.conditions + conditions, self.loops + (variable,), self.certain)
+
+    def branches(self, predicate):
+        if predicate is None:
+            path = _Path(self.conditions, self.loops, False)
+            return (path,), (path,)
+        yes = tuple(self.add(conds + (value,)) for conds, value in predicate)
+        no = tuple(self.add(conds + (f"not ({value})",)) for conds, value in predicate)
+        return yes, no
+
+
+@dataclass(frozen=True)
+class _Read:
+    consumer: int
+    producer: int
+    coordinates: tuple
+    path: _Path
+    site: object
+    thunk: bool = False
+    recur: bool = False
+
+
+class _Analysis:
+    def __init__(self, report):
+        self.report = report
+        self.cells = report.cells
+        self.thunks = {item.id: item for item in report.thunks.values()}
+        self.reads = []
+        self.parameters = {f"h{item.id}" for item in self.thunks.values()
+                           if not item.axes and item.type == "i64"}
+        self.parameters.update(f"p{item.id}" for item in report.inputs.values() if item.dtype == "i64")
+        self.symbols = {name: cell.id for cell in self.cells.values() for name in (cell.site.cell,)
+                        if not cell.site.key and not cell.axes and cell.type == "i64"}
+        self.hosts = {item.path[0]: item.id for item in self.thunks.values() if not item.axes and item.type == "i64"}
+
+    def fail(self, reason, site, key=()):
+        raise Unsupported(reason, self.report.target, key, site)
+
+    def expr(self, expr, params, locals_, active=(), record=None):
+        tag, args = expr.tag, expr.args
+        if tag == "const":
+            if expr.type == "bool":
+                return _term("1=1" if args[0] else "1=0")
+            return _term(str(args[0])) if expr.type == "i64" else None
+        if tag == "param":
+            return params[args[0]]
+        if tag == "local":
+            return locals_.get(args[0])
+        if tag == "input":
+            return _term(f"p{args[0]}") if expr.type == "i64" else None
+        if tag in ("hist", "host"):
+            ident, indices = args
+            keys = tuple(self.expr(index, params, locals_, active, record) for index in indices)
+            if record is not None:
+                self.read(record, ident, keys, expr.site, tag == "host")
+            if tag == "host":
+                return _term(f"h{ident}") if expr.type == "i64" and not keys else None
+            return self.scalar(ident, keys, active)
+        if tag == "select":
+            test, yes, no = args
+            test = self.expr(test, params, locals_, active, record)
+            path = record[1] if record is not None else _Path()
+            result = []
+            for choice, choices in zip((yes, no), path.branches(test)):
+                for sub in choices:
+                    execute = None if record is None else (record[0], sub)
+                    value = self.expr(choice, params, locals_, active, execute)
+                    if value is None or test is None:
+                        result = None
+                    elif result is not None:
+                        result.extend((sub.conditions + cond, text) for cond, text in value)
+            return None if result is None else tuple(result)
+        if tag == "format":
+            for part in args[0]:
+                if not isinstance(part, str):
+                    self.expr(part, params, locals_, active, record)
+            return None
+        if tag == "op":
+            name, *operands = args
+            comparisons = operands.pop(0) if name == "chain" else ()
+            values = []
+            paths = (record[1],) if record is not None else (_Path(),)
+            for operand in operands:
+                if record is None:
+                    value = self.expr(operand, params, locals_, active)
+                else:
+                    alternatives = [self.expr(operand, params, locals_, active, (record[0], path)) for path in paths]
+                    value = alternatives[0] if alternatives else None
+                values.append(value)
+                if name in ("and", "or"):
+                    paths = tuple(sub for path in paths for sub in path.branches(value)[name == "or"])
+            return _symbolic_op(name, values, expr.type, comparisons)
+        return None
+
+    def scalar(self, ident, params, active=()):
+        cell = self.cells[ident]
+        if ident in active or cell.walk is not None or cell.type not in ("i64", "bool") or any(
+                v is None for v in params):
+            return None
+        returned = []
+        pending = self.block(cell.body, params, {}, _Path(), active + (ident,), returned=returned)
+        if pending or any(result is None or not path.certain for path, result in returned):
+            return None
+        return tuple((path.conditions + conds, value) for path, result in returned for conds, value in result)
+
+    def read(self, record, producer, values, site, thunk=False, recur=False):
+        consumer, path = record
+        if any(value is None for value in values):
+            self.fail("unproven_report_load_key", site)
+        for conditions, keys in _cases(*values):
+            self.reads.append(_Read(consumer, producer, keys, path.add(conditions), site, thunk, recur))
+
+    def block(self, body, params, locals_, path, active=(), *, consumer=None, returned=None, suspended=None):
+        if not body:
+            return ((locals_, path),)
+        stmt, *tail = body
+        tag, args = stmt.tag, stmt.args
+        record = None if consumer is None else (consumer, path)
+
+        def value(expr):
+            return self.expr(expr, params, locals_, active, record)
+
+        def block(part, env, branch):
+            return self.block(part, params, env, branch, active, consumer=consumer,
+                              returned=returned, suspended=suspended)
+
+        if tag == "return":
+            result = value(args[0])
+            if returned is not None:
+                returned.append((path, result))
+            return ()
+        if tag == "raise":
+            value(args[1])
+            return ()
+        if tag == "recur":
+            self.read(record, consumer, tuple(value(arg) for arg in args[0]), stmt.site, recur=True)
+            suspended.append((locals_, path))
+            return ()
+        if tag == "if":
+            yes, no = path.branches(value(args[0]))
+            branches = tuple((env, after) for statements, paths in zip(args[1:], (yes, no))
+                             for branch in paths for env, after in block(statements, locals_, branch))
+            return tuple(next_ for env, after in branches for next_ in block(tail, env, after))
+        if tag == "let":
+            locals_ = {**locals_, args[0]: value(args[1])}
+        elif tag == "eval":
+            value(args[0])
+        elif tag == "range":
+            name, lo, hi, _, statements = args
+            variable = f"j{len(path.loops)}"
+            bounds = value(lo), value(hi)
+            if None in bounds:
+                self.fail("unproven_report_reduction_range", stmt.site)
+            for conditions, (start, stop) in _cases(*bounds):
+                branch = path.loop(variable, conditions + (f"({start}) <= {variable} < ({stop})",))
+                block(statements, {**locals_, name: _term(variable)}, branch)
+        else:
+            raise ValueError(f"unexpected table proof statement {tag!r}")
+        return block(tail, locals_, path)
+
+    def horizon(self, thunk):
+        """Use explicit successful-return bounds from a public horizon validator."""
+        fn = self.report.defs[thunk.path[0]]
+        receiver = self.report.receiver
+        local, conditions = {}, []
+        binops = {ast.Add: "+", ast.Sub: "-", ast.Mult: "*", ast.FloorDiv: "//"}
+        cmp = {ast.Eq: "==", ast.NotEq: "!=", ast.Lt: "<", ast.LtE: "<=", ast.Gt: ">", ast.GtE: ">="}
+
+        def value(node):
+            if isinstance(node, ast.Constant) and type(node.value) is int:
+                return _term(str(node.value))
+            if isinstance(node, ast.Name):
+                return local.get(node.id)
+            if isinstance(node, ast.Call) and not node.args and not node.keywords:
+                attr = node.func
+                if isinstance(attr, ast.Attribute) and isinstance(attr.value, ast.Name) and attr.value.id == receiver:
+                    if attr.attr in self.symbols:
+                        return self.scalar(self.symbols[attr.attr], ())
+                    if attr.attr in self.hosts:
+                        return _term(f"h{self.hosts[attr.attr]}")
+            if isinstance(node, ast.BinOp) and type(node.op) in binops:
+                return _symbolic_op(binops[type(node.op)], (value(node.left), value(node.right)), "i64")
+            if isinstance(node, ast.Compare) and all(type(op) in cmp for op in node.ops):
+                return _symbolic_op("chain", tuple(map(value, (node.left, *node.comparators))), "bool",
+                                    tuple(cmp[type(op)] for op in node.ops))
+            return None
+
+        for i, stmt in enumerate(fn.body):
+            if any(isinstance(n, ast.Return) for n in ast.walk(stmt)) and i != len(fn.body) - 1:
+                return ()
+            if isinstance(stmt, ast.If) and not stmt.orelse and len(stmt.body) == 1 and isinstance(stmt.body[0], ast.Raise):
+                test = value(stmt.test)
+                if test is not None:
+                    conditions.append("not (" + _or([_and((*path, condition)) for path, condition in test]) + ")")
+            elif isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 and isinstance(stmt.targets[0], ast.Name):
+                local[stmt.targets[0].id] = value(stmt.value)
+            elif isinstance(stmt, ast.Return):
+                result = value(stmt.value)
+                if result is not None:
+                    conditions.append(_or([_and((*path, f"h{thunk.id} = ({term})")) for path, term in result]))
+            else:
+                for name in (n.id for n in ast.walk(stmt) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)):
+                    local.pop(name, None)
+        return tuple(conditions)
+
+    def load_events(self):
+        for cell, value in self.cells.items():
+            params = tuple(_term(f"a{i}") for i in range(len(value.axes)))
+            suspended = []
+            self.block(value.body, params, {}, _Path(), consumer=cell, suspended=suspended)
+            if value.walk is not None:
+                for local, path in suspended:
+                    self.block(value.walk.resume, params, {**local, value.walk.result: None}, path, consumer=cell)
+
+
+def _temporal_axes(reads, outputs, fail):
+    roles = {output.cell: 0 for output in outputs}
+    before = None
+    while before != roles:
+        before = roles.copy()
+        for read in reads:
+            if read.thunk or read.consumer not in roles:
+                continue
+            source = rf"\ba{roles[read.consumer]}\b"
+            for i, key in enumerate(read.coordinates):
+                if re.search(source, key) and roles.setdefault(read.producer, i) != i:
+                    fail("ambiguous_report_time_axis", read.site)
+    return roles
+
+
+class _Relations:
+    def __init__(self, analysis, horizon, max_rows, roles):
+        self.analysis, self.roles = analysis, roles
+        conditions = analysis.horizon(horizon)
+        self.context = (*conditions, f"h{horizon.id} <= {max_rows}")
+        self.parameters = "[" + ", ".join(sorted(analysis.parameters)) + "] -> "
+        self.length = f"h{horizon.id}"
+
+    def set(self, ident, shape, thunk=False):
+        axes = [f"a{i}" for i in range(len(shape))]
+        bounds = [f"0 <= {var} < {n}" for var, n in zip(axes, shape)]
+        if ident in self.roles and not thunk:
+            bounds.append(f"{axes[self.roles[ident]]} < {self.length}")
+        name = f"h{ident}" if thunk else f"c{ident}"
+        return isl.Set(self.parameters + f"{{ {name}[{', '.join(axes)}] : {_and(self.context + tuple(bounds))} }}")
+
+    def read(self, visit, condition=None, *, lag=False):
+        count = len(self.analysis.cells[visit.consumer].axes)
+        src = ", ".join(f"a{i}" for i in range(count))
+        left = f"c{visit.consumer}[{src}]"
+        name = f"h{visit.producer}" if visit.thunk else f"c{visit.producer}"
+        dst = ", ".join(f"b{i}" for i in range(len(visit.coordinates)))
+        right = f"{name}[{dst}]"
+        terms = tuple(f"b{i} = ({key})" for i, key in enumerate(visit.coordinates))
+        predicate = _and(self.context + visit.path.conditions + terms + (() if condition is None else (condition,)))
+        quantified = list(visit.path.loops)
+        if lag:
+            t = self.roles[visit.consumer]
+            u = self.roles[visit.producer]
+            quantified.extend(f"b{i}" for i in range(len(visit.coordinates)))
+            right = "[d]"
+            predicate = f"({predicate}) and d = a{t} - b{u}"
+        if quantified:
+            predicate = f"exists ({', '.join(quantified)} : {predicate})"
+        return isl.Map(self.parameters + f"{{ {left} -> {right} : {predicate} }}")
+
+
+def _phase_order(ids, edges, fail, reason):
+    needs = {i: set() for i in ids}
+    for read in edges:
+        needs[read.consumer].add(read.producer)
+    phase = {}
+    while needs:
+        ready = tuple(i for i, parents in needs.items() if not parents)
+        if not ready:
+            first = next(read for read in edges if read.consumer in needs and read.producer in needs)
+            fail(reason, first.site)
+        for i in ready:
+            phase[i] = len(phase)
+        needs = {i: parents.difference(ready) for i, parents in needs.items() if i not in ready}
+    return phase
+
+
+def _first_column(reads, maps, domains, seed, roles):
+    """Guaranteed publications in one successfully completed first-column row."""
+    available = {i: domain.subtract(domain) for i, domain in domains.items()}
+    available[seed] = domains[seed]
+    for _ in domains:
+        changed = False
+        for edge, relation in zip(reads, maps):
+            if edge.thunk or not edge.path.certain or edge.consumer not in roles or edge.producer not in roles:
+                continue
+            same_time = relation.equate(isl.dim_type.in_, roles[edge.consumer], isl.dim_type.out, roles[edge.producer])
+            reached = same_time.intersect_domain(available[edge.consumer]).range()
+            if not reached.is_subset(available[edge.producer]):
+                available[edge.producer] = available[edge.producer].union(reached).coalesce()
+                changed = True
+        if not changed:
+            break
+    return available
+
+
+def _minimum_offsets(active, lag, outputs, roles):
+    offsets = {output.cell: 0 for output in outputs}
+    for _ in roles:
+        old = offsets.copy()
+        for edge, _, _ in active:
+            if edge in lag and edge.consumer in offsets:
+                value = offsets[edge.consumer] + lag[edge]
+                offsets[edge.producer] = min(offsets.get(edge.producer, value), value)
+        if offsets == old:
+            break
+    return offsets
+
+
+def verify(report, control, outputs):
+    analysis = _Analysis(report)
+    analysis.load_events()
+    horizon_id = control[0].args[1].args[0]
+    roles = _temporal_axes(analysis.reads, outputs, analysis.fail)
+    relations = _Relations(analysis, analysis.thunks[horizon_id], outputs[0].shape[0], roles)
+    declared = {i: relations.set(i, cell.storage.shape) for i, cell in analysis.cells.items()}
+    mapped = [relations.read(read).intersect_domain(declared[read.consumer]) for read in analysis.reads]
+    first = _first_column(analysis.reads, mapped, declared, outputs[0].cell, roles)
+    # The first column can establish a tighter invariant for a full multi-axis
+    # history. Prove that all other readers, including the recurrence itself,
+    # preserve the invariant before using it as a consumer bound.
+    domains = declared.copy()
+    for i, cell in analysis.cells.items():
+        if len(cell.axes) > 1 and not first[i].is_empty():
+            domains[i] = first[i]
+    for read, relation in zip(analysis.reads, mapped):
+        if not read.thunk and not domains[read.producer].is_equal(declared[read.producer]):
+            if not relation.intersect_domain(domains[read.consumer]).range().is_subset(domains[read.producer]):
+                analysis.fail("unproven_report_history_band", read.site)
+    lags, active, same_tick = {}, [], []
+    for read, relation in zip(analysis.reads, mapped):
+        allowed = relation.intersect_domain(domains[read.consumer])
+        if allowed.is_empty():
+            continue
+        producer = (relations.set(read.producer, analysis.thunks[read.producer].shape, thunk=True)
+                    if read.thunk else domains[read.producer])
+        outside = allowed.range().subtract(producer)
+        if not outside.is_empty():
+            raise Unsupported("report_load_outside_bounds", report.target, read.site.key, read.site)
+        if read.thunk:
+            continue
+        timed = read.consumer in roles and read.producer in roles
+        if timed:
+            lag = relations.read(read, lag=True).intersect_domain(domains[read.consumer]).range()
+            minimum = lag.dim_min_val(0).to_python()
+            if minimum < 0 or read.recur and minimum == 0:
+                analysis.fail("nonmonotone_report_dependency", read.site)
+            if minimum == 0:
+                same_tick.append(read)
+            lags[read] = minimum
+        elif read.recur:
+            analysis.fail("unproved_report_walk_axis", read.site)
+        elif read.consumer not in roles and read.producer in roles:
+            analysis.fail("untimed_report_depends_on_clock", read.site)
+        elif read.consumer not in roles:
+            same_tick.append(read)
+        active.append((read, allowed, timed))
+    phases = _phase_order(analysis.cells, same_tick, analysis.fail, "cyclic_report_phase")
+    schedule = isl.UnionMap("{ }")
+    for ident, cell in analysis.cells.items():
+        keys = ", ".join(f"a{i}" for i in range(len(cell.axes)))
+        time = f"a{roles[ident]}" if ident in roles else "-1"
+        time_map = isl.Map(relations.parameters + f"{{ c{ident}[{keys}] -> [{time}, {phases[ident]}] }}")
+        schedule = schedule.union(time_map.intersect_domain(domains[ident]).to_union_map())
+    if not schedule.is_single_valued():
+        analysis.fail("ambiguous_report_schedule", outputs[0].read.site)
+    clock = schedule.range().universe()
+    order = clock.lex_lt_union_set(clock).reverse()
+    offsets = _minimum_offsets(active, lags, outputs, roles)
+    certified = {}
+    for read, relation, timed in active:
+        ordered = relation.to_union_map().apply_domain(schedule).apply_range(schedule)
+        if not ordered.is_subset(order):
+            analysis.fail("unordered_report_dependency", read.site)
+        if read.recur:
+            continue
+        key = read.consumer, read.producer, read.site
+        warm = (timed and read.consumer in offsets and offsets[read.consumer] + lags[read] > 0
+                and relation.range().is_subset(first[read.producer]))
+        certified[key] = certified.get(key, True) and warm
+    cold = [read for read, _, _ in active if not read.recur
+            and not certified.get((read.consumer, read.producer, read.site), False)]
+    _phase_order(analysis.cells, cold, analysis.fail, "unproved_report_call_depth")
+    return tuple(Guard("warm_read", (consumer, producer), site)
+                 for (consumer, producer, site), warm in certified.items() if warm)
