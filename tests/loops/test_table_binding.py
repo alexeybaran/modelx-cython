@@ -603,3 +603,83 @@ def test_report_slot_batch_rechecks_descriptors():
     assert read(item)("first") == 1
     with pytest.raises(AttributeError):
         read(item)("second")
+
+
+def test_native_lookup_uses_live_factory_key_and_owner_result(tmp_path):
+    pytest.importorskip("islpy")
+    from modelx_cython.cli import _read_loop_sources
+    from modelx_cython.loops._translate import preflight
+
+    path = tmp_path / "KeyedBook"
+    model = mx.new_model("KeyedBook")
+    try:
+        data = model.new_space("Ledger")
+        data.pd = pd
+        data.np = np
+        data.new_cells(formula="def rows():\n    return pd.DataFrame({'n': [3, 3]})\n")
+        data.new_cells(formula="def limit():\n    return int(2) if len(rows()) else 0\n")
+        data.new_cells(formula=("def values():\n"
+                                "    hook = getattr(np, '_report_array_hook', None)\n"
+                                "    return np.array([[1., 2.], [10., 20.]]) if hook is None else hook()\n"))
+        cover = model.new_space("Cover", formula=item)
+        cover.pd = pd
+        cover.ledger = data
+        cover.new_cells(formula="def row():\n    return ledger.rows().iloc[policy]\n")
+        cover.new_cells(formula="def length():\n    return int(row()['n'])\n")
+        cover.new_cells(formula=("def value(t):\n"
+                                 "    if t >= ledger.limit():\n        return 0.0\n"
+                                 "    return float(ledger.values()[policy, t])\n"))
+        cover.new_cells(formula=("def report():\n    months = list(range(length()))\n"
+                                 "    return pd.DataFrame({'cost': [value(t) for t in months]},\n"
+                                 "                        index=pd.Index(months, name='month'))\n"))
+        model.export(path)
+    finally:
+        model.close()
+
+    targets = ("Cover.report",)
+    spec = {"spaces": {"Cover": {"cells_param_size": {"t": 3}}}}
+    plan, build = preflight(_read_loop_sources(path, path.name + "_cy"), targets, spec, path, None)
+    assert any(value.path == ("policy",) for value in plan.inputs)
+    assert any(cell.site.cell == "value" for cell in plan.cells)
+    assert all(thunk.path != ("value",) for thunk in plan.thunks)
+    native = build.stage(path)
+    setup = tmp_path / "setup.py"
+    create_setup(path.name, [native], setup, strict_float=native)
+    assert compile_main(tmp_path, setup) == 0
+
+    driver = """
+import numpy as np
+from KeyedBook import mx_model
+from modelx_cython.loops import prepare
+
+def query(host):
+    return prepare(host, targets=['report'], mode='require')
+
+assert query(type(mx_model)().Cover).totals(2)['report']['cost'].tolist() == [11., 22., 0.]
+for compiled in (False, True):
+    model = type(mx_model)()
+    item = model.Cover(0)
+    calls = []
+
+    class First:
+        def __getitem__(self, key):
+            assert type(key[0]) is np.int64 and key == (1, 0)
+            model.Ledger._v_values = np.array([[1., 2.], [10., 200.]])
+            return 10.
+
+    def array():
+        calls.append(item.policy)
+        item.policy = np.int64(1)
+        return First()
+
+    np._report_array_hook = array
+    try:
+        run = query(item).run()['report'] if compiled else item.report()
+        assert run['cost'].tolist() == [10., 200., 0.]
+        assert calls == [0]
+    finally:
+        del np._report_array_hook
+"""
+    run = subprocess.run([sys.executable, "-B", "-c", driver], cwd=tmp_path,
+                         text=True, capture_output=True)
+    assert run.returncode == 0, run.stdout + run.stderr

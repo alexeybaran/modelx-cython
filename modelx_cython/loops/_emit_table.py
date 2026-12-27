@@ -215,8 +215,20 @@ class _ReportEmitter(_Emitter):
                 self.unsupported("report_array_lookup_abi", expression.site)
             # Acquire the receiver before the index expressions, and check its
             # live layout only after those expressions have run.
-            array = body.assign("object", f"{self.name(f'array_{identifier}')}({_CTX})")
-            keys = tuple(body.assign(_REPORT_TYPES[coord.type], get(coord)) for coord in coordinates)
+            item_keyed = any(coord.tag == "item_key" for coord in coordinates)
+            if item_keyed:
+                path = ".".join(self.thunks[identifier].path)
+                self.event(body, "host", str(identifier), "()")
+                array = body.assign("object", f"{_CTX}.host.{path}()")
+            else:
+                array = body.assign("object", f"{self.name(f'array_{identifier}')}({_CTX})")
+            keys = []
+            for coord in coordinates:
+                if coord.tag == "item_key":
+                    key = f"{_CTX}.host.{'.'.join(coord.args[1])}"
+                else:
+                    key = get(coord)
+                keys.append(body.assign(_REPORT_TYPES[coord.type], key))
             event = (str(self.consumer), str(identifier), str(expression.site.line), _tuple(keys))
             self.event(body, "demand", *event)
             read = self.name(f"lookup_{rank}")
@@ -227,9 +239,22 @@ class _ReportEmitter(_Emitter):
                     if coord.type == "pyint":
                         overflow = body.temporary(f"{_CY}.int")
                         overflows.append(overflow)
-                        key = body.assign(_INT, f"_mx_h_as_i64({key}, {_CY}.address({overflow}))")
+                        cast = f"_mx_h_as_i64({key}, {_CY}.address({overflow}))"
+                        if coord.tag == "item_key":
+                            native = body.temporary(_INT)
+                            bound = f"{_CTX}.input_{coord.args[0]}"
+                            body.line(f"if {key} is {bound} and type({key}) is int:")
+                            body.line(f"    {native} = {cast}")
+                            body.line("else:")
+                            body.line(f"    {overflow} = 1")
+                            key = native
+                        else:
+                            key = body.assign(_INT, cast)
                     narrowed.append(key)
                 subscript = keys[0] if rank == 1 else _tuple(keys)
+                if item_keyed:
+                    # Preserve the original index objects for custom arrays.
+                    overflows.append(f"not _mx_h_cnp.PyArray_CheckExact({array})")
                 self.scoped(body, f"if {' or '.join(overflows)}:",
                             lambda: body.line(f"{result} = float({array}[{subscript}])"))
                 self.scoped(body, "else:", lambda: body.line(f"{result} = {_call(read, (array, *narrowed))}"))

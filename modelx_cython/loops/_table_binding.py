@@ -526,9 +526,9 @@ class _TableEntry:
                 or registry.get(key) is not host):
             raise self.fail("report_item_host")
         self._cold(read)
-        return self._bindings(host, model, base, classes, pd, read)
+        return self._bindings(host, model, base, classes, pd, read, key)
 
-    def _bindings(self, host, model, base, classes, pd, read=None):
+    def _bindings(self, host, model, base, classes, pd, read=None, key=None):
         self._verify_refs(host, self.metadata["owner_refs"][self.metadata["space"]], model, read)
         if _follow(host, self.metadata["pandas_ref"], read) is not pd:
             raise self.fail("report_pandas_changed")
@@ -539,8 +539,14 @@ class _TableEntry:
         for path in self.owner_paths:
             self._owner(host, path, model, base, classes, read)
         values = []
+        parameter = (self.metadata["parameter"],)
         for path, dtype in self.metadata["inputs"]:
-            value = _follow(host, path, read)
+            if path == parameter and dtype == "pyint":
+                # The book validates its base before any item exists. Only
+                # inputs from its item validator are passed into the formula.
+                value = 0 if key is None else key
+            else:
+                value = _follow(host, path, read)
             if dtype == "pyint":
                 if type(value) is not int:
                     raise self.fail("input_scalar_type")

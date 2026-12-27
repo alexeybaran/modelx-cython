@@ -104,6 +104,9 @@ def _cast_return(fn, resolve=None):
             return dtype(_local_value(fn, node.id, node))
         if isinstance(node, ast.Constant):
             return _TYPES.get(type(node.value))
+        if isinstance(node, ast.IfExp):
+            yes, no = dtype(node.body), dtype(node.orelse)
+            return yes if yes == no else None
         if resolve is not None:
             if isinstance(node, ast.Call) and (result := resolve(node)) is not None:
                 return result
@@ -611,7 +614,7 @@ def _mx_assign_params(_mx_space, {p}):
         return _split_walk(cell, self.target)
 
     def plan(self, cold):
-        parameter = self.factory()
+        parameter = self.parameter = self.factory()
         self.reference_paths()
         horizon, fields, index_name, pandas_ref = self.root_parts()
         graph = self.graph()
@@ -840,10 +843,18 @@ class _Formula:
         if dtype is None:
             self.fail("unverified_report_lookup", node)
         thunk = self.report.thunk(path, (), dtype, (), self.site(receiver))
-        coordinates = tuple(self.expression(key, local) for key in indices)
-        if any(key.type != "i64" for key in coordinates):
+        parameter = self.report.parameter
+        coordinates = []
+        for key in indices:
+            if _path(key, self.report.receiver) == (parameter,):
+                inputs = self.report.inputs
+                field = inputs.setdefault(parameter, Input(len(inputs), "scalar", "pyint", (), parameter, (parameter,)))
+                coordinates.append(self.expr(key, "item_key", "pyint", field.id, field.path))
+            else:
+                coordinates.append(self.expression(key, local))
+        if any(key.type != "i64" and key.tag != "item_key" for key in coordinates):
             self.fail("unsupported_report_lookup_index", node)
-        return self.expr(node, "lookup", "f64", thunk.id, coordinates)
+        return self.expr(node, "lookup", "f64", thunk.id, tuple(coordinates))
 
     def power(self, node, local, *, checked=False):
         base, exponent = (self.expression(value, local) for value in (node.left, node.right))
