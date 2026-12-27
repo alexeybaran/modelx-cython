@@ -335,6 +335,8 @@ class _ReportEmitter(_Emitter):
         index = body.declare("_mx_h_frame", _INT)
         value = body.declare(_VALUE, _TYPES[cell.type])
         body.declare(_KEYS, f"{_INT}[{len(keys)}]")
+        for i, key in enumerate(keys):
+            body.line(f"{_KEYS}[{i}] = {key}")
         body.line("try:")
         body.depth += 1
         body.line("while True:")
