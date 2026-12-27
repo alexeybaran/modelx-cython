@@ -62,7 +62,7 @@ jobs:
           "$python_path" -m pip freeze
           "$python_path" installed_smoke.py
           if [[ "$CHECK_BOUNDARY" == true ]]; then
-            "$python_path" -m pip install pytest
+            "$python_path" -m pip install pytest pandas
             "$python_path" -m pytest -q test_*.py
           fi
           if [[ "$CHECK_ISL" == true ]]; then
@@ -70,6 +70,6 @@ jobs:
             "$python_path" -m pip check
             "$python_path" installed_smoke.py --isl
             if [[ "$CHECK_BOUNDARY" == true ]]; then
-              "$python_path" -I -m pytest -q test_plan.py test_integration_native.py test_emit_trace.py
+              "$python_path" -I -m pytest -q test_plan.py test_integration_native.py test_emit_trace.py test_table_plan.py
             fi
           fi
