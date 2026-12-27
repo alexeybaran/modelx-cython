@@ -108,6 +108,7 @@ class Report:
     index_name: str
     max_rows: int
     pandas_ref: Tuple[str, ...]
+    row_table: Tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
