@@ -563,7 +563,9 @@ def _pure_fold_updates(body, defined, weight):
     return defined
 
 
-def _shared_member(cell, before, statement, weights):
+def _shared_member(cell, index, weights):
+    before = cell.body[:index]
+    statement = cell.body[index]
     iterator, _, _, _, body = statement.args
     amount, _ = body[0].args
     updates = body[1:]
@@ -581,6 +583,10 @@ def _shared_member(cell, before, statement, weights):
     earlier = {node.args[0] for node in _tree(before) if isinstance(node, Stmt)
                and node.tag in ("let", "range", "checked_power")}
     if not state or writes.intersection(earlier).difference(state) or amount in earlier:
+        return None
+    uncopied = (writes | {iterator, amount}).difference(state)
+    if any(node.args[0] in uncopied for node in _tree(cell.body[index + 1:])
+           if isinstance(node, Expr) and node.tag == "local"):
         return None
     states = tuple(reversed(state))
 
@@ -660,7 +666,7 @@ def _dense_folds(cells, roles, domains, active, lags, outputs, first):
                 if not any(node.args[0] in (amount, iterator) for node in _tree(body[1:])
                            if isinstance(node, Stmt) and node.tag in ("let", "range", "checked_power")):
                     builders.append((consumer, statement.site, walk_id, demand))
-            elif (member := _shared_member(cell, cell.body[:i], statement, weights)) is not None:
+            elif (member := _shared_member(cell, i, weights)) is not None:
                 members.append((walk_id, demand, member))
     return (*used.values(), *folds, *_shared_folds(builders, members))
 
