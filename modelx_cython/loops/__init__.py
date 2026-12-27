@@ -76,6 +76,10 @@ class _Query:
             from ._binding import find
 
             self._entry = find(host, request.targets)
+            if self._entry is None:
+                from ._table_binding import find_table
+
+                self._entry = find_table(host, request.targets)
             if self._entry is not None:
                 self._request = request._replace(
                     route="kernel", reason="native_kernel", selected=len(request.targets))
@@ -83,6 +87,13 @@ class _Query:
     def explain(self):
         """Return a fresh description of the route and selected root count."""
         return self._request.explain()
+
+    def totals(self, count):
+        """Sum a complete book in a prepared native table request."""
+        operation = getattr(self._entry, "totals", None)
+        if operation is None:
+            raise RuntimeError("loops: totals requires a native report request")
+        return {self._request.targets[0]: operation(self._host, count)}
 
     def run(self):
         """Call the roots in order and return their values by target name."""

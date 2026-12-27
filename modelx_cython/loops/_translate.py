@@ -15,6 +15,10 @@ _PYTHON_TYPES = {"bool": bool, "i64": int, "f64": float}
 
 def preflight(sources, targets, spec, model_path, sample_path):
     lowering = plan(sources, targets, spec)
+    if lowering.report is not None:
+        from ._table_build import inspect_report
+
+        return lowering, inspect_report(lowering, model_path)
     proof = prove_sample(lowering, sources, model_path, sample_path)
     # U0 keeps keyword-called methods at the Python boundary, even when
     # the keyword call appears in a formula outside this request.

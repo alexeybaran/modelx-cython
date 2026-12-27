@@ -71,6 +71,32 @@ bounded one-dimensional recurrence, and an ordered sum. The usual
 a contiguous, read-only NumPy array with a stable immutable `bytes`
 owner. `run()` checks the current bindings before entering the kernel.
 
+## Native reports
+
+An admitted table root builds a native module alongside the original Python
+export as part of the ordinary CLI build. Use the same `loops` declaration
+to select the root. The CLI also builds its ordinary Cython package.
+
+A report request takes a fresh ItemSpace from the original Python export.
+It returns the labeled table for that item. For a full book, prepare the
+base Space and call `totals(count)` with the number of physical rows. The
+reduction visits those rows in order and returns a compensated sum. It
+releases the ItemSpaces it acquires, including when a Cell raises.
+
+```python
+one = prepare(model.Projection[0], targets=["result_cf"], mode="require")
+result = one.run()["result_cf"]
+del model.Projection[0]
+book = prepare(model.Projection, targets=["result_cf"], mode="require")
+total = book.totals(len(model.Data.model_point_table()))["result_cf"]
+```
+
+The report path requires the GIL, stable inputs, and exclusive use of the
+export during the request. An ItemSpace with populated Cell caches, a
+removed or replaced ItemSpace, and a book factory with outstanding items
+are rejected before policy calculations. Public Data methods keep their
+ordinary behavior, including their caches.
+
 ## Optional dependency
 
 `pip install "modelx-cython[loops]"` adds islpy 2026.2.2 as a build-time

@@ -1,0 +1,142 @@
+"""Build a native report sidecar without rewriting its Python export."""
+
+import ast
+from dataclasses import dataclass
+from hashlib import sha256
+from importlib.util import find_spec
+import json
+from pathlib import Path
+
+from ._ir import Unsupported
+
+
+def _sources(path):
+    return {file.relative_to(path).as_posix(): sha256(file.read_bytes()).hexdigest()
+            for file in sorted(path.rglob("*.py"))}
+
+
+def _cold_fields(initializer):
+    dictionaries, flags, values = set(), set(), set()
+    for stmt in initializer.body:
+        if not isinstance(stmt, ast.Assign) or len(stmt.targets) != 1:
+            continue
+        lhs = stmt.targets[0]
+        if not isinstance(lhs, ast.Attribute) or not isinstance(lhs.value, ast.Name):
+            continue
+        if lhs.value.id != "_self":
+            continue
+        name, value = lhs.attr, stmt.value
+        if name.startswith("_v_") and isinstance(value, ast.Dict) and not value.keys:
+            dictionaries.add(name)
+        elif name.startswith("_v_") and isinstance(value, ast.Constant) and value.value is None:
+            values.add(name[3:])
+        elif name.startswith("_has_") and isinstance(value, ast.Constant) and value.value is False:
+            flags.add(name[5:])
+        elif name.startswith(("_v_", "_has_")):
+            raise ValueError("unrecognized cache initialization")
+    if values != flags:
+        raise ValueError("unpaired cache initialization")
+    return sorted(dictionaries), ["_has_" + name for name in sorted(flags)]
+
+
+def _check_boot(methods, space):
+    template = ast.parse(f"""\
+def __init__(_self, parent):
+    _self._space = _self
+    _self._parent = parent
+    _self._model = parent._model
+    _self._name = {space!r}
+    _self._mx_spaces = {{}}
+    _self._mx_cells = {{}}
+    _self._mx_is_cells_set = False
+    _self._mx_itemspaces = {{}}
+    _self._mx_roots = []
+""").body[0]
+    initializer = methods["__init__"]
+    prefix = len(template.body)
+    if (initializer.decorator_list or initializer.returns
+            or ast.dump(initializer.args) != ast.dump(template.args)
+            or list(map(ast.dump, initializer.body[:prefix])) != list(map(ast.dump, template.body))):
+        raise ValueError("unrecognized item initializer")
+    for stmt in initializer.body[prefix:]:
+        target = stmt.targets[0] if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1 else None
+        if (not isinstance(target, ast.Attribute) or not isinstance(target.value, ast.Name)
+                or target.value.id != "_self" or not target.attr.startswith(("_v_", "_has_"))):
+            raise ValueError("unrecognized item initialization statement")
+    copy = methods["_mx_copy_refs"]
+    args = ast.parse("def _mx_copy_refs(_self, base, base_root): pass").body[0].args
+    if copy.decorator_list or copy.returns or ast.dump(copy.args) != ast.dump(args):
+        raise ValueError("unrecognized reference copy signature")
+    for stmt in copy.body:
+        if isinstance(stmt, ast.Pass):
+            continue
+        if not isinstance(stmt, ast.Assign) or len(stmt.targets) != 1 or not isinstance(stmt.targets[0], ast.Attribute):
+            raise ValueError("unrecognized reference copy")
+        field = stmt.targets[0].attr
+        same = f"_self.{field} = base.{field}"
+        allowed = [same]
+        if isinstance(stmt.value, ast.IfExp) and isinstance(stmt.value.body, ast.Attribute):
+            relative = stmt.value.body.attr
+            allowed.append(f"_self.{field} = _self._parent.{relative} if base.{field}._mx_is_in(base_root) else base.{field}")
+        if field.startswith("_") or ast.dump(stmt) not in {ast.dump(ast.parse(text).body[0]) for text in allowed}:
+            raise ValueError("unrecognized reference copy")
+    return _cold_fields(initializer)
+
+
+@dataclass(frozen=True)
+class ReportBuild:
+    generated: str
+    metadata: dict
+
+    def matches(self, original, copied=None, *, before=False):
+        expected = self.metadata["sources"]
+        return _sources(original) == expected and (copied is None or _sources(copied) == expected)
+
+    def stage(self, path):
+        key = sha256((self.generated + json.dumps(self.metadata, sort_keys=True)).encode()).hexdigest()
+        directory = path.parent / (path.name + "_loops")
+        directory.mkdir(exist_ok=True)
+        source = directory / ("_mx_table_" + key[:16] + ".py")
+        source.write_text(self.generated + f"\n_mx_table_id = {key!r}\n", encoding="utf-8")
+        manifest = dict(self.metadata, module=source.stem, build_id=key)
+        (directory / "report.json").write_text(json.dumps(manifest), encoding="utf-8")
+        return source.relative_to(path.parent)
+
+
+def inspect_report(plan, path):
+    report = plan.report
+    root, = plan.roots
+    cell = next(cell for cell in plan.cells if cell.id == root.cell)
+    if (len(report.space) != 1 or not report.row_table or not path.name.isidentifier()
+            or any(item.kind != "scalar" or not item.path for item in plan.inputs)):
+        raise Unsupported("report_host_abi", root.target, site=cell.site)
+    space, = report.space
+    try:
+        exporter = Path(find_spec("modelx").origin).parent / "export" / "_mx_sys.py"
+        if exporter.read_text(encoding="utf-8") != (path / "_mx_sys.py").read_text(encoding="utf-8"):
+            raise ValueError("unrecognized export runtime")
+        cls = next(node for node in ast.parse((path / "_mx_classes.py").read_bytes()).body
+                   if isinstance(node, ast.ClassDef) and node.name == cell.site.cls)
+        methods = {fn.name: fn for fn in cls.body if isinstance(fn, ast.FunctionDef)}
+        release = ast.parse("""\
+def __delitem__(_self, item):
+    del _self._mx_itemspaces[item]
+""").body[0]
+        if ast.dump(methods[release.name]) != ast.dump(release):
+            raise ValueError("unrecognized item release")
+        dictionaries, flags = _check_boot(methods, space)
+    except (OSError, KeyError, StopIteration, SyntaxError, ValueError) as exc:
+        raise Unsupported("report_factory_abi", root.target, site=cell.site) from exc
+
+    metadata = dict(
+        target=root.target, cls=cell.site.cls, space=space, parameter=report.parameter,
+        index_name=report.index_name, max_rows=report.max_rows, pandas_ref=report.pandas_ref,
+        labels=[output.label for output in plan.outputs], row_table=report.row_table,
+        inputs=[(item.path, item.dtype) for item in plan.inputs],
+        refs=[guard.args for guard in plan.guards if guard.kind == "reference"],
+        thunks=[thunk.path for thunk in plan.thunks], sources=_sources(path),
+        cold_dicts=dictionaries, cold_flags=flags,
+    )
+    from ._emit_table import emit_table
+
+    return ReportBuild(emit_table(plan), metadata)

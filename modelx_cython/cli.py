@@ -463,9 +463,14 @@ def main_handler(args: argparse.Namespace, stdout: IO[str], stderr: IO[str]) -> 
         # Phase 2: finalize U0 type, signature and cache decisions.
         module_infos = {u.module_info.fqname: u.module_info for u in units}
         resolver, cells_kinds, ref_kinds = _finalize_modules(module_infos)
+        table_module = None
         if lowering is not None:
             try:
-                fragments = finish(lowering, logger, module_infos)
+                if lowering.report is None:
+                    fragments = finish(lowering, logger, module_infos)
+                else:
+                    table_module = sample_proof.stage(orig_path)
+                    modules.append(table_module)
             except Unsupported as exc:
                 print(f"loops: {exc}", file=stderr)
                 return 1
@@ -494,7 +499,7 @@ def main_handler(args: argparse.Namespace, stdout: IO[str], stderr: IO[str]) -> 
             u.abs_init_path.write_text("from . cimport _mx_classes", encoding="utf-8")
             modules.append(u.rel_src_path)
 
-        create_setup(model_name, modules=modules, setup_file=setup_file)
+        create_setup(model_name, modules=modules, setup_file=setup_file, strict_float=table_module)
 
     if args.translate_only:
         return 0
@@ -679,7 +684,7 @@ def main(argv: Sequence[str], stdout: IO[str], stderr: IO[str]) -> int:
     return main_handler(args, stdout, stderr)
 
 
-def create_setup(model_name: str, modules: Sequence[str], setup_file: pathlib.Path):
+def create_setup(model_name: str, modules: Sequence[str], setup_file: pathlib.Path, *, strict_float=None):
     """Write a ``setup.py`` that cythonizes the translated modules.
 
     The generated script calls :func:`setuptools.setup` with
@@ -704,14 +709,25 @@ def create_setup(model_name: str, modules: Sequence[str], setup_file: pathlib.Pa
         Path of the ``setup.py`` file to write.
     """
 
-    modules_str = textwrap.indent(",\n".join(
-        ['"' + s.as_posix() + '"' for s in modules]
-    ), " " * 8)
+    entries = []
+    for path in modules:
+        source = path.as_posix()
+        if path == strict_float:
+            name = ".".join(path.with_suffix("").parts)
+            entries.append(f"Extension({name!r}, [{source!r}], extra_compile_args=fp_flags)")
+        else:
+            entries.append('"' + source + '"')
+    modules_str = textwrap.indent(",\n".join(entries), " " * 8)
+    fp_support = ""
+    if strict_float is not None:
+        fp_support = ('import os\nfrom setuptools import Extension\n'
+                      'fp_flags = ["/fp:strict"] if os.name == "nt" else '
+                      '["-ffp-contract=off", "-fno-fast-math"]\n')
 
     setup_script = textwrap.dedent("""\
     import sys
     from setuptools import setup
-    from Cython.Build import cythonize
+    {fp_support}from Cython.Build import cythonize
 
     setup(
         name="{model_name}",
@@ -727,6 +743,7 @@ def create_setup(model_name: str, modules: Sequence[str], setup_file: pathlib.Pa
     setup_file.write_text(
         setup_script.format(
             model_name=model_name,
+            fp_support=fp_support,
             modules_str=modules_str),
         encoding="utf-8")
 
