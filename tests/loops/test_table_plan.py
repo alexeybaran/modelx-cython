@@ -32,6 +32,7 @@ def _export_source(tmp_path_factory, *, decay=None, initial=None):
         roll = model.new_space("Engine", formula="def item(physical):\n    return None\n")
         roll.pd = pd
         roll.owner = data
+        roll.balance = 2 ** 80
         for code in (
             "def model_item():\n    return owner.roster().iloc[physical]\n",
             "def extent():\n    return 5\n",
@@ -158,7 +159,8 @@ def test_report_lowers_external_tables_and_preserves_wide_integers(source):
     nodes = {cell.site.cell: tuple(_tree(cell.body)) for cell in result.cells}
     lookups = [n for n in nodes["indexed"] if n.tag == "lookup"]
     assert [n.args[0] for n in lookups] == [thunks["owner", "grid"].id, thunks["owner", "row"].id]
-    assert [[key.type for key in n.args[1]] for n in lookups] == [["i64", "pyint"], ["pyint"]]
+    assert [[key.type for key in n.args[1]] for n in lookups] == [["i64", "i64"], ["i64"]]
+    assert all(n.args[1][-1].tag == "narrow" for n in lookups)
     assert [n.args for n in nodes["indexed"] if n.tag == "attribute"] == [(("owner", "note"),)]
     assert any(n.tag == "op" and n.args[0] == "**" for n in nodes["decay"])
 
@@ -258,3 +260,77 @@ def test_horizon_requires_exact_integer_on_all_exits(source):
 
     guessed = source.replace(prefix + "return 5", prefix + "return 2 ** (-1)")
     _refusal(guessed, "unproven_report_cell_type", "extent")
+
+
+def test_precision_sensitive_integer_true_division_refuses_before_sample(tmp_path_factory):
+    source = _export_source(tmp_path_factory, decay="return 9007199254740991 + month + 2",
+                            initial="10.0 if decay(month) / 3 == 3002399751580331.0 else 0.0")
+    _refusal(source, "unproven_integer_division", "sum_count")
+
+
+@pytest.mark.parametrize(("decay", "initial", "operator"), [
+    ("return 4611686018427387904 + month", "float(decay(month) + decay(month))", "+"),
+    ("return month - 4611686018427387904 - 4611686018427387904", "float(abs(decay(month)))", "abs"),
+    ("return month - 9223372036854775808", "float(decay(month) // -1)", "//"),
+    ("return month", "float(decay(month) // 0)", "//"),
+    ("return month", "float(decay(month) % 0)", "%"),
+    ("return 4611686018427387904 + month", "float(decay(month) * 3)", "*"),
+])
+def test_unsafe_intermediate_integer_ops_are_boxed(tmp_path_factory, decay, initial, operator):
+    source = _export_source(tmp_path_factory, decay=decay, initial=initial)
+    result = _plan(source)
+    cell = next(c for c in result.cells if c.site.cell == "sum_count")
+    assert any(n.tag == "op" and n.args[0] == operator and n.type == "pyint" for n in _tree(cell.body))
+
+
+def test_exact_intermediate_narrows_only_after_cancellation(tmp_path_factory):
+    source = _export_source(tmp_path_factory,
+                            decay="return (9223372036854775807 + month + 2) - 9223372036854775807",
+                            initial="float(decay(month))")
+    result = _plan(source)
+    cell = next(c for c in result.cells if c.site.cell == "decay")
+    assert cell.type == "i64"
+    value, = cell.body[-1].args
+    assert (value.tag, value.type, value.args[0].tag, value.args[0].type) == ("narrow", "i64", "op", "pyint")
+
+
+def test_wide_inputs_and_zero_axis_host_thunks_are_boxed(source):
+    source = source.replace("def _f_seed(_self):\n        return 0.0",
+                            "def _f_seed(_self):\n        return int(10 ** 30)")
+    source = source.replace("value = 0.0\n        for age",
+                            "value = float(_self.seed() + _self.balance)\n        for age")
+    result = _plan(source)
+    assert (("seed",), "pyint") in [(thunk.path, thunk.type) for thunk in result.thunks]
+    assert [(item.path, item.dtype) for item in result.inputs] == [(("balance",), "pyint")]
+
+
+def test_unbounded_indexed_thunk_and_public_integer_output_refuse(tmp_path_factory):
+    source = _export_source(tmp_path_factory, decay="return int(10 ** 30)", initial="float(decay(month))")
+    _refusal(source, "unproved_report_indexed_integer", "decay")
+
+    source = _export_source(tmp_path_factory, decay="return 9223372036854775808 + month")
+    exposed = source.replace("'Stock': [_self.sum_count(month)", "'Stock': [_self.decay(month)")
+    exposed = exposed.replace("'Cumulative': [_self.reserve(month)", "'Cumulative': [_self.decay(month)")
+    assert exposed != source
+    _refusal(exposed, "unproved_report_integer_output", "decay")
+
+
+def test_range_checks_signed_endpoints_only_when_nonempty(source):
+    preamble = "value = 0.0\n        for probe in range({}, {}):\n            value = value + 1.0\n        for age"
+    empty = source.replace("value = 0.0\n        for age", preamble.format(1, -(10 ** 30)))
+    cell = next(c for c in _plan(empty).cells if c.site.cell == "sum_count")
+    first_range = next(stmt for stmt in cell.body if stmt.tag == "range")
+    assert first_range.args[2].type == "pyint"
+
+    nonempty = source.replace("value = 0.0\n        for age", preamble.format(10 ** 30, 10 ** 30 + 1))
+    _refusal(nonempty, "unproved_report_range_width", "sum_count")
+
+
+def test_predecessor_uses_a_native_key_after_wide_intermediate(source):
+    source = source.replace("_self.cohort(month - 1, age - 1)",
+                            "_self.cohort(9223372036854775808 + month - 9223372036854775808 - 1, age - 1)")
+    cell = next(c for c in _plan(source).cells if c.site.cell == "cohort")
+    coordinate = next(stmt for stmt in cell.body if stmt.tag == "recur").args[0][0]
+    assert coordinate.type == "i64"
+    assert any(n.tag == "narrow" for n in _tree(coordinate))
+    assert any(n.tag == "op" and n.type == "pyint" for n in _tree(coordinate))

@@ -5,7 +5,7 @@ import math
 from dataclasses import replace
 from math import prod
 
-from ._ir import Cell, Expr, Guard, Input, Output, Plan, Report, Root, Site, Stmt, Storage, Thunk, Unsupported, Walk
+from ._ir import Cell, Expr, Guard, Input, Output, Plan, Report, Root, Site, Stmt, Storage, Thunk, Unsupported, Walk, _tree
 
 
 _TYPES = {bool: "bool", int: "i64", float: "f64", str: "str"}
@@ -185,7 +185,7 @@ def try_plan(sources, target, spec):
                         return report.plan(cold)
                     except Unsupported as exc:
                         site = exc.site
-                        if (site is None or site.cell not in report.promoted
+                        if (exc.reason == "unproven_integer_division" or site is None or site.cell not in report.promoted
                                 or site.cell in cold or site.cell in report.recursive_cone
                                 or site.cell not in report.ret_types
                                 or _cast_return(report.defs[site.cell]) != report.ret_types[site.cell]):
@@ -353,7 +353,7 @@ def _mx_assign_params(_mx_space, {p}):
         if rank:
             return "array" + str(rank)
         dtype = _cast_return(fn)
-        self.owner_returns[path] = "pyint" if dtype == "i64" else dtype
+        self.owner_returns[path] = dtype
         return self.owner_returns[path]
 
     def thunk(self, path, axes, dtype, shape, site):
@@ -582,6 +582,8 @@ def _mx_assign_params(_mx_space, {p}):
             proved = self.horizon_type(name) if name == self.horizon else _cast_return(fn)
             if proved != dtype:
                 self.fail("unproven_report_thunk_type", name, fn, site.key)
+            if axes and dtype == "i64":
+                self.fail("unproved_report_indexed_integer", name, fn, site.key)
             thunk = self.thunk((name,), axes, dtype, self.extents(axes, name, fn), self.site(name, fn))
             return Expr("host", dtype, (thunk.id, indices), site)
         key = tuple((i, arg.type, arg.args[0]) for i, arg in enumerate(indices) if arg.tag == "const")
@@ -663,12 +665,12 @@ def _mx_assign_params(_mx_space, {p}):
                 raise
             raise Unsupported("missing_islpy", self.target, site=length.site) from exc
         try:
-            guards.extend(verify(self, tuple(control), outputs))
+            warm, cells, inputs, thunks = verify(self, tuple(control), outputs)
+            guards.extend(warm)
         except isl.Error as exc:
             raise Unsupported("report_isl_proof", self.target, site=length.site) from exc
         head = Cell(0, (), "table", (), Storage("table", 0), root.site(self.defs[self.root]))
-        return Plan((Root(self.target, 0),), tuple(self.inputs.values()), (head,) + tuple(self.cells.values()),
-                    tuple(control), tuple(guards), outputs, report, tuple(self.thunks.values()))
+        return Plan((Root(self.target, 0),), inputs, (head,) + cells, tuple(control), tuple(guards), outputs, report, thunks)
 
 
 def _reachable(name, graph):
@@ -720,8 +722,7 @@ class _Formula:
         if isinstance(node, ast.Constant):
             value = node.value
             dtype = _TYPES.get(type(value))
-            if (dtype is None or dtype == "i64" and not -(2 ** 63) <= value < 2 ** 63
-                    or dtype == "f64" and not math.isfinite(value)):
+            if dtype is None or dtype == "f64" and not math.isfinite(value):
                 self.fail("unsupported_report_constant", node)
             return expr(node, "const", dtype, value)
         if isinstance(node, ast.Name):
@@ -762,9 +763,6 @@ class _Formula:
                     if name == "int" and operands[0].type == "f64":
                         self.fail("unproven_report_cast", node)
                     return expr(node, "op", _CASTS[name], name, *operands)
-                if (name == "min" and len(operands) == 2 and any(a.type == "pyint" for a in operands)
-                        and all(a.type in ("i64", "pyint") for a in operands)):
-                    return expr(node, "op", "pyint", name, *operands)
                 if (name in ("abs", "min", "max") and len(operands) == (1 if name == "abs" else 2)
                         and {a.type for a in operands} in ({"i64"}, {"f64"})):
                     return expr(node, "op", operands[0].type, name, *operands)
@@ -783,7 +781,7 @@ class _Formula:
             operators = tuple(_CMP[type(op)] for op in node.ops)
             values = tuple(self.expression(v, local) for v in (node.left, *node.comparators))
             types = {v.type for v in values}
-            if len(types) == 1 or types <= {"i64", "pyint"}:
+            if len(types) == 1:
                 if all(value.tag == "const" for value in values):
                     test = _compare(operators, values)
                     return expr(node, "const", "bool", test)
@@ -794,7 +792,7 @@ class _Formula:
             if test.tag == "const":
                 return self.expression(node.body if test.args[0] else node.orelse, local)
             yes, no = (self.expression(arm, local) for arm in (node.body, node.orelse))
-            if yes.type == no.type and yes.type != "pyint":
+            if yes.type == no.type:
                 return expr(node, "select", yes.type, test, yes, no)
         if isinstance(node, ast.BoolOp):
             name = "and" if isinstance(node.op, ast.And) else "or"
@@ -843,7 +841,7 @@ class _Formula:
             self.fail("unverified_report_lookup", node)
         thunk = self.report.thunk(path, (), dtype, (), self.site(receiver))
         coordinates = tuple(self.expression(key, local) for key in indices)
-        if any(key.type not in ("i64", "pyint") for key in coordinates):
+        if any(key.type != "i64" for key in coordinates):
             self.fail("unsupported_report_lookup_index", node)
         return self.expr(node, "lookup", "f64", thunk.id, coordinates)
 
@@ -890,6 +888,8 @@ class _Formula:
 
     def binary(self, node, op, left, right):
         types = {left.type, right.type}
+        if op == "/" and types == {"i64"}:
+            self.fail("unproven_integer_division", node)
         if not types <= {"i64", "f64"} or op in ("//", "%") and types != {"i64"}:
             self.fail("unsupported_report_arithmetic", node)
         dtype = "f64" if "f64" in types or op == "/" else "i64"
@@ -975,15 +975,6 @@ def _compare(operators, values):
     return all(apply[op](a.args[0], b.args[0]) for op, a, b in zip(operators, values, values[1:]))
 
 
-def _tree(*nodes):
-    for node in nodes:
-        if isinstance(node, (Expr, Stmt)):
-            yield node
-            yield from _tree(*node.args)
-        elif isinstance(node, tuple):
-            yield from _tree(*node)
-
-
 def _split_walk(cell, target):
     reads = [node for node in _tree(cell.body) if isinstance(node, Expr)
              and node.tag == "hist" and node.args[0] == cell.id]
@@ -1018,8 +1009,6 @@ def _split_walk(cell, target):
             resume = (replace(stmt, args=stmt.args[:-1] + (restarted,)),) + cell.body[i + 1:]
             used = {n.args[0] for n in _tree(resume) if isinstance(n, Expr) and n.tag == "local"}
             locals_ = tuple((n, dtype) for n, dtype in live.items() if n in used)
-            if any(dtype == "pyint" for _, dtype in locals_):
-                raise Unsupported("unproven_report_walk_local", target, cell.site.key, read.site)
             return replace(cell, body=cell.body[:i] + (suspended,), walk=Walk(name, resume, locals_, max(cell.storage.shape)))
         if stmt.tag == "let":
             variable, value = stmt.args

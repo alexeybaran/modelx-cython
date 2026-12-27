@@ -2,12 +2,14 @@
 
 import ast
 import re
-from dataclasses import dataclass
+from collections import defaultdict
+from dataclasses import dataclass, replace
 from itertools import product
 
 import islpy as isl
 
-from ._ir import Guard, Unsupported
+from ._ir import Expr, Guard, Stmt, Unsupported, _tree
+from ._table_plan import _bindings
 
 
 _COMPARE = {"==": "=", "!=": "!=", "<": "<", "<=": "<=", ">": ">", ">=": ">="}
@@ -34,7 +36,7 @@ def _cases(*values):
 def _symbolic_op(name, operands, dtype, comparisons=()):
     if any(v is None for v in operands):
         return None
-    if name not in {*_COMPARE, "+", "-", "*", "//", "min", "max", "not", "and", "or", "chain", "int"}:
+    if name not in {*_COMPARE, "+", "-", "*", "//", "%", "min", "max", "abs", "not", "and", "or", "chain", "int"}:
         return None
     result = []
     for path, values in _cases(*operands):
@@ -61,10 +63,12 @@ def _symbolic_op(name, operands, dtype, comparisons=()):
                 return None
         elif name in ("min", "max"):
             text = f"{name}({a}, {rest[0]})"
-        elif name == "//":
+        elif name == "abs":
+            text = f"max(({a}), -({a}))"
+        elif name in ("//", "%"):
             if not rest[0].isdigit() or int(rest[0]) < 1:
                 return None
-            text = f"floor(({a})/{rest[0]})"
+            text = f"floor(({a})/{rest[0]})" if name == "//" else f"(({a}) mod {rest[0]})"
         else:
             text = f"(({a}) {name} ({rest[0]}))"
         result.append((path, text))
@@ -109,6 +113,8 @@ class _Analysis:
         self.cells = report.cells
         self.thunks = {item.id: item for item in report.thunks.values()}
         self.reads = []
+        self.widths = defaultdict(list)
+        self.ranges = []
         self.parameters = {f"h{item.id}" for item in self.thunks.values()
                            if not item.axes and item.type in ("i64", "pyint")}
         self.parameters.update(f"p{item.id}" for item in report.inputs.values() if item.dtype == "i64")
@@ -121,6 +127,13 @@ class _Analysis:
         raise Unsupported(reason, self.report.target, key, site)
 
     def expr(self, expr, params, locals_, active=(), record=None):
+        value = self._expr(expr, params, locals_, active, record)
+        if record is not None and expr.type == "i64":
+            consumer, path = record
+            self.widths[consumer, id(expr)].append((path, value))
+        return value
+
+    def _expr(self, expr, params, locals_, active, record):
         tag, args = expr.tag, expr.args
         if tag == "const":
             if expr.type == "bool":
@@ -175,14 +188,19 @@ class _Analysis:
                 if record is None:
                     value = self.expr(operand, params, locals_, active)
                 else:
-                    alternatives = [self.expr(operand, params, locals_, active, (record[0], path)) for path in paths]
-                    value = alternatives[0] if alternatives else None
+                    for path in paths:
+                        self.expr(operand, params, locals_, active, (record[0], path))
+                    value = self.expr(operand, params, locals_, active)
                 values.append(value)
                 if name in ("and", "or"):
                     paths = tuple(sub for path in paths for sub in path.branches(value)[name == "or"])
                 elif name == "chain" and len(values) > 1:
                     predicate = _symbolic_op(comparisons[len(values) - 2], values[-2:], "bool")
                     paths = tuple(sub for path in paths for sub in path.branches(predicate)[0])
+            if name == "int" and operands[0].type == "bool":
+                return (None if values[0] is None else tuple(
+                    (path + (condition,), value) for path, predicate in values[0]
+                    for condition, value in ((predicate, "1"), (f"not ({predicate})", "0"))))
             return _symbolic_op(name, values, expr.type, comparisons)
         return None
 
@@ -252,7 +270,12 @@ class _Analysis:
             bounds = value(lo), value(hi)
             if None in bounds:
                 self.fail("unproven_report_reduction_range", stmt.site)
+            writes = {n.args[0] for n in _tree(statements) if isinstance(n, Stmt)
+                      and n.tag in ("let", "checked_power", "range")}
+            locals_ = {key: value for key, value in locals_.items() if key not in writes}
             for conditions, (start, stop) in _cases(*bounds):
+                if consumer is not None:
+                    self.ranges.append((consumer, path.add(conditions), start, stop, stmt.site))
                 branch = path.loop(variable, conditions + (f"({start}) <= {variable} < ({stop})",))
                 block(statements, {**locals_, name: _term(variable)}, branch)
         else:
@@ -300,7 +323,7 @@ class _Analysis:
                 if result is not None:
                     conditions.append(_or([_and((*path, f"h{thunk.id} = ({term})")) for path, term in result]))
             else:
-                for name in (n.id for n in ast.walk(stmt) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)):
+                for name in _bindings(stmt):
                     local.pop(name, None)
         return tuple(conditions)
 
@@ -414,6 +437,129 @@ def _minimum_offsets(active, lag, outputs, roles):
     return offsets
 
 
+def _outside(values):
+    return _or([f"({value}) < {-2 ** 63} or ({value}) >= {2 ** 63}" for value in values])
+
+
+class _Widths:
+    """Choose storage only after evaluating source integers as mathematical integers."""
+
+    def __init__(self, analysis, relations, domains, horizon):
+        self.analysis, self.relations, self.domains = analysis, relations, domains
+        self.horizon = horizon
+        self.native = {}
+
+    def possible(self, consumer, path, test):
+        check = _Read(consumer, 0, (), path, None)
+        return not self.relations.read(check, test).intersect_domain(self.domains[consumer]).is_empty()
+
+    def fits(self, consumer, value):
+        if value.tag == "param":
+            return True
+        if value.tag == "const":
+            return -2 ** 63 <= value.args[0] < 2 ** 63
+        key = consumer, id(value)
+        if key not in self.native:
+            facts = self.analysis.widths.get(key, ())
+            self.native[key] = bool(facts) and all(terms is not None and all(
+                not self.possible(consumer, path.add(conditions), _outside((term,)))
+                for conditions, term in terms) for path, terms in facts)
+        return self.native[key]
+
+    def dtype(self, consumer, dtype, values):
+        return "pyint" if dtype == "i64" and not all(self.fits(consumer, v) for v in values) else dtype
+
+    @staticmethod
+    def convert(value, dtype):
+        if dtype == value.type:
+            return value
+        return Expr("box" if dtype == "pyint" else "narrow", dtype, (value,), value.site)
+
+    def cell(self, cell, types, inputs, hosts):
+        parts = (cell.body, cell.walk.resume if cell.walk else ())
+        assigns = defaultdict(list)
+        for node in _tree(parts):
+            if isinstance(node, Stmt) and node.tag in ("let", "checked_power"):
+                name, value = node.args[:2]
+                assigns[name].append(value)
+        for name, values in assigns.items():
+            if len({v.type for v in values}) != 1:
+                self.analysis.fail("inconsistent_report_local", cell.site)
+        locals_ = {name: self.dtype(cell.id, values[0].type, values) for name, values in assigns.items()}
+        dtype = types[cell.id]
+
+        def rewrite(node):
+            if isinstance(node, tuple):
+                return tuple(map(rewrite, node))
+            if not isinstance(node, (Expr, Stmt)):
+                return node
+            tag = node.tag
+            args = rewrite(node.args)
+            if isinstance(node, Stmt):
+                if tag == "let":
+                    args = args[0], self.convert(args[1], locals_[args[0]])
+                elif tag == "return":
+                    args = (self.convert(args[0], dtype),)
+                elif tag == "recur":
+                    args = (tuple(self.convert(key, "i64") for key in args[0]),)
+                elif tag == "range" and locals_.get(args[0], "i64") != "i64":
+                    self.analysis.fail("inconsistent_report_local", node.site)
+                return replace(node, args=args)
+            typ = node.type
+            if tag in ("hist", "host"):
+                ident, keys = args
+                typ = (types if tag == "hist" else hosts)[ident]
+                args = ident, tuple(self.convert(key, "i64") for key in keys)
+            elif tag == "local":
+                typ = locals_.get(args[0], typ)
+            elif tag == "input":
+                typ = inputs[args[0]]
+            elif tag == "const" and typ == "i64":
+                typ = self.dtype(cell.id, typ, (node,))
+            elif tag == "select" and typ == "i64":
+                typ = self.dtype(cell.id, typ, (node,))
+                test, yes, no = args
+                args = test, self.convert(yes, typ), self.convert(no, typ)
+            elif tag == "op":
+                name, *operands = args
+                if name == "**" and operands[-1].type == "pyint":
+                    self.analysis.fail("unproved_report_power_exponent", node.site)
+                if typ == "i64" and (any(v.type == "pyint" for v in operands) or not self.fits(cell.id, node)
+                                     or name == "%" or name == "//" and not (
+                                         operands[1].tag == "const" and operands[1].args[0] > 0)):
+                    typ = "pyint"
+            value = replace(node, type=typ, args=args)
+            return self.convert(value, "i64") if typ == "pyint" and self.fits(cell.id, node) else value
+
+        body, resume = rewrite(parts)
+        walk = cell.walk
+        if walk is not None:
+            if dtype == "pyint" or any(locals_.get(name, typ) == "pyint" for name, typ in walk.live):
+                self.analysis.fail("unproved_report_walk_integer", cell.site)
+            walk = replace(walk, resume=resume)
+        return replace(cell, type=dtype, body=body, walk=walk)
+
+    def materialize(self, outputs):
+        analysis = self.analysis
+        for consumer, path, start, stop, site in analysis.ranges:
+            if self.possible(consumer, path, f"({start}) < ({stop}) and ({_outside((start, stop))})"):
+                analysis.fail("unproved_report_range_width", site)
+        types = {c.id: self.dtype(c.id, c.type, [n.args[0] for n in _tree(
+            c.body, c.walk.resume if c.walk else ()) if isinstance(n, Stmt) and n.tag == "return"])
+                 for c in analysis.cells.values()}
+        for output in outputs:
+            if types[output.cell] == "pyint":
+                analysis.fail("unproved_report_integer_output", analysis.cells[output.cell].site)
+        inputs = {i.id: "pyint" if i.dtype == "i64" else i.dtype for i in analysis.report.inputs.values()}
+        hosts = {t.id: "pyint" if t.type == "i64" and t.id != self.horizon else t.type
+                 for t in analysis.thunks.values()}
+        return (
+            tuple(self.cell(c, types, inputs, hosts) for c in analysis.cells.values()),
+            tuple(replace(i, dtype=inputs[i.id]) for i in analysis.report.inputs.values()),
+            tuple(replace(t, type=hosts[t.id]) for t in analysis.thunks.values()),
+        )
+
+
 def verify(report, control, outputs):
     analysis = _Analysis(report)
     length, horizon = control[0].args
@@ -503,5 +649,6 @@ def verify(report, control, outputs):
     cold = [read for read, _, _ in active if not read.recur
             and not certified.get((read.consumer, read.producer, read.site), False)]
     _phase_order(analysis.cells, cold, analysis.fail, "unproved_report_call_depth")
-    return tuple(Guard("warm_read", (consumer, producer), site)
-                 for (consumer, producer, site), warm in certified.items() if warm)
+    guards = tuple(Guard("warm_read", (consumer, producer), site)
+                   for (consumer, producer, site), warm in certified.items() if warm)
+    return (guards, *_Widths(analysis, relations, domains, horizon_id).materialize(outputs))

@@ -132,6 +132,15 @@ class Plan:
     report: Optional[Report] = None
     thunks: Tuple[Thunk, ...] = ()
 
+
+def _tree(*nodes):
+    for node in nodes:
+        if isinstance(node, (Expr, Stmt)):
+            yield node
+            yield from _tree(*node.args)
+        elif isinstance(node, tuple):
+            yield from _tree(*node)
+
 # Expr arguments:
 # const(value), param(position), local(name), cur/hist(cell_id, indices),
 # index(input_id, indices), select(test, then, otherwise), op(operator, *values).
@@ -158,8 +167,9 @@ class Plan:
 # input(input_id), and memoized public thunks use host(thunk_id, indices).
 # lookup(thunk_id, indices) acquires its zero-axis array1/array2 thunk
 # before evaluating the indices, then reads and converts the element to f64.
-# Owner integers use pyint for exact comparison, min, formatting and
-# lookups, retaining their Python width until a native index is proved.
+# pyint is an exact Python integer in report expressions and storage.
+# box(value) changes an i64 to pyint; narrow(value) consumes a proven
+# signed-64-bit pyint after evaluating it with Python integer semantics.
 # attribute(path) reads a string slot in a lazy failure message.
 # checked_power(local, power_expr, message) translates OverflowError to
 # ValueError from None, evaluating the message only on that path.
