@@ -256,7 +256,7 @@ def _read_early_loop_block(spec_path):
 
 def _read_loop_sources(path, model_name):
     return {
-        model_name + name[len(path.name):]: source.read_text(encoding="utf-8")
+        model_name + name[len(path.name):]: source.read_bytes().decode("utf-8")
         for name, source in iter_module_files(path)
     }
 
@@ -354,7 +354,8 @@ def main_handler(args: argparse.Namespace, stdout: IO[str], stderr: IO[str]) -> 
     setup_file = pathlib.Path(args.setup) if args.setup else work_dir / "setup.py"
 
     if not args.compile_only:
-        loop_build = None
+        lowering = None
+        fragments = None
         if not args.no_spec:
             spec_path = pathlib.Path(args.spec)
             try:
@@ -376,23 +377,30 @@ def main_handler(args: argparse.Namespace, stdout: IO[str], stderr: IO[str]) -> 
                         print(f"loops: {request.explain()}", file=stderr)
                         return 1
                     from modelx_cython.loops._ir import Unsupported
-                    from modelx_cython.loops._translate import preflight
+                    from modelx_cython.loops._translate import finish, preflight
 
                     sources = _read_loop_sources(orig_path, model_name)
                     try:
-                        loop_build = preflight(sources, request.targets, early_spec, _finalize_modules)
+                        lowering, sample_proof = preflight(
+                            sources, request.targets, early_spec, orig_path, args.sample)
                     except Unsupported as exc:
                         print(f"loops: {request._replace(reason=exc.reason).explain()}", file=stderr)
                         if exc.reason != "no_qualified_kernel":
                             print(f"loops: {exc}", file=stderr)
                         return 1
-                    request = request._replace(route="kernel", reason="native_kernel",
-                                               selected=len(request.targets))
-                if request.mode != "off":
+                if request.mode == "auto":
                     print(f"loops: {request.explain()}", file=stderr)
 
+        if lowering is not None and (spec_path.read_text(encoding="utf-8") != early_text
+                                     or not sample_proof.matches(orig_path, before=True)):
+            print("loops: the admitted source, spec or sample changed before translation", file=stderr)
+            return 1
         increment_backups(model_path)
         shutil.copytree(orig_path, model_path)
+        if lowering is not None and (spec_path.read_text(encoding="utf-8") != early_text
+                                     or not sample_proof.matches(orig_path, model_path, before=True)):
+            print("loops: the admitted source, spec or sample changed before the sample", file=stderr)
+            return 1
         shutil.copy(pathlib.Path(__file__).parent / (MX_SYS_MOD + ".pxd"), model_path)
 
         logger = run_sample(orig_path, args.sample, new_model_name=model_name)
@@ -408,15 +416,9 @@ def main_handler(args: argparse.Namespace, stdout: IO[str], stderr: IO[str]) -> 
                 print("loops: the declaration must be defined before the sample and preserved by it",
                       file=stderr)
                 return 1
-        if loop_build is not None:
-            if (spec_text != early_text or _read_loop_sources(orig_path, model_name) != sources
-                    or _read_loop_sources(model_path, model_name) != sources):
+        if lowering is not None:
+            if spec_text != early_text or not sample_proof.matches(orig_path, model_path):
                 print("loops: the sample changed the admitted source or spec", file=stderr)
-                return 1
-            try:
-                loop_build.apply_static_types(logger)
-            except Unsupported as exc:
-                print(f"loops: {exc}", file=stderr)
                 return 1
 
         spec = TransSpec(d)
@@ -461,20 +463,22 @@ def main_handler(args: argparse.Namespace, stdout: IO[str], stderr: IO[str]) -> 
         # Phase 2: finalize U0 type, signature and cache decisions.
         module_infos = {u.module_info.fqname: u.module_info for u in units}
         resolver, cells_kinds, ref_kinds = _finalize_modules(module_infos)
-        if loop_build is not None:
+        if lowering is not None:
             try:
-                loop_build.check_abi(module_infos)
+                fragments = finish(lowering, logger, module_infos)
             except Unsupported as exc:
                 print(f"loops: {exc}", file=stderr)
                 return 1
+            native = request._replace(route="kernel", reason="native_kernel", selected=len(request.targets))
+            print(f"loops: {native.explain()}", file=stderr)
 
         # Phase 3: transform and write out
         for u in units:
             loop_parts = {}
-            if loop_build is not None:
+            if fragments is not None:
                 loop_parts = {
-                    "loop_formulas": loop_build.fragments.formulas,
-                    "loop_module": loop_build.fragments.modules.get(u.fqname, ""),
+                    "loop_formulas": fragments.formulas,
+                    "loop_module": fragments.modules.get(u.fqname, ""),
                 }
             trans = ModuleTransformer(
                 u.source, u.module_info,

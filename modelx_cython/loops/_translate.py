@@ -1,79 +1,52 @@
-"""Join a statically admitted loop request to the ordinary U0 build."""
+"""Join a statically admitted request to the actual U0 build."""
 
-from dataclasses import dataclass
-
-from modelx_cython.builder import ModuleInfo
-from modelx_cython.config import TransSpec
-from modelx_cython.consts import FORMULA_PREF, MX_SPACE_MOD
+from modelx_cython.consts import FORMULA_PREF
 from modelx_cython.parser import ModuleVisitor
-from modelx_cython.tracer import MxCallTraceLogger, ReturnTypeInfo
 from modelx_cython.typedefs import normalize_type
 
 from ._emit import emit, inspect_abi
 from ._ir import Unsupported
 from ._plan import plan
+from ._sample import prove_sample
 
 
 _PYTHON_TYPES = {"bool": bool, "i64": int, "f64": float}
 
 
-@dataclass(frozen=True)
-class _StaticTypes:
-    arg_types: dict
-    max_args: dict
-    ret_type: ReturnTypeInfo
-
-
-def _static_types(lowering):
-    for cell in lowering.cells:
-        site = cell.site
-        fqname = ".".join((site.module, site.cls, FORMULA_PREF + site.cell))
-        yield fqname, _StaticTypes({axis: int for axis in cell.axes}, {},
-                                   ReturnTypeInfo(_PYTHON_TYPES[cell.type])), site
-
-
-@dataclass(frozen=True)
-class Translation:
-    lowering: object
-    abi: object
-    fragments: object
-
-    def apply_static_types(self, logger):
-        """Use proved types for untraced Cells and check trace evidence when present."""
-        target = self.lowering.roots[0].target
-        for fqname, static, site in _static_types(self.lowering):
-            observed = logger.cells_info.get(fqname)
-            if observed is None:
-                logger.cells_info[fqname] = static
-                continue
-            same_args = list(observed.arg_types) == list(static.arg_types) and all(
-                normalize_type(actual) == normalize_type(static.arg_types[name])
-                for name, actual in observed.arg_types.items())
-            if (not same_args or observed.ret_type.is_array
-                    or normalize_type(observed.ret_type.value_type)
-                    != normalize_type(static.ret_type.value_type)):
-                raise Unsupported("trace_types_changed", target, site.key, site)
-
-    def check_abi(self, module_infos):
-        if inspect_abi(self.lowering, module_infos) != self.abi:
-            root = self.lowering.roots[0]
-            site = next(cell.site for cell in self.lowering.cells if cell.id == root.cell)
-            raise Unsupported("abi_changed", root.target, site=site)
-
-
-def preflight(sources, targets, spec, finalize_modules):
-    """Build and validate the native fragments without importing the model."""
+def preflight(sources, targets, spec, model_path, sample_path):
     lowering = plan(sources, targets, spec)
-    logger = MxCallTraceLogger(next(iter(sources)).split(".")[0])
-    spec = TransSpec(spec)
-    for fqname, static, _ in _static_types(lowering):
-        logger.cells_info[fqname] = static
-    modules = {}
-    selected = {cell.site.module for cell in lowering.cells}
-    for module, source in sources.items():
-        if module.endswith("." + MX_SPACE_MOD) or module in selected:
-            visitor = ModuleVisitor(module, source)
-            modules[module] = ModuleInfo(module, visitor, logger, spec)
-    finalize_modules(modules)
-    abi = inspect_abi(lowering, modules)
-    return Translation(lowering, abi, emit(lowering, abi, mode="require"))
+    proof = prove_sample(lowering, sources, model_path, sample_path)
+    # U0 keeps keyword-called methods at the Python boundary, even when
+    # the keyword call appears in a formula outside this request.
+    keyword_calls = set().union(*(ModuleVisitor(name, source).kwarg_called_names
+                                  for name, source in sources.items()))
+    for cell, _ in _required_cells(lowering):
+        if cell.site.cell in keyword_calls:
+            raise Unsupported("keyword_call_abi", targets[0], site=cell.site)
+    return lowering, proof
+
+
+def _required_cells(lowering):
+    """Every point in a nonempty demand interval must occur on a successful call."""
+    root = lowering.roots[0]
+    domains = {guard.args[0]: guard.args[1:] for guard in lowering.guards
+               if guard.kind == "domain"}
+    for cell in lowering.cells:
+        start, stop = domains.get(cell.id, (0, 0))
+        if cell.id == root.cell or start < stop:
+            yield cell, stop
+
+
+def finish(lowering, logger, module_infos):
+    """Use the unmodified trace and the same declarations U0 will generate."""
+    root = lowering.roots[0]
+    for cell, stop in _required_cells(lowering):
+        site = cell.site
+        name = ".".join((site.module, site.cls, FORMULA_PREF + site.cell))
+        observed = logger.cells_info.get(name)
+        if observed is None or any(observed.max_args.get(axis, -1) < stop - 1 for axis in cell.axes):
+            raise Unsupported("incomplete_sample_trace", root.target, site=site)
+        if (observed.ret_type.is_array or normalize_type(observed.ret_type.value_type)
+                is not normalize_type(_PYTHON_TYPES[cell.type])):
+            raise Unsupported("trace_types_changed", root.target, site=site)
+    return emit(lowering, inspect_abi(lowering, module_infos), mode="require")

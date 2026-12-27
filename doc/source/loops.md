@@ -39,9 +39,20 @@ the {doc}`spec`:
 ```
 
 In the spec, target names are relative to the model. With `require`, the
-compiler must admit the request from the exported source and spec before
-running the sample or changing outputs and backups. The source and spec
-must then remain the same through the sample. With `auto`, translation
+compiler checks the exported source, spec, and sample before changing
+outputs and backups. The current native build accepts a flat export with
+one Space and a sample that imports its model and calls the selected root
+directly. For an export package named `Pricing`, the sample is:
+
+```python
+from Pricing import mx_model
+mx_model.Projection.total_cf()
+```
+
+The call must start with a fresh model and reach the required Cells.
+Translation uses the public signatures, return types, and caches from
+U0's actual trace. The source, spec, and sample must remain unchanged
+through the sample. With `auto`, translation
 reports the fallback and continues through the ordinary compiler. Without
 a declaration or with `off`, the ordinary compiler runs without a loop diagnostic.
 
