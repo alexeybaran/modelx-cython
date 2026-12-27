@@ -103,7 +103,7 @@ class ReportBuild:
         return source.relative_to(path.parent)
 
 
-def inspect_report(plan, path):
+def inspect_report(plan, path, sources):
     report = plan.report
     root, = plan.roots
     cell = next(cell for cell in plan.cells if cell.id == root.cell)
@@ -112,10 +112,15 @@ def inspect_report(plan, path):
         raise Unsupported("report_host_abi", root.target, site=cell.site)
     space, = report.space
     try:
+        identity = _sources(path)
+        for module, source in sources.items():
+            name = "/".join(module.split(".")[1:]) + ".py"
+            if identity.get(name) != sha256(source.encode("utf-8")).hexdigest():
+                raise ValueError("changed report source")
         exporter = Path(find_spec("modelx").origin).parent / "export" / "_mx_sys.py"
         if exporter.read_text(encoding="utf-8") != (path / "_mx_sys.py").read_text(encoding="utf-8"):
             raise ValueError("unrecognized export runtime")
-        cls = next(node for node in ast.parse((path / "_mx_classes.py").read_bytes()).body
+        cls = next(node for node in ast.parse(sources[cell.site.module]).body
                    if isinstance(node, ast.ClassDef) and node.name == cell.site.cls)
         methods = {fn.name: fn for fn in cls.body if isinstance(fn, ast.FunctionDef)}
         release = ast.parse("""\
@@ -134,7 +139,7 @@ def __delitem__(_self, item):
         labels=[output.label for output in plan.outputs], row_table=report.row_table,
         inputs=[(item.path, item.dtype) for item in plan.inputs],
         refs=[guard.args for guard in plan.guards if guard.kind == "reference"],
-        thunks=[thunk.path for thunk in plan.thunks], sources=_sources(path),
+        thunks=[thunk.path for thunk in plan.thunks], sources=identity,
         cold_dicts=dictionaries, cold_flags=flags,
     )
     from ._emit_table import emit_table

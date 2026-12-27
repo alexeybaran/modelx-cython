@@ -16,6 +16,7 @@ from ._ir import Unsupported
 
 
 _TYPES = {"bool": bool, "i64": int, "f64": float, "str": str}
+_METHOD_KINDS = {"staticmethod": staticmethod, "classmethod": classmethod, "property": property}
 _BUILTINS = {name: vars(builtins)[name] for name in (
     "abs", "all", "bool", "dict", "float", "int", "len", "list", "max", "min",
     "range", "sum", "tuple", "type", "ValueError", "zip",
@@ -56,6 +57,12 @@ def _attest_classes(path, module, source):
             if not isinstance(node, ast.FunctionDef):
                 continue
             member = vars(cls).get(node.name)
+            kind = FunctionType
+            if node.decorator_list:
+                decorator, = node.decorator_list
+                kind = _METHOD_KINDS.get(getattr(decorator, "id", None))
+            if type(member) is not kind:
+                raise ValueError("changed export descriptor")
             if type(member) in (staticmethod, classmethod):
                 member = member.__func__
             elif type(member) is property:
@@ -131,11 +138,15 @@ class _TableEntry:
 
     def _owner(self, host, path, model, base, classes):
         owner = _follow(host, path)
-        if path and (type(owner) not in classes or owner is not _follow(base, path)
-                     or type(owner).__getattribute__ is not object.__getattribute__
-                     or _member(owner, "_model") is not model
-                     or vars(model).get(_member(owner, "_name")) is not owner):
-            raise self.fail("report_reference_changed")
+        if path:
+            if type(owner) not in classes:
+                raise self.fail("report_reference_changed")
+            name = _member(owner, "_name")
+            if (owner is not _follow(base, path)
+                    or type(owner).__getattribute__ is not object.__getattribute__
+                    or _member(owner, "_model") is not model or type(name) is not str
+                    or vars(model).get(name) is not owner):
+                raise self.fail("report_reference_changed")
         return owner
 
     def _inputs(self, host, model, base, classes, pd):

@@ -18,7 +18,7 @@ def preflight(sources, targets, spec, model_path, sample_path):
     if lowering.report is not None:
         from ._table_build import inspect_report
 
-        return lowering, inspect_report(lowering, model_path)
+        return lowering, inspect_report(lowering, model_path, sources)
     proof = prove_sample(lowering, sources, model_path, sample_path)
     # U0 keeps keyword-called methods at the Python boundary, even when
     # the keyword call appears in a formula outside this request.

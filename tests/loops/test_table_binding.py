@@ -157,6 +157,10 @@ original = type(projection).__call__
 type(projection).__call__ = lambda *args: (_ for _ in ()).throw(AssertionError('altered factory ran'))
 reject(lambda: query(projection).totals(3), 'report_export_changed')
 type(projection).__call__ = original
+descriptor = vars(type(projection))['_mx_assign_params']
+type(projection)._mx_assign_params = descriptor.__func__
+reject(lambda: query(projection).totals(3), 'report_export_changed')
+type(projection)._mx_assign_params = descriptor
 projection.ledger = fresh().Ledger
 reject(lambda: query(projection).totals(3), 'report_reference_changed')
 assert 'islpy' not in sys.modules
