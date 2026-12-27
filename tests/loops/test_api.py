@@ -1,7 +1,7 @@
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
-from threading import Barrier
+from threading import Barrier, Event
 from types import SimpleNamespace
 
 import modelx as mx
@@ -178,6 +178,67 @@ def test_host_scope_leaves_independent_thread_enabled():
         plain = threads.submit(observe)
         assert scoped.result() == {"check": False}
         assert plain.result() is True
+
+
+@pytest.mark.parametrize("mode", ["off", "auto"])
+@pytest.mark.parametrize("parent_raises", [False, True])
+def test_overlapping_host_queries_own_their_context(mode, parent_raises):
+    entered, resume = Event(), Event()
+    error = RuntimeError("parent failed")
+    pending = None
+
+    def observe():
+        entered.set()
+        assert resume.wait(10)
+        return bool(_direct_enabled.get())
+
+    child = prepare(SimpleNamespace(observe=observe), targets=["observe"], mode=mode)
+
+    def run_child(context):
+        result = context.run(child.run)
+        return result, bool(context.run(_direct_enabled.get))
+
+    def launch():
+        nonlocal pending
+        pending = worker.submit(run_child, copy_context())
+        assert entered.wait(10)
+        if parent_raises:
+            raise error
+
+    parent = prepare(SimpleNamespace(launch=launch), targets=["launch"], mode="off")
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        try:
+            if parent_raises:
+                with pytest.raises(RuntimeError) as caught:
+                    parent.run()
+                assert caught.value is error
+            else:
+                assert parent.run() == {"launch": None}
+            assert _direct_enabled.get() is True
+        finally:
+            resume.set()
+        assert pending.result(timeout=10) == ({"observe": False}, True)
+
+
+def test_nested_host_exit_restores_parent_scope():
+    error = RuntimeError("child failed")
+    captured = []
+
+    def fail():
+        captured.append(copy_context())
+        raise error
+
+    def outer():
+        inner = prepare(SimpleNamespace(fail=fail), targets=["fail"], mode="auto")
+        with pytest.raises(RuntimeError) as caught:
+            inner.run()
+        assert caught.value is error
+        assert not _direct_enabled.get()
+        assert bool(captured[0].run(_direct_enabled.get))
+
+    parent = prepare(SimpleNamespace(outer=outer), targets=["outer"], mode="off")
+    assert parent.run() == {"outer": None}
+    assert _direct_enabled.get() is True
 
 
 def test_live_itemspace_uses_its_inputs_cache_and_references():

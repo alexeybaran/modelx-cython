@@ -93,10 +93,8 @@ class _Query:
         if request.route == "reject":
             raise RuntimeError(f"loops: {request.reason} for {request.targets[0]!r}")
 
-        scope = None
-        if _direct_enabled.get():
-            scope = _HostRoute()
-            token = _direct_enabled.set(scope)
+        scope = _HostRoute()
+        token = _direct_enabled.set(scope)
         try:
             values = {}
             for path in request.targets:
@@ -106,10 +104,9 @@ class _Query:
                 values[path] = root()
             return values
         finally:
-            if scope is not None:
-                # Context copies may outlive this synchronous traversal.
-                scope.active = False
-                _direct_enabled.reset(token)
+            # Context copies may outlive this synchronous traversal.
+            scope.active = False
+            _direct_enabled.reset(token)
 
 
 def prepare(host, *, targets, mode="auto"):
