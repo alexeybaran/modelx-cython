@@ -69,4 +69,7 @@ jobs:
             "$python_path" -m pip install --only-binary=islpy "${artifact[0]}[loops]"
             "$python_path" -m pip check
             "$python_path" installed_smoke.py --isl
+            if [[ "$CHECK_BOUNDARY" == true ]]; then
+              "$python_path" -I -m pytest -q test_plan.py test_integration_native.py test_emit_trace.py
+            fi
           fi
