@@ -70,6 +70,6 @@ jobs:
             "$python_path" -m pip check
             "$python_path" installed_smoke.py --isl
             if [[ "$CHECK_BOUNDARY" == true ]]; then
-              "$python_path" -I -m pytest -q test_plan.py test_integration_native.py test_emit_trace.py test_table_plan.py
+              "$python_path" -I -m pytest -q test_*.py
             fi
           fi
