@@ -73,6 +73,9 @@ def _safe_constants(values):
         elif type(value) in (tuple, frozenset):
             if not _safe_constants(value):
                 return False
+        elif type(value) is slice:
+            if not _safe_constants((value.start, value.stop, value.step)):
+                return False
         elif type(value) not in (*_REFERENCE_TYPES.values(), bytes, complex, type(Ellipsis)):
             return False
     return True
