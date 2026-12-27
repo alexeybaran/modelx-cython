@@ -357,7 +357,7 @@ def test_lookup_uses_live_array_layout_and_numpy_fallback(native_tables):
             assert host.calls == ["vector", "index", "matrix"]
 
     vector = np.arange(6.0)
-    host = TableHost(vector, after_vector=lambda: setattr(vector, "shape", (3, 2)))
+    host = TableHost(vector, after_vector=lambda: vector.resize(3, 2))
     with pytest.raises(TypeError) as reference:
         float(vector.reshape(3, 2)[-1])
     with pytest.raises(TypeError) as compiled:
