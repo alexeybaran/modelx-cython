@@ -158,6 +158,10 @@ class _Report:
         if any(isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store) and n.id in _BUILTINS
                for n in ast.walk(fn)) or _BUILTINS.intersection(p.arg for p in fn.args.args):
             self.fail("shadowed_report_builtin", name, fn)
+        for node in ast.walk(fn):
+            if (isinstance(node, ast.Attribute) and isinstance(node.ctx, (ast.Store, ast.Del))
+                    or isinstance(node, ast.Name) and node.id in ("globals", "locals", "exec", "eval", "setattr", "delattr")):
+                self.fail("observable_report_mutation", name, node)
         return fn
 
     def factory(self):

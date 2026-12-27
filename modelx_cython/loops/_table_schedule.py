@@ -172,6 +172,9 @@ class _Analysis:
                 values.append(value)
                 if name in ("and", "or"):
                     paths = tuple(sub for path in paths for sub in path.branches(value)[name == "or"])
+                elif name == "chain" and len(values) > 1:
+                    predicate = _symbolic_op(comparisons[len(values) - 2], values[-2:], "bool")
+                    paths = tuple(sub for path in paths for sub in path.branches(predicate)[0])
             return _symbolic_op(name, values, expr.type, comparisons)
         return None
 
@@ -398,8 +401,22 @@ def _minimum_offsets(active, lag, outputs, roles):
 
 def verify(report, control, outputs):
     analysis = _Analysis(report)
+    length, horizon = control[0].args
+    if control[0].tag != "let" or horizon.tag != "host" or len(control) != len(outputs) + 1:
+        analysis.fail("unexpected_report_control", outputs[0].read.site)
+    for column, (statement, output) in enumerate(zip(control[1:], outputs)):
+        variable, start, stop, step, body = statement.args
+        if (statement.tag != "range" or start.tag != "const" or start.args != (0,)
+                or stop.tag != "local" or stop.args != (length,) or step.tag != "const" or step.args != (1,)
+                or len(body) != 1 or body[0].tag != "emit"):
+            analysis.fail("unexpected_report_control", statement.site)
+        index, row, read = body[0].args
+        if (index != column or row.tag != "local" or row.args != (variable,) or read != output.read
+                or read.args[0] != output.cell or len(read.args[1]) != 1
+                or read.args[1][0].tag != "local" or read.args[1][0].args != (variable,)):
+            analysis.fail("unexpected_report_coordinates", statement.site)
     analysis.load_events()
-    horizon_id = control[0].args[1].args[0]
+    horizon_id = horizon.args[0]
     roles = _temporal_axes(analysis.reads, outputs, analysis.fail)
     relations = _Relations(analysis, analysis.thunks[horizon_id], outputs[0].shape[0], roles)
     declared = {i: relations.set(i, cell.storage.shape) for i, cell in analysis.cells.items()}
@@ -411,7 +428,7 @@ def verify(report, control, outputs):
     domains = declared.copy()
     for i, cell in analysis.cells.items():
         if len(cell.axes) > 1 and not first[i].is_empty():
-            domains[i] = first[i]
+            domains[i] = first[i].intersect(declared[i])
     for read, relation in zip(analysis.reads, mapped):
         if not read.thunk and not domains[read.producer].is_equal(declared[read.producer]):
             if not relation.intersect_domain(domains[read.consumer]).range().is_subset(domains[read.producer]):
@@ -431,12 +448,13 @@ def verify(report, control, outputs):
         timed = read.consumer in roles and read.producer in roles
         if timed:
             lag = relations.read(read, lag=True).intersect_domain(domains[read.consumer]).range()
-            minimum = lag.dim_min_val(0).to_python()
-            if minimum < 0 or read.recur and minimum == 0:
+            zero = not lag.intersect(isl.Set("{ [d] : d = 0 }")).is_empty()
+            negative = not lag.intersect(isl.Set("{ [d] : d < 0 }")).is_empty()
+            if negative or read.recur and zero:
                 analysis.fail("nonmonotone_report_dependency", read.site)
-            if minimum == 0:
+            if zero:
                 same_tick.append(read)
-            lags[read] = minimum
+            lags[read] = 0 if zero else 1
         elif read.recur:
             analysis.fail("unproved_report_walk_axis", read.site)
         elif read.consumer not in roles and read.producer in roles:
