@@ -10,6 +10,10 @@ from modelx_cython.loops._table_plan import _tree
 
 @pytest.fixture(scope="module")
 def source(tmp_path_factory):
+    return _export_source(tmp_path_factory)
+
+
+def _export_source(tmp_path_factory, *, decay=None, initial=None):
     pytest.importorskip("islpy")
     pd = pytest.importorskip("pandas")
     model = mx.new_model("TablePlanSource")
@@ -31,6 +35,7 @@ def source(tmp_path_factory):
         for code in (
             "def model_item():\n    return owner.roster().iloc[physical]\n",
             "def extent():\n    return 5\n",
+            "def seed():\n    return 0.0\n",
             "def width(month):\n    return min(4, month + 1)\n",
             "def indexed(month):\n"
             "    y = min(month, owner.age_bound())\n"
@@ -68,6 +73,10 @@ def source(tmp_path_factory):
             "         'Cumulative': [reserve(month) for month in coords]},\n"
             "        index=pd.Index(coords, name='month index'))\n",
         ):
+            if decay is not None and code.startswith("def decay("):
+                code = code.replace("return (1.0 - min(indexed(month), 1.0)) ** 0.5", decay)
+            if initial is not None and code.startswith("def sum_count("):
+                code = code.replace("value = 0.0", f"value = {initial}")
             roll.new_cells(formula=code)
         model.export(path)
         return (path / "_mx_classes.py").read_text(encoding="utf-8")
@@ -126,8 +135,15 @@ def test_empty_report_still_has_the_source_columns(source):
     assert not any(guard.kind == "warm_read" for guard in result.guards)
 
 
-def _activate(source, name):
-    return source.replace("value = 0.0\n        for age", f"value = _self.{name}(month)\n        for age")
+def _activate(source, name, argument="month"):
+    return source.replace("value = 0.0\n        for age", f"value = _self.{name}({argument})\n        for age")
+
+
+def _refusal(source, reason, cell):
+    with pytest.raises(Unsupported) as err:
+        _plan(source)
+    assert err.value.reason == reason
+    assert err.value.site.cell == cell
 
 
 def test_report_lowers_external_tables_and_preserves_wide_integers(source):
@@ -147,17 +163,15 @@ def test_report_lowers_external_tables_and_preserves_wide_integers(source):
     assert any(n.tag == "op" and n.args[0] == "**" for n in nodes["decay"])
 
 
-def test_report_keeps_opaque_index_shape_and_unproved_real_power(source):
+def test_report_refuses_unsafe_opaque_lookup_and_real_power(source):
     source = _activate(source, "decay")
     tuple_index = source.replace("_self.owner.row()[y]", "_self.owner.row()[y,]")
     assert tuple_index != source
-    result = _plan(tuple_index)
-    assert [thunk.path for thunk in result.thunks if thunk.axes] == [("indexed",)]
+    _refusal(tuple_index, "unsupported_report_lookup", "indexed")
 
     negative = source.replace("1.0 - min(_self.indexed(month), 1.0)", "0.0 - _self.indexed(month)")
     assert negative != source
-    result = _plan(negative)
-    assert [thunk.path for thunk in result.thunks if thunk.axes] == [("decay",)]
+    _refusal(negative, "unproven_report_cell_type", "decay")
 
 
 def test_report_recognizes_exact_checked_power_and_keeps_exception_lazy(source):
@@ -172,8 +186,10 @@ def test_report_recognizes_exact_checked_power_and_keeps_exception_lazy(source):
 
     changed = source.replace("raise float.__pow__(base, exponent)", "raise float.__pow__(base, exponent + 1)")
     assert changed != source
-    result = _plan(changed)
-    assert [thunk.path for thunk in result.thunks if thunk.axes] == [("powered",)]
+    _refusal(changed, "unsupported_report_checked_power", "powered")
+
+    exact = _plan(changed.replace("return result", "return float(result)"))
+    assert [(thunk.path, thunk.type) for thunk in exact.thunks if thunk.axes] == [(("powered",), "f64")]
 
 
 def test_lookup_indices_are_checked_as_native_demands(source):
@@ -182,3 +198,63 @@ def test_lookup_indices_are_checked_as_native_demands(source):
     with pytest.raises(Unsupported) as err:
         _plan(source)
     assert err.value.reason == "report_load_outside_bounds"
+
+
+@pytest.mark.parametrize(("decay", "initial"), [
+    ("return 2 ** (month - 1)", "0.0 + abs(decay(month))"),
+    ("return (0.0 - float(month)) ** 0.5", "abs(decay(month))"),
+    ("while False:\n        pass\n    return (0.0 - float(month)) ** 0.5", "abs(decay(month))"),
+])
+def test_ambiguous_power_is_refused_on_real_export(tmp_path_factory, decay, initial):
+    source = _export_source(tmp_path_factory, decay=decay, initial=initial)
+    _refusal(source, "unproven_report_cell_type", "decay")
+
+
+@pytest.mark.parametrize("condition", ["month < 0", "month == 0"])
+def test_exact_outer_float_keeps_original_lazy_power(tmp_path_factory, condition):
+    decay = f"return float((0.0 ** (-1)) if {condition} else (2 ** (month - 1)))"
+    source = _export_source(tmp_path_factory, decay=decay, initial="abs(decay(month))")
+    result = _plan(source)
+    assert [(thunk.path, thunk.type) for thunk in result.thunks if thunk.axes] == [(("decay",), "f64")]
+
+
+@pytest.mark.parametrize("body", [
+    "try:\n            if False:\n                return 1.0\n        except ValueError:\n            pass",
+    "while False:\n            pass\n        if False:\n            return result\n        result = float(1)\n"
+    "        return result",
+    "result = float(1)\n        while False:\n            pass\n        if True:\n            import math as result\n"
+    "        return result",
+    "if False:\n            yield 1.0\n        while False:\n            pass\n        return 1.0",
+])
+def test_zero_axis_thunks_require_a_complete_dominating_type_proof(source, body):
+    unsafe = source.replace("def _f_seed(_self):\n        return 0.0", f"def _f_seed(_self):\n        {body}")
+    assert unsafe != source
+    _refusal(_activate(unsafe, "seed", ""), "unproven_report_thunk_type", "seed")
+
+
+def test_cold_return_proof_ignores_nested_function_returns(source):
+    source = source.replace("def _f_seed(_self):\n        return 0.0",
+                            "def _f_seed(_self):\n        while False:\n            pass\n"
+                            "        def nested():\n            return 'inside another scope'\n"
+                            "        if False:\n            return float(2)\n        return 1.0")
+    result = _plan(_activate(source, "seed", ""))
+    assert [(thunk.path, thunk.type) for thunk in result.thunks] == [(("extent",), "i64"), (("seed",), "f64")]
+
+
+def test_owner_scalar_refuses_implicit_none(source):
+    source = _activate(source, "indexed")
+    source = source.replace("return int(10 ** 30)", "if False:\n            return int(10 ** 30)")
+    _refusal(source, "unproven_report_owner_type", "indexed")
+
+
+def test_horizon_requires_exact_integer_on_all_exits(source):
+    prefix = "def _f_extent(_self):\n        "
+    exact = source.replace(prefix + "return 5", prefix + "width = int(3)\n        return 2 * width - 1")
+    result = _plan(exact)
+    assert [(thunk.path, thunk.type) for thunk in result.thunks] == [(("extent",), "i64")]
+
+    implicit = source.replace(prefix + "return 5", prefix + "if False:\n            return 5")
+    _refusal(implicit, "unproven_report_thunk_type", "extent")
+
+    guessed = source.replace(prefix + "return 5", prefix + "return 2 ** (-1)")
+    _refusal(guessed, "unproven_report_cell_type", "extent")

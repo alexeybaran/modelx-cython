@@ -11,6 +11,7 @@ from ._ir import Cell, Expr, Guard, Input, Output, Plan, Report, Root, Site, Stm
 _TYPES = {bool: "bool", int: "i64", float: "f64", str: "str"}
 _BUILTINS = {"abs", "bool", "float", "int", "list", "max", "min", "range", "zip", "OverflowError", "ValueError"}
 _CASTS = {"bool": "bool", "int": "i64", "float": "f64"}
+_DYNAMIC_BINDINGS = {"globals", "locals", "exec", "eval", "setattr", "delattr", "__builtins__"}
 _BIN = {ast.Add: "+", ast.Sub: "-", ast.Mult: "*", ast.Div: "/", ast.FloorDiv: "//", ast.Mod: "%", ast.Pow: "**"}
 _CMP = {ast.Eq: "==", ast.NotEq: "!=", ast.Lt: "<", ast.LtE: "<=", ast.Gt: ">", ast.GtE: ">="}
 
@@ -44,51 +45,74 @@ def _single_name(stmt):
     return None
 
 
-def _local_value(fn, name):
-    """Find a uniquely assigned local from a straight-line assignment."""
-    writes = [n for n in ast.walk(fn) if isinstance(n, ast.Name) and n.id == name
-              and isinstance(n.ctx, ast.Store)]
-    if len(writes) != 1:
+def _local_value(fn, name, before):
+    """Find a unique assignment that executes before this use."""
+    if sum(bound == name for bound in _bindings(fn)) != 1:
         return None
     for stmt in fn.body:
+        if stmt.lineno >= before.lineno:
+            break
         if isinstance(stmt, ast.Assign) and len(stmt.targets) == 1:
             target, = stmt.targets
-            if target is writes[0]:
+            if _is_name(target, name):
                 return stmt.value
             if (isinstance(target, ast.Tuple) and isinstance(stmt.value, ast.Tuple)
                     and len(target.elts) == len(stmt.value.elts)):
                 for slot, value in zip(target.elts, stmt.value.elts):
-                    if slot is writes[0]:
+                    if _is_name(slot, name):
                         return value
     return None
 
 
-def _shadowed(fn):
-    names = set()
+def _bindings(fn):
     for node in ast.walk(fn):
         if isinstance(node, ast.Name) and isinstance(node.ctx, (ast.Store, ast.Del)):
-            names.add(node.id)
+            yield node.id
         elif isinstance(node, ast.arg):
-            names.add(node.arg)
+            yield node.arg
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.ExceptHandler)):
-            names.add(node.name)
+            yield node.name
         elif isinstance(node, ast.alias):
-            names.add(node.asname or node.name.split(".")[0])
-    return names
+            yield node.asname or node.name.split(".")[0]
+        elif isinstance(node, (ast.Global, ast.Nonlocal)):
+            yield from node.names
+        elif type(node).__name__ in ("MatchAs", "MatchStar"):
+            yield node.name
+        elif type(node).__name__ == "MatchMapping":
+            yield node.rest
 
 
-def _cast_return(fn):
-    if _CASTS.keys() & _shadowed(fn):
+def _returns(fn):
+    pending = list(fn.body)
+    while pending:
+        node = pending.pop()
+        if isinstance(node, ast.Return):
+            yield node
+        elif not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            pending.extend(ast.iter_child_nodes(node))
+
+
+def _cast_return(fn, resolve=None):
+    """Prove the Python type at every successful exit of an opaque cell."""
+    if (not isinstance(fn.body[-1], ast.Return) or _CASTS.keys() & set(_bindings(fn))
+            or any(isinstance(n, (ast.Yield, ast.YieldFrom))
+                   or isinstance(n, ast.Name) and n.id in _DYNAMIC_BINDINGS for n in ast.walk(fn))):
         return None
 
     def dtype(node):
         if isinstance(node, ast.Name):
-            node = _local_value(fn, node.id)
+            return dtype(_local_value(fn, node.id, node))
         if isinstance(node, ast.Constant):
             return _TYPES.get(type(node.value))
+        if resolve is not None:
+            if isinstance(node, ast.Call) and (result := resolve(node)) is not None:
+                return result
+            if (isinstance(node, ast.BinOp) and isinstance(node.op, (ast.Add, ast.Sub, ast.Mult, ast.FloorDiv))
+                    and dtype(node.left) == dtype(node.right) == "i64"):
+                return "i64"
         return next((kind for name, kind in _CASTS.items() if _call(node, name, 1)), None)
 
-    returns = {dtype(n.value) for n in ast.walk(fn) if isinstance(n, ast.Return)}
+    returns = {dtype(n.value) for n in _returns(fn)}
     if len(returns) == 1:
         result, = returns
         if result in _CASTS.values():
@@ -162,7 +186,9 @@ def try_plan(sources, target, spec):
                     except Unsupported as exc:
                         site = exc.site
                         if (site is None or site.cell not in report.promoted
-                                or site.cell in cold or site.cell in report.recursive_cone):
+                                or site.cell in cold or site.cell in report.recursive_cone
+                                or site.cell not in report.ret_types
+                                or _cast_return(report.defs[site.cell]) != report.ret_types[site.cell]):
                             raise
                         cold.add(site.cell)
     return None
@@ -183,6 +209,7 @@ class _Report:
         self.thunks = {}
         self.keys = {}
         self.promoted = set()
+        self.ret_types = {}
         self.owner_methods = {}
         self.owner_strings = {}
         self.owner_returns = {}
@@ -195,9 +222,12 @@ class _Report:
             if isinstance(node, (ast.Import, ast.ImportFrom)):
                 self.shadowed.update(n.asname or n.name.split(".")[0] for n in node.names)
             elif isinstance(node, ast.Assign):
-                self.shadowed.update(t.id for t in node.targets if isinstance(t, ast.Name))
+                self.shadowed.update(n.id for n in ast.walk(node)
+                                     if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store))
                 self.literal(node.value, self.root)
-            elif not isinstance(node, ast.ClassDef) and not (isinstance(node, ast.Expr)
+            elif isinstance(node, ast.ClassDef):
+                self.shadowed.add(node.name)
+            elif not (isinstance(node, ast.Expr)
                     and isinstance(node.value, ast.Constant) and type(node.value.value) is str):
                 self.fail("unsupported_report_module", self.root, node)
         if self.shadowed & (_BUILTINS | {"*"}):
@@ -222,11 +252,11 @@ class _Report:
         fn = self.defs[name]
         if len(fn.args.args) > 3 or not _export_wrapper(fn, self.methods.get(name), self.receiver):
             self.fail("unverified_report_wrapper", name, fn)
-        if _BUILTINS & _shadowed(fn):
+        if _BUILTINS.intersection(_bindings(fn)):
             self.fail("shadowed_report_builtin", name, fn)
         for node in ast.walk(fn):
             if (isinstance(node, ast.Attribute) and isinstance(node.ctx, (ast.Store, ast.Del))
-                    or isinstance(node, ast.Name) and node.id in ("globals", "locals", "exec", "eval", "setattr", "delattr")):
+                    or isinstance(node, ast.Name) and node.id in _DYNAMIC_BINDINGS):
                 self.fail("observable_report_mutation", name, node)
         return fn
 
@@ -387,14 +417,14 @@ def _mx_assign_params(_mx_space, {p}):
                     for node in nodes:
                         variable = _single_name(node)
                         if variable:
-                            dtype = self.type_of(node.value, local, known)
+                            dtype = self.type_of(node.value, local, known, fn)
                             if dtype is not None:
                                 local[variable] = dtype
                         elif isinstance(node, ast.For) and isinstance(node.target, ast.Name):
                             local[node.target.id] = "i64"
                     if start == local:
                         break
-                returned = {self.type_of(n.value, local, known) for n in nodes if isinstance(n, ast.Return)}
+                returned = {self.type_of(n.value, local, known, fn) for n in _returns(fn)}
                 concrete = returned - {None}
                 if len(concrete) == 1:
                     known[name], = concrete
@@ -404,7 +434,10 @@ def _mx_assign_params(_mx_space, {p}):
                 break
         return known
 
-    def type_of(self, value, local, known):
+    def type_of(self, value, local, known, fn):
+        def dtype(node):
+            return self.type_of(node, local, known, fn)
+
         if isinstance(value, ast.Constant):
             return _TYPES.get(type(value.value))
         if isinstance(value, ast.Name):
@@ -425,22 +458,35 @@ def _mx_assign_params(_mx_space, {p}):
                 if name in _CASTS:
                     return _CASTS[name]
                 if name in ("min", "max", "abs"):
-                    return self.numeric_type(value.args, local, known)
+                    return self.numeric_type(map(dtype, value.args))
         if isinstance(value, ast.UnaryOp):
-            return "bool" if isinstance(value.op, ast.Not) else self.type_of(value.operand, local, known)
+            return "bool" if isinstance(value.op, ast.Not) else dtype(value.operand)
         if isinstance(value, ast.BinOp):
-            return "f64" if isinstance(value.op, ast.Div) else self.numeric_type((value.left, value.right), local, known)
+            left, right = dtype(value.left), dtype(value.right)
+            if isinstance(value.op, ast.Pow):
+                return "f64" if left == "f64" and self.real_power_base(value.left, right, fn) else None
+            return "f64" if isinstance(value.op, ast.Div) else self.numeric_type((left, right))
         if isinstance(value, ast.IfExp):
-            choices = {self.type_of(arm, local, known) for arm in (value.body, value.orelse)} - {None}
+            choices = {dtype(value.body), dtype(value.orelse)} - {None}
             if len(choices) == 1:
                 return next(iter(choices))
         if isinstance(value, (ast.BoolOp, ast.Compare)):
             return "bool"
         return None
 
-    def numeric_type(self, values, local, known):
-        items = {self.type_of(value, local, known) for value in values} - {None}
+    def numeric_type(self, types):
+        items = set(types)
         return next((dtype for dtype in ("f64", "pyint", "i64") if dtype in items), None)
+
+    def real_power_base(self, base, exponent, fn=None):
+        if exponent == "i64":
+            return True
+        if exponent != "f64":
+            return False
+        if fn is not None and isinstance(base, ast.Name):
+            base = _local_value(fn, base.id, base)
+        lower = self.power_bound(base, False)
+        return lower is not None and lower >= 0
 
     def power_bound(self, node, upper, active=()):
         """Bound ordered float values. A NaN stays real and takes the Python path."""
@@ -461,8 +507,7 @@ def _mx_assign_params(_mx_space, {p}):
             path = _path(node.func, self.receiver)
             if path and len(path) == 1 and path[0] in self.defs and path[0] not in active:
                 fn = self.defs[path[0]]
-                limits = [self.power_bound(n.value, upper, (*active, path[0]))
-                          for n in ast.walk(fn) if isinstance(n, ast.Return)]
+                limits = [self.power_bound(n.value, upper, (*active, path[0])) for n in _returns(fn)]
                 if limits and all(bound is not None for bound in limits):
                     return (max if upper else min)(limits)
         return None
@@ -511,17 +556,32 @@ def _mx_assign_params(_mx_space, {p}):
             self.fail("unproven_report_extent", name, node)
         return shape
 
+    def horizon_type(self, name, active=()):
+        if name in active or len(self.defs[name].args.args) != 1:
+            return None
+
+        def resolve(call):
+            path = _path(call.func, self.receiver)
+            if path and len(path) == 1 and path[0] in self.defs and not call.args and not call.keywords:
+                return self.horizon_type(path[0], (*active, name))
+            return None
+
+        return _cast_return(self.defs[name], resolve)
+
     def call(self, name, indices, site):
         fn = self.defs[name]
         axes = tuple(p.arg for p in fn.args.args[1:])
-        if len(axes) != len(indices) or name not in self.ret_types:
+        if len(axes) != len(indices):
             raise Unsupported("unproven_report_cell_type", self.target, site.key, site)
-        dtype = self.ret_types[name]
-        if dtype == "pyint":
-            raise Unsupported("unproven_report_cell_type", self.target, site.key, site)
+        dtype = self.ret_types.get(name)
+        if dtype not in ("i64", "f64", "bool", "str"):
+            self.fail("unproven_report_cell_type", name, fn, site.key)
         if name in self.opaque:
             if len(indices) > 1 or name in self.recursive_cone:
                 raise Unsupported("opaque_report_dependency", self.target, site.key, site)
+            proved = self.horizon_type(name) if name == self.horizon else _cast_return(fn)
+            if proved != dtype:
+                self.fail("unproven_report_thunk_type", name, fn, site.key)
             thunk = self.thunk((name,), axes, dtype, self.extents(axes, name, fn), self.site(name, fn))
             return Expr("host", dtype, (thunk.id, indices), site)
         key = tuple((i, arg.type, arg.args[0]) for i, arg in enumerate(indices) if arg.tag == "const")
@@ -689,6 +749,8 @@ class _Formula:
                 if dtype is not None:
                     thunk = self.report.thunk(path, (), dtype, (), self.site(node))
                     return expr(node, "host", dtype, thunk.id, ())
+                if path in self.report.owner_returns:
+                    self.fail("unproven_report_owner_type", node)
             if _call(node, "float", 1) and isinstance(node.args[0], ast.Subscript):
                 return self.lookup(node, local)
             operands = tuple(self.expression(arg, local) for arg in node.args)
@@ -789,11 +851,9 @@ class _Formula:
         base, exponent = (self.expression(value, local) for value in (node.left, node.right))
         if base.type != "f64" or exponent.type not in ("f64", "i64"):
             self.fail("unsupported_report_power", node)
-        if exponent.type == "f64":
-            source = _local_value(self.report.defs[self.name], node.left.id) if checked else node.left
-            lower = self.report.power_bound(source, False)
-            if lower is None or not lower >= 0:
-                self.fail("unproven_report_real_power", node)
+        fn = self.report.defs[self.name] if checked else None
+        if not self.report.real_power_base(node.left, exponent.type, fn):
+            self.fail("unproven_report_real_power", node)
         return self.expr(node, "op", "f64", "**", base, exponent)
 
     def checked_power(self, node, local):
