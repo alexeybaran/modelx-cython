@@ -205,8 +205,9 @@ class _Body:
         self.line(f"{name} = {expression}")
         return name
 
-    def function(self, name, params, returns, *, native=True):
-        declaration = [f"{name}: {typ}" for name, typ in params]
+    def function(self, name, params, returns, *, native=True, defaults=()):
+        defaults = dict(defaults)
+        declaration = [f"{name}: {typ}" + defaults.get(name, "") for name, typ in params]
         header = f"def {name}({', '.join(declaration)})"
         if returns is not None:
             header += f" -> {returns}"
