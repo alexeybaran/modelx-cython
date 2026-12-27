@@ -78,10 +78,11 @@ from modelx_cython.consts import (
     MX_ASSIGN_REFS,
     MX_COPY_REFS,
     MX_LOCK,
+    MX_VAL,
     is_user_defined,
 )
 
-from modelx_cython.typedefs import CY_BOOL_T
+from modelx_cython.typedefs import CY_FLAG_T, CY_FLAG_T_P
 
 class PXDGenerator:
     """Generate a Cython ``.pxd`` declaration file for a model module.
@@ -125,7 +126,7 @@ class PXDGenerator:
     {private_var_defs}
     {public_var_defs}
 
-        cpdef {MX_COPY_REFS}({class_name} self, object base, object base_root)
+        cpdef {MX_COPY_REFS}({class_name} {MX_SELF}, object base, object base_root)
 
     {private_meth_defs}
     {public_meth_defs}
@@ -204,6 +205,7 @@ class PXDGenerator:
             private_var_defs=textwrap.indent(self.private_var_defs(name), ' ' * 4),
             public_var_defs=textwrap.indent(self.public_var_defs(name), ' ' * 4),
             MX_COPY_REFS=MX_COPY_REFS,
+            MX_SELF=MX_SELF,
             private_meth_defs=textwrap.indent(self.private_meth_defs(name), ' ' * 4),
             public_meth_defs=textwrap.indent(self.public_meth_defs(name), ' ' * 4)
         )
@@ -228,11 +230,12 @@ class PXDGenerator:
 
         For each non-special cells with a ``_f_`` formula method: a
         cells with parameters gets a C-array value cache ``_v_<name>``
-        and a ``bint`` flag array ``_has_<name>`` when typed and
-        arrayable, or a single ``cdef dict _v_<name>`` otherwise; a
-        cells without parameters gets a scalar ``_v_<name>`` of its
-        return type plus a ``bint`` flag ``_has_<name>``.  Uncached
-        cells (no ``_f_`` method) get no cache storage.
+        and a flag array ``_has_<name>`` when typed and arrayable, or a
+        single ``cdef dict _v_<name>`` otherwise; a cells without
+        parameters gets a scalar ``_v_<name>`` of its return type plus
+        a flag ``_has_<name>``.  A flag is one byte
+        (:data:`~modelx_cython.typedefs.CY_FLAG_T`).  Uncached cells
+        (no ``_f_`` method) get no cache storage.
 
         Parameters
         ----------
@@ -269,7 +272,7 @@ class PXDGenerator:
 
                     has_name = HAS_PREF + cells.name
                     has_type = cells.get_array_decl_expr(
-                                rettype_expr=CY_BOOL_T, c_style=True)
+                                rettype_expr=CY_FLAG_T, c_style=True)
                     decl_stmts.append(f"cdef {has_type} {has_name}\n")
 
                 else:
@@ -277,7 +280,7 @@ class PXDGenerator:
             else:
                 rettype = cells.get_rettype_expr(c_style=True)
                 decl_stmts.append(f"cdef {rettype} {VAR_PREF + cells.name}\n")
-                decl_stmts.append(f"cdef {CY_BOOL_T} {HAS_PREF + cells.name}\n")
+                decl_stmts.append(f"cdef {CY_FLAG_T} {HAS_PREF + cells.name}\n")
 
         return "".join(decl_stmts)
 
@@ -324,24 +327,27 @@ class PXDGenerator:
         return "".join(decl_stmts)
 
     def _add_param_type_hints(
-        self, cls_name: str, cells_name: str
+        self, cls_name: str, cells_name: str, formula=False
     ) -> str:
         """Build the C-style parameter list for a cells method.
 
-        Starts with ``<cls_name> self``; parameter types come from the
-        traced type info when available, otherwise ``object``.
+        Starts with ``<cls_name> _self``; parameter types come from the
+        traced type info when available, otherwise ``object``; with
+        ``formula``, they are the types of the ``_f_`` method (see
+        :meth:`~modelx_cython.builder.CombinedCellsInfo.arg_type`).
         Parameters with default values are suffixed with ``=*``, as
         required in ``.pxd`` declarations.
         """
 
         cells = self.module.classes[cls_name].cells[cells_name]
-        params = [f"{cls_name} {MX_SELF}"]  # add self first
+        params = [f"{cls_name} {MX_SELF}"]  # add _self first
 
         # Add parameter type hints. Parameters with default values are
         # marked with '=*' as required for pxd declarations.
         if cells and cells.has_typeinfo() and cells.has_args():
             for param in cells.params:
-                type_ = cells.get_argtype_expr(param, c_style=True)
+                type_ = cells.get_argtype_expr(
+                    param, c_style=True, formula=formula)
                 default = "=*" if param in cells.params_with_defaults else ""
                 params.append(f"{type_} {param}{default}")
         else:
@@ -384,14 +390,14 @@ class PXDGenerator:
             if cells and cells.has_typeinfo():
                 rettype = cells.get_rettype_expr(c_style=True)
                 parameters = self._add_param_type_hints(
-                    cls_name=cls_name, cells_name=cells.name
+                    cls_name=cls_name, cells_name=cells.name, formula=True
                 )
                 decl_stmts.append(
                     f"cdef {rettype} {FORMULA_PREF + cells.name}({parameters})\n"
                 )
             else:
                 parameters = self._add_param_type_hints(
-                    cls_name=cls_name, cells_name=cells.name
+                    cls_name=cls_name, cells_name=cells.name, formula=True
                 )
                 decl_stmts.append(
                     f"cdef object {FORMULA_PREF + cells.name}({parameters})\n"
@@ -593,7 +599,7 @@ class ModuleTransformer(m.MatcherDecoratableTransformer, ParentScopeAddin):
                                 + cells.name
                                 + ": "
                                 + cells.get_array_decl_expr(
-                                    rettype_expr=f"{CY_MOD}.{CY_BOOL_T}",
+                                    rettype_expr=f"{CY_MOD}.{CY_FLAG_T_P}",
                                 ),
                                 config=self._module_node.config_for_parsing,
                             )
@@ -616,7 +622,7 @@ class ModuleTransformer(m.MatcherDecoratableTransformer, ParentScopeAddin):
 
                     decl_stmts.append(
                         cst.parse_statement(
-                            HAS_PREF + cells.name + ": " + CY_MOD + "." + CY_BOOL_T,
+                            HAS_PREF + cells.name + ": " + CY_MOD + "." + CY_FLAG_T_P,
                             config=self._module_node.config_for_parsing,
                         )
                     )
@@ -685,11 +691,11 @@ class ModuleTransformer(m.MatcherDecoratableTransformer, ParentScopeAddin):
     @m.call_if_inside(m.FunctionDef(name=cst.Name("__init__")))
     @m.leave(m.SimpleStatementLine())
     def remove_cache_assigns(self, original_node, updated_node):
-        """Remove ``self._v_*`` and ``self._has_*`` assignments from
+        """Remove ``_self._v_*`` and ``_self._has_*`` assignments from
         the ``__init__`` body of a space class.
 
         The dict caches of a locked class are the exception: their
-        ``self._v_<name> = {}`` stays, so that the dict exists before any
+        ``_self._v_<name> = {}`` stays, so that the dict exists before any
         thread calls the cells, instead of being created lazily on first
         use by :meth:`_add_dict_assign`, which several threads could do
         at once."""
@@ -756,29 +762,33 @@ class ModuleTransformer(m.MatcherDecoratableTransformer, ParentScopeAddin):
     ) -> Union[cst.Parameters, NoneType]:
         """Return ``funcdef``'s parameters with type annotations from
         the traced types (falling back to ``object`` when no type
-        information was sampled) added to the non-self parameters,
+        information was sampled) added to the parameters other than ``_self``,
         looking up the cells by the method name with any ``_f_``
-        prefix stripped."""
+        prefix stripped; an ``_f_`` method gets the types of the
+        formula (see
+        :meth:`~modelx_cython.builder.CombinedCellsInfo.arg_type`)."""
         param_list = list(funcdef.params.params + funcdef.params.posonly_params)[
             1:
-        ]  # remove self
+        ]  # remove _self
 
         name = funcdef.name.value
-        if name[:len(FORMULA_PREF)] == FORMULA_PREF:
+        formula = name[:len(FORMULA_PREF)] == FORMULA_PREF
+        if formula:
             name = name[len(FORMULA_PREF):]
 
         cells = self.module.classes[cls_name].cells[name]
 
         # Add parameter type hints
-        updated_params = [funcdef.params.params[0]]  # add self first
+        updated_params = [funcdef.params.params[0]]  # add _self first
         for param in param_list:
             param_name = param.name.value
-            if cells.get_argtype_expr(param_name):
+            type_expr = cells.get_argtype_expr(param_name, formula=formula)
+            if type_expr:
                 updated_params.append(
                     param.with_changes(
                         annotation=cst.Annotation(
                             annotation=cst.parse_expression(
-                                cells.get_argtype_expr(param_name),
+                                type_expr,
                                 config=self._module_node.config_for_parsing,
                             )
                         )
@@ -820,8 +830,8 @@ class ModuleTransformer(m.MatcherDecoratableTransformer, ParentScopeAddin):
         :attr:`~modelx_cython.builder.CombinedCellsInfo.is_locked`)
         keep the double-checked locking of the export: the ``_has_``
         flags are C fields here, so their bodies are regenerated with
-        the acquire/release accessors of ``_mx_sys.pxd`` on the flag,
-        and the model lock on the miss path (see :meth:`_locked_body`).
+        the atomic accessors of ``_mx_sys.pxd`` on the flag, and the
+        model lock on the miss path (see :meth:`_locked_body`).
         Dict-cached cells keep the exported body, whose dict operations
         need no ordering, without the lazy dict initialization."""
 
@@ -981,10 +991,10 @@ class ModuleTransformer(m.MatcherDecoratableTransformer, ParentScopeAddin):
                                 if {has_expr}:
                                     return {v_expr}
                                 else:
-                                    val = {f_expr}
-                                    {v_expr} = val
+                                    {MX_VAL} = {f_expr}
+                                    {v_expr} = {MX_VAL}
                                     {has_expr} = True
-                                    return val
+                                    return {MX_VAL}
                                 """)
                         if_stmt = (
                             f"if {idx_range}:\n"
@@ -1048,9 +1058,9 @@ class ModuleTransformer(m.MatcherDecoratableTransformer, ParentScopeAddin):
         The same double-checked locking as the export: the flag is read
         without the lock, and on a miss the model lock is taken, the flag
         checked again and the formula run. The flag is a C field, so it
-        is read through ``_mx_load_flag`` (an acquire load on a
-        free-threaded build) and written through ``_mx_store_flag`` (a
-        release store) after the value, which is what lets a reader that
+        is read through ``_mx_load_flag`` (an atomic load on a
+        free-threaded build) and written through ``_mx_store_flag`` (an
+        atomic store) after the value, which is what lets a reader that
         sees the flag see the value as well. The re-check under the lock
         needs no ordering of its own.
 
@@ -1064,10 +1074,10 @@ class ModuleTransformer(m.MatcherDecoratableTransformer, ParentScopeAddin):
             with {MX_SELF}.{MX_LOCK}:
                 if {has_expr}:
                     return {v_expr}
-                val = {f_expr}
-                {v_expr} = val
+                {MX_VAL} = {f_expr}
+                {v_expr} = {MX_VAL}
                 {store}
-                return val
+                return {MX_VAL}
             """)
         return textwrap.indent(body, " " * indent)
 
@@ -1075,8 +1085,8 @@ class ModuleTransformer(m.MatcherDecoratableTransformer, ParentScopeAddin):
         """Add dict assignment in method
 
         Example:
-            if self._v_meth is None:
-                self._v_meth = {}
+            if _self._v_meth is None:
+                _self._v_meth = {}
         """
         init_stmt = cst.parse_statement(
             f"if {MX_SELF}.{VAR_PREF}{meth_name} is None:\n    {MX_SELF}.{VAR_PREF}{meth_name} = {{}}",

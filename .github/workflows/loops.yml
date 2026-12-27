@@ -1,0 +1,72 @@
+name: Installed loop checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  installed:
+    name: Installed loops (${{ matrix.os }}, Python ${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-latest, python: "3.12", artifact: whl, isl: true}
+          - {os: ubuntu-latest, python: "3.14t", artifact: tar.gz, isl: false}
+          - {os: macos-latest, python: "3.12", artifact: whl, isl: true}
+          # islpy does not publish a Windows wheel for this version.
+          - {os: windows-latest, python: "3.12", artifact: whl, isl: false}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Build, install, and exercise the distribution
+        shell: bash
+        env:
+          ARTIFACT_KIND: ${{ matrix.artifact }}
+          CHECK_ISL: ${{ matrix.isl }}
+          CHECK_BOUNDARY: ${{ matrix.os == 'ubuntu-latest' && matrix.python == '3.12' }}
+        run: |
+          set -euo pipefail
+          unset PYTHONPATH PYTHON_GIL
+          work="$RUNNER_TEMP/loops"
+          python_path="$work/venv/bin/python"
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            work=C:/l
+            python_path="$work/venv/Scripts/python.exe"
+          fi
+          mkdir "$work"
+          python -m pip install build
+          python -m build --outdir "$work/dist"
+          artifact=("$work"/dist/modelx_cython-*."$ARTIFACT_KIND")
+          [[ ${#artifact[@]} == 1 && -f "${artifact[0]}" ]]
+          cp tests/loops/installed_smoke.py "$work/"
+          cp modelx_cython/tests/samples/locked_spaces/{build_model,sample,spec,assert_cy}.py "$work/"
+          if [[ "$CHECK_BOUNDARY" == true ]]; then
+            cp tests/loops/test_*.py "$work/"
+          fi
+
+          cd "$work"
+          python -m venv venv
+          "$python_path" -m pip install "${artifact[0]}" \
+            "modelx @ git+https://github.com/fumitoh/modelx.git@2ea9cd2195c400e054b494c9646c0265cf11e9a7"
+          "$python_path" -m pip check
+          "$python_path" -m pip freeze
+          "$python_path" installed_smoke.py
+          if [[ "$CHECK_BOUNDARY" == true ]]; then
+            "$python_path" -m pip install pytest
+            "$python_path" -m pytest -q test_*.py
+          fi
+          if [[ "$CHECK_ISL" == true ]]; then
+            "$python_path" -m pip install --only-binary=islpy "${artifact[0]}[loops]"
+            "$python_path" -m pip check
+            "$python_path" installed_smoke.py --isl
+          fi

@@ -38,6 +38,7 @@ import ast
 import argparse
 import dataclasses
 import logging
+import marshal
 import subprocess
 from typing import IO, TYPE_CHECKING, Sequence, Optional, Tuple
 
@@ -49,9 +50,22 @@ from modelx_cython.parser import ModuleVisitor
 from modelx_cython.transformer import ModuleTransformer, PXDGenerator
 from modelx_cython.usage import (
     analyze_usage, apply_verdicts, build_resolver)
-from modelx_cython.powers import build_kind_maps
+from modelx_cython.powers import build_kind_maps, demote_rebound_params
 
 _logger = logging.getLogger(__name__)
+_NO_LOOP_BLOCK = object()
+_LOOP_PREFLIGHT = """\
+import ast
+import marshal
+import sys
+
+try:
+    spec = ast.literal_eval(sys.stdin.buffer.read().decode("utf-8"))
+except (SyntaxError, ValueError, TypeError):
+    spec = None
+block = (spec["loops"],) if isinstance(spec, dict) and "loops" in spec else ()
+sys.stdout.buffer.write(marshal.dumps(block))
+"""
 
 
 def increment_backups(
@@ -206,6 +220,35 @@ def iter_module_files(model_path: pathlib.Path):
             yield ".".join(rel.parts), path
 
 
+def _loop_block(spec):
+    if isinstance(spec, dict):
+        return spec.get("loops", _NO_LOOP_BLOCK)
+    return _NO_LOOP_BLOCK
+
+
+def _read_early_loop_block(spec_path):
+    try:
+        if not spec_path.is_file():
+            return _NO_LOOP_BLOCK
+        source = spec_path.read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        return _NO_LOOP_BLOCK
+
+    # Keep parser warnings at the regular read after the sample and isolate
+    # warning filters from the caller. Only the trusted child emits the payload.
+    command = [sys.executable, "-I", "-S", "-B", "-W", "ignore"]
+    if hasattr(sys, "get_int_max_str_digits"):
+        command.extend(["-X", f"int_max_str_digits={sys.get_int_max_str_digits()}"])
+    command.extend(["-c", _LOOP_PREFLIGHT])
+    result = subprocess.run(command, input=source.encode("utf-8"), capture_output=True)
+    if result.returncode:
+        raise ValueError(f"parser exited with status {result.returncode}")
+    block = marshal.loads(result.stdout)
+    if not isinstance(block, tuple) or len(block) > 1:
+        raise ValueError("unexpected parser response")
+    return block[0] if block else _NO_LOOP_BLOCK
+
+
 def main_handler(args: argparse.Namespace, stdout: IO[str], stderr: IO[str]) -> int:
     """Run the translate and compile pipeline for a parsed command line.
 
@@ -213,6 +256,9 @@ def main_handler(args: argparse.Namespace, stdout: IO[str], stderr: IO[str]) -> 
     directory ``<name>_cy`` next to it, along with the ``setup.py``
     location (``args.setup`` if given, otherwise ``setup.py`` in the
     same parent directory).
+
+    A top-level ``loops`` declaration is checked before translation effects.
+    The sample must preserve the declaration provided in the static spec.
 
     Unless ``args.compile_only`` is set, performs the translation:
     rotates backups of the output directory, copies the model there,
@@ -229,9 +275,12 @@ def main_handler(args: argparse.Namespace, stdout: IO[str], stderr: IO[str]) -> 
     when traced, since the transformer does not handle the model
     class; (2) statically analyze how array-returning cells are
     consumed and apply the verdicts so unsafe memoryview return types
-    fall back to ``object``, and mark cells that are called with
+    fall back to ``object``, mark cells that are called with
     keyword arguments anywhere in the model so their public methods
-    stay plain Python methods (C-level calls are positional-only);
+    stay plain Python methods (C-level calls are positional-only),
+    and type ``object`` the parameters a formula binds to values not
+    provably of their C types
+    (:func:`~modelx_cython.powers.demote_rebound_params`);
     (3) rewrite each included module with
     :class:`~modelx_cython.transformer.ModuleTransformer`, write its
     ``.pxd`` and ``__init__.pxd`` files, and finally write the
@@ -249,14 +298,13 @@ def main_handler(args: argparse.Namespace, stdout: IO[str], stderr: IO[str]) -> 
         Output stream; accepted for interface compatibility but not
         used.
     stderr : IO[str]
-        Error stream; accepted for interface compatibility but not
-        used.
+        Error stream for diagnostics about the optional loops declaration.
 
     Returns
     -------
     int
-        0 when only translating, otherwise the exit code of the
-        compilation subprocess.
+        1 for an invalid or rejected loops request, 0 when only translating,
+        otherwise the exit code of the compilation subprocess.
 
     Raises
     ------
@@ -272,6 +320,26 @@ def main_handler(args: argparse.Namespace, stdout: IO[str], stderr: IO[str]) -> 
     setup_file = pathlib.Path(args.setup) if args.setup else work_dir / "setup.py"
 
     if not args.compile_only:
+        if not args.no_spec:
+            spec_path = pathlib.Path(args.spec)
+            try:
+                early_block = _read_early_loop_block(spec_path)
+            except (OSError, subprocess.SubprocessError, ValueError, EOFError, TypeError) as exc:
+                print(f"loops: could not check the static spec: {exc}", file=stderr)
+                return 1
+            if early_block is not _NO_LOOP_BLOCK:
+                from modelx_cython.loops import _request_from_spec
+
+                try:
+                    request = _request_from_spec(early_block)
+                except ValueError as exc:
+                    print(f"loops: {exc}", file=stderr)
+                    return 1
+                if request.mode != "off":
+                    print(f"loops: {request.explain()}", file=stderr)
+                if request.route == "reject":
+                    return 1
+
         increment_backups(model_path)
         shutil.copytree(orig_path, model_path)
         shutil.copy(pathlib.Path(__file__).parent / (MX_SYS_MOD + ".pxd"), model_path)
@@ -281,9 +349,13 @@ def main_handler(args: argparse.Namespace, stdout: IO[str], stderr: IO[str]) -> 
             d = {}
         else:
             try:
-                d = ast.literal_eval(pathlib.Path(args.spec).read_text(encoding="utf-8"))
+                d = ast.literal_eval(spec_path.read_text(encoding="utf-8"))
             except FileNotFoundError as e:
                 raise FileNotFoundError(f"{e}. Add '--no-spec' to omit the spec file.") from e
+            if _loop_block(d) != early_block:
+                print("loops: the declaration must be defined before the sample and preserved by it",
+                      file=stderr)
+                return 1
 
         spec = TransSpec(d)
         rel_model_path = model_path.relative_to(model_path.parent)
@@ -340,14 +412,17 @@ def main_handler(args: argparse.Namespace, stdout: IO[str], stderr: IO[str]) -> 
                     if cells.name in kwarg_names:
                         cells.called_with_kwargs = True
                         _logger.info(
-                            f"{cells.fqname} stays a Python method because "
+                            f"{cells.method_fqname} stays a Python method because "
                             "a call with keyword arguments matches its name")
 
         # Every cells return type is final by now, so the operands of a
-        # '**' can be typed: see modelx_cython.powers.
+        # '**' can be typed: see modelx_cython.powers.  So can the values
+        # a formula binds to its parameters: a parameter bound to a value
+        # not provably of its C type is typed object in the formula.
         module_infos = {u.module_info.fqname: u.module_info for u in units}
         resolver = build_resolver(module_infos)
         cells_kinds, ref_kinds = build_kind_maps(module_infos)
+        demote_rebound_params(module_infos, resolver, cells_kinds, ref_kinds)
 
         # Phase 3: transform and write out
         for u in units:
