@@ -166,8 +166,19 @@ class ReportBuild:
         manifest = json.dumps(dict(self.metadata, module=_TABLE_MODULE, build_id=key),
                               sort_keys=True, allow_nan=False).encode("utf-8")
         fingerprint = sha256(manifest).hexdigest()
-        source.write_text(self.generated + f"\ndef _mx_table_contract():\n    return {fingerprint!r}\n",
-                          encoding="utf-8")
+        source.write_text(self.generated + f"""
+
+import cython as _mx_contract_cython
+from hashlib import sha256 as _mx_contract_sha256
+from pathlib import Path as _mx_contract_path
+
+_mx_contract_digest = _mx_contract_cython.declare(object)
+if _mx_contract_digest is None:
+    _mx_contract_digest = _mx_contract_sha256(_mx_contract_path(__file__).read_bytes()).hexdigest()
+
+def _mx_table_contract():
+    return {fingerprint!r}, _mx_contract_digest
+""", encoding="utf-8")
         (directory / "report.json").write_bytes(manifest)
         return source.relative_to(path.parent)
 

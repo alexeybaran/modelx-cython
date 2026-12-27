@@ -120,6 +120,7 @@ import numpy as np
 import pandas as pd
 
 from Book import mx_model
+from Book._mx_sys import BaseModel, BaseParent, BaseSpace
 from modelx_cython.loops import prepare
 from modelx_cython.loops._ir import Unsupported
 
@@ -256,8 +257,9 @@ for book in (False, True):
         owner, attr, value_ = edits[change]
         previous = getattr(owner, attr)
         setattr(owner, attr, value_)
-        reason = ('report_owner_changed' if change in ('parent', 'ancestry') else
-                  'report_export_changed' if change.startswith('model-') else 'report_reference_changed')
+        reason = ('report_owner_changed' if change == 'parent' else
+                  'report_export_changed' if change.startswith('model-') or change == 'ancestry'
+                  else 'report_reference_changed')
         try:
             reject(call, reason)
             assert not model.Ledger._has_rows
@@ -268,7 +270,52 @@ for book in (False, True):
                 setattr(owner, attr, previous)
         clean(book, call)
 
+    calls = []
+
+    def descriptor(*args):
+        calls.append('unexpected descriptor')
+        raise AssertionError('descriptor before eligibility check')
+
+    for edit in ('root-parent', 'ancestor-parent', 'class-path', 'instance-path',
+                 'slot-alias', 'property-set', 'property-delete', 'slots-literal'):
+        model, host, call = begin(book)
+        factory = type(model.Cover)
+        original_property = vars(BaseSpace)['_cells']
+        edits = {'root-parent': (type(model), '_parent', property(descriptor)),
+                 'ancestor-parent': (BaseParent, '_parent', property(descriptor)),
+                 'class-path': (BaseModel, 'path', property(descriptor)),
+                 'instance-path': (model, 'path', object()),
+                 'slot-alias': (factory, '_v_value', vars(factory)['_v_count']),
+                 'property-set': (BaseSpace, '_cells', original_property.setter(descriptor)),
+                 'property-delete': (BaseSpace, '_cells', original_property.deleter(descriptor)),
+                 'slots-literal': (factory, '__slots__', vars(factory)['__slots__'][:-1])}
+        owner, attr, replacement = edits[edit]
+        original_value = vars(owner).get(attr)
+        was_present = attr in vars(owner)
+        registry = model.Cover._mx_itemspaces.copy()
+        setattr(owner, attr, replacement)
+        try:
+            reject(call, 'report_export_changed')
+            reject(lambda: query(host).totals(3) if book else query(host).run(), 'report_export_changed')
+            assert not calls and not model.Ledger._has_rows
+            assert model.Cover._mx_itemspaces == registry
+        finally:
+            if was_present:
+                setattr(owner, attr, original_value)
+            else:
+                delattr(owner, attr)
+        clean(book, call)
+
     model, host, call = begin(book)
+    original_cache = host._v_value
+    host._v_value = host._v_count
+    reject(call, 'warm_report_host')
+    assert not model.Ledger._has_rows and not host._v_count
+    host._v_value = original_cache
+    clean(book, call)
+
+    model, host, call = begin(book)
+    model.path = Path.cwd()
     host.scale = 0.5
     independent = fresh()
     if book:
@@ -291,12 +338,83 @@ finally:
     manifest.write_bytes(original)
 clean(True, call)
 assert 'islpy' not in sys.modules
+
+# Assigning __new__ changes CPython's construction slot even after deletion.
+# Leave this mutation until after the recoverable cases above.
+factories = [(book, *begin(book)) for book in (False, True)]
+factory = type(factories[0][1].Cover)
+factory.__new__ = staticmethod(descriptor)
+try:
+    for book, model, host, call in factories:
+        reject(call, 'report_export_changed')
+        reject(lambda: query(host).totals(3) if book else query(host).run(), 'report_export_changed')
+        assert not calls and not model.Ledger._has_rows
+finally:
+    del factory.__new__
+"""
+
+
+_IMAGE_DRIVER = """
+from importlib import import_module
+from importlib.machinery import EXTENSION_SUFFIXES
+from pathlib import Path
+import sys
+
+import pandas as pd
+
+from Book import mx_model
+from modelx_cython.loops import prepare
+from modelx_cython.loops._ir import Unsupported
+
+def call(which):
+    model = type(mx_model)()
+    host = model.Cover if which == 'book' else model.Cover(0)
+    registry = model.Cover._mx_itemspaces.copy()
+    try:
+        prepared = prepare(host, targets=['report'], mode='require')
+        return (prepared.totals(3) if which == 'book' else prepared.run())['report']
+    except Unsupported as exc:
+        assert not model.Ledger._has_rows and model.Cover._mx_itemspaces == registry
+        assert exc.reason == 'report_binary_identity'
+        return None
+
+bundle = Path('Book_loops')
+binary = next(file for file in bundle.iterdir() if file.name.endswith(tuple(EXTENSION_SUFFIXES)))
+backup = binary.with_suffix('.saved')
+route = sys.argv[1]
+if route == 'preloaded':
+    import_module('Book_loops._mx_table')
+elif route == 'managed':
+    baseline = [call(which) for which in ('item', 'book')]
+    assert all(value is not None for value in baseline)
+
+payload = binary.read_bytes()
+binary.replace(backup)
+try:
+    # A valid image with a different SHA can still be opened by the system
+    # loader. Deliberately keep the original manifest and extension name.
+    binary.write_bytes(payload + b'different artifact' if route != 'fresh' else b'invalid artifact')
+    assert call('item') is None and call('book') is None
+finally:
+    backup.replace(binary)
+
+restored = [call(which) for which in ('item', 'book')]
+assert all(value is not None for value in restored)
+reference = type(mx_model)()
+pd.testing.assert_frame_equal(restored[0], reference.Cover(0).report())
+frames = [reference.Cover(key).report() for key in range(3)]
+pd.testing.assert_frame_equal(restored[1], pd.concat(frames).groupby(level=0).sum())
+if route == 'managed':
+    for before, after in zip(baseline, restored):
+        pd.testing.assert_frame_equal(before, after)
 """
 
 
 def test_native_table_receiver(tmp_path):
     _build(tmp_path)
-    process = subprocess.run([sys.executable, "-c", _DRIVER], cwd=tmp_path,
-                             env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"),
-                             text=True, capture_output=True)
-    assert process.returncode == 0, process.stdout + process.stderr
+    drivers = [(_DRIVER,), *((_IMAGE_DRIVER, route) for route in ("fresh", "managed", "preloaded"))]
+    for driver in drivers:
+        process = subprocess.run([sys.executable, "-c", *driver], cwd=tmp_path,
+                                 env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"),
+                                 text=True, capture_output=True)
+        assert process.returncode == 0, process.stdout + process.stderr
