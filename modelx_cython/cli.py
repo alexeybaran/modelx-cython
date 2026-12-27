@@ -714,13 +714,14 @@ def create_setup(model_name: str, modules: Sequence[str], setup_file: pathlib.Pa
         source = path.as_posix()
         if path == strict_float:
             name = ".".join(path.with_suffix("").parts)
-            entries.append(f"Extension({name!r}, [{source!r}], extra_compile_args=fp_flags)")
+            entries.append(f"Extension({name!r}, [{source!r}], include_dirs=[numpy.get_include()], "
+                           "extra_compile_args=fp_flags)")
         else:
             entries.append('"' + source + '"')
     modules_str = textwrap.indent(",\n".join(entries), " " * 8)
     fp_support = ""
     if strict_float is not None:
-        fp_support = ('import os\nfrom setuptools import Extension\n'
+        fp_support = ('import os\nimport numpy\nfrom setuptools import Extension\n'
                       'fp_flags = ["/fp:strict"] if os.name == "nt" else '
                       '["-ffp-contract=off", "-fno-fast-math"]\n')
 
