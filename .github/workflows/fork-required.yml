@@ -1,0 +1,154 @@
+name: Required Linux and Windows checks
+'on':
+  push:
+    branches:
+    - ci/m2-required-605b67da1
+permissions:
+  contents: read
+jobs:
+  unit:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version:
+        - '3.10'
+        - '3.11'
+        - '3.12'
+        - '3.13'
+        - '3.14'
+        os:
+        - ubuntu-latest
+        - windows-latest
+    steps:
+    - uses: actions/checkout@v4
+    - name: Set up Python ${{ matrix.python-version }}
+      uses: actions/setup-python@v5
+      with:
+        python-version: ${{ matrix.python-version }}
+    - name: Install dependencies
+      shell: bash
+      run: 'python -m pip install --upgrade pip
+
+        # modelx comes from GitHub, not from PyPI
+
+        pip install git+https://github.com/fumitoh/modelx.git
+
+        # editable, so that "python -m modelx_cython" resolves in the
+
+        # subprocesses the sample tests spawn with their own cwd and PYTHONPATH
+
+        pip install -e .
+
+        pip install pytest
+
+        '
+    - name: Test with pytest
+      run: pytest modelx_cython/tests/ --ignore=modelx_cython/tests/test_samples.py --ignore=modelx_cython/tests/test_annuallife.py --ignore=modelx_cython/tests/test_uslib.py
+  integration:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - os: ubuntu-latest
+          python-version: '3.10'
+        - os: ubuntu-latest
+          python-version: '3.11'
+        - os: ubuntu-latest
+          python-version: '3.13'
+        - os: ubuntu-latest
+          python-version: '3.14'
+        - os: windows-latest
+          python-version: '3.11'
+        - os: windows-latest
+          python-version: '3.13'
+        - os: windows-latest
+          python-version: '3.14'
+    steps:
+    - uses: actions/checkout@v4
+    - name: Set up Python ${{ matrix.python-version }}
+      uses: actions/setup-python@v5
+      with:
+        python-version: ${{ matrix.python-version }}
+    - name: Install dependencies
+      shell: bash
+      run: 'python -m pip install --upgrade pip
+
+        # modelx and lifelib come from GitHub, not from PyPI. modelx goes first
+
+        # because lifelib only requires modelx>=0.32 and would pull it from PyPI.
+
+        pip install git+https://github.com/fumitoh/modelx.git
+
+        pip install git+https://github.com/lifelib-dev/lifelib.git
+
+        pip install -e .
+
+        # pandas and openpyxl read the lifelib model inputs; psutil is imported
+
+        # by samples/basicterm_s/benchmark.py and samples/basicterm_sc/benchmark.py
+
+        pip install pytest pandas openpyxl psutil
+
+        '
+    - name: Test with pytest
+      env:
+        PYTEST_ADDOPTS: ${{ runner.os == 'Windows' && '--basetemp=C:/t' || '' }}
+      run: pytest modelx_cython/tests/
+  free-threaded:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+    - uses: actions/checkout@v4
+    - name: Set up free-threaded Python 3.14
+      uses: actions/setup-python@v5
+      with:
+        python-version: 3.14t
+    - name: Install dependencies
+      run: 'python -m pip install --upgrade pip
+
+        pip install git+https://github.com/fumitoh/modelx.git
+
+        pip install -e .
+
+        pip install pytest
+
+        '
+    - name: Test with pytest
+      run: pytest modelx_cython/tests/ --deselect modelx_cython/tests/test_annuallife.py --deselect modelx_cython/tests/test_uslib.py --deselect modelx_cython/tests/test_samples.py::test_mx2cy_with_lifelib
+  installed:
+    name: Installed loops (${{ matrix.os }}, Python ${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - os: ubuntu-latest
+          python: '3.12'
+          artifact: whl
+          isl: true
+        - os: ubuntu-latest
+          python: 3.14t
+          artifact: tar.gz
+          isl: false
+        - os: windows-latest
+          python: '3.12'
+          artifact: whl
+          isl: false
+    steps:
+    - uses: actions/checkout@v4
+    - uses: actions/setup-python@v5
+      with:
+        python-version: ${{ matrix.python }}
+    - name: Build, install, and exercise the distribution
+      shell: bash
+      env:
+        ARTIFACT_KIND: ${{ matrix.artifact }}
+        CHECK_ISL: ${{ matrix.isl }}
+        CHECK_BOUNDARY: ${{ matrix.os == 'ubuntu-latest' && matrix.python == '3.12' }}
+      run: "set -euo pipefail\nunset PYTHONPATH PYTHON_GIL\nwork=\"$RUNNER_TEMP/loops\"\npython_path=\"$work/venv/bin/python\"\nif [[ \"$RUNNER_OS\" == Windows ]]; then\n  work=C:/l\n  python_path=\"$work/venv/Scripts/python.exe\"\nfi\nmkdir \"$work\"\npython -m pip install build\npython -m build --outdir \"$work/dist\"\nartifact=(\"$work\"/dist/modelx_cython-*.\"$ARTIFACT_KIND\")\n[[ ${#artifact[@]} == 1 && -f \"${artifact[0]}\" ]]\ncp tests/loops/installed_smoke.py \"$work/\"\ncp modelx_cython/tests/samples/locked_spaces/{build_model,sample,spec,assert_cy}.py \"$work/\"\nif [[ \"$CHECK_BOUNDARY\" == true ]]; then\n  cp tests/loops/test_*.py \"$work/\"\nfi\n\ncd \"$work\"\npython -m venv venv\n\"$python_path\" -m pip install \"${artifact[0]}\" \\\n  \"modelx @ git+https://github.com/fumitoh/modelx.git@2ea9cd2195c400e054b494c9646c0265cf11e9a7\"\n\"$python_path\" -m pip check\n\"$python_path\" -m pip freeze\n\"$python_path\" installed_smoke.py\nif [[ \"$CHECK_BOUNDARY\" == true ]]; then\n\
+        \  \"$python_path\" -m pip install pytest pandas\n  \"$python_path\" -m pytest -q test_*.py\nfi\nif [[ \"$CHECK_ISL\" == true ]]; then\n  \"$python_path\" -m pip install --only-binary=islpy \"${artifact[0]}[loops]\"\n  \"$python_path\" -m pip check\n  \"$python_path\" installed_smoke.py --isl\n  if [[ \"$CHECK_BOUNDARY\" == true ]]; then\n    \"$python_path\" -I -m pytest -q test_plan.py test_integration_native.py test_emit_trace.py test_table_plan.py\n  fi\nfi\n"
