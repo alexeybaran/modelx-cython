@@ -387,6 +387,26 @@ try:
 finally:
     _table_binding._analyze_source = analyze
 
+def unexpected_digest(*args):
+    raise AssertionError('prepared call hashed an attested file')
+
+saved_binary = binary.with_suffix('.saved')
+binary_bytes = binary.read_bytes()
+binary_stat = binary.stat()
+_table_binding.sha256 = unexpected_digest
+try:
+    clean(True, call)
+    binary.replace(saved_binary)
+    try:
+        binary.write_bytes(binary_bytes[:-1] + bytes([binary_bytes[-1] ^ 1]))
+        os.utime(binary, ns=(binary_stat.st_atime_ns, binary_stat.st_mtime_ns))
+        reject(call, 'report_binary_identity')
+    finally:
+        saved_binary.replace(binary)
+    clean(True, call)
+finally:
+    _table_binding.sha256 = sha256
+
 source_stat = source.stat()
 try:
     source.write_bytes(source_bytes.replace(b'class ', b'Class ', 1))
@@ -406,6 +426,21 @@ clean(True, call)
 
 factory = type(host)
 original_method = vars(factory)['length']
+original_defaults = original_method.__defaults__
+original_code = original_method.__code__
+try:
+    original_method.__defaults__ = (False,)
+    reject(call, 'report_export_changed')
+finally:
+    original_method.__defaults__ = original_defaults
+clean(True, call)
+try:
+    original_method.__code__ = unexpected_digest.__code__
+    reject(call, 'report_export_changed')
+finally:
+    original_method.__code__ = original_code
+clean(True, call)
+
 globals_ = original_method.__globals__
 builtin_mapping = globals_['__builtins__']
 try:
@@ -450,6 +485,24 @@ finally:
     manifest.write_bytes(original)
 clean(True, call)
 assert 'islpy' not in sys.modules
+
+model, host, call = begin(True)
+host.scale = 0.5
+frames = [call()['report'] for _ in range(1024)]
+ordinary = fresh()
+ordinary.Cover.scale = 0.5
+short = pd.concat([ordinary.Cover(i).report() for i in range(3)]).groupby(level=0).sum()
+pd.testing.assert_frame_equal(frames[0], short)
+for frame in frames:
+    values = frame.to_numpy(copy=False)
+    owner = values
+    while type(owner.base) is np.ndarray:
+        owner = owner.base
+    assert owner.size == values.size
+frames[0].iloc[0, 0] = -999.0
+for frame in frames[1:]:
+    pd.testing.assert_frame_equal(frame, short)
+pd.testing.assert_frame_equal(call()['report'], short)
 
 # Assigning __new__ changes CPython's construction slot even after deletion.
 # Leave this mutation until after the recoverable cases above.
@@ -530,3 +583,23 @@ def test_native_table_receiver(tmp_path):
                                  env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"),
                                  text=True, capture_output=True)
         assert process.returncode == 0, process.stdout + process.stderr
+
+
+def test_report_slot_batch_rechecks_descriptors():
+    from modelx_cython.loops._table_binding import _slot_reader
+
+    class Item:
+        __slots__ = ("first", "second")
+
+    item = Item()
+    item.first = item.second = 1
+    read = _slot_reader(Item, Item.__slots__)
+    assert read(item)("second") == 1
+
+    def unexpected(owner):
+        pytest.fail("the slot reader ran a replacement descriptor")
+
+    Item.second = property(unexpected)
+    assert read(item)("first") == 1
+    with pytest.raises(AttributeError):
+        read(item)("second")

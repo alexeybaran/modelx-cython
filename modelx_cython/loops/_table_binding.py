@@ -4,14 +4,19 @@ import ast
 import builtins
 from dataclasses import dataclass, field
 from dis import get_instructions
+from functools import partial
 from hashlib import sha256
 from importlib.machinery import EXTENSION_SUFFIXES, ExtensionFileLoader, ModuleSpec, SourceFileLoader
 from importlib.util import module_from_spec, spec_from_file_location
+from itertools import repeat
 import json
+from operator import is_
+from os.path import islink, realpath
 from pathlib import Path
 import sys
 from threading import RLock
-from types import CodeType, FunctionType, GetSetDescriptorType, MappingProxyType, MemberDescriptorType, ModuleType
+from types import (BuiltinFunctionType, CodeType, FunctionType, GetSetDescriptorType,
+                   MappingProxyType, MemberDescriptorType, ModuleType)
 
 from ._binding import bind_input, check_host
 from ._ir import Unsupported
@@ -53,10 +58,42 @@ def _member(owner, name):
     raise AttributeError(name)
 
 
-def _follow(owner, path):
+def _follow(owner, path, read=None):
+    if path and read is not None:
+        owner = read(path[0])
+        path = path[1:]
     for name in path:
         owner = _member(owner, name)
     return owner
+
+
+def _slot_reader(cls, names):
+    if type(cls) is not type:
+        return None
+    namespace = vars(cls)
+    keys = tuple(namespace)
+    if any(type(key) is not str for key in keys):
+        return None
+    lookup = namespace.get
+    descriptors = tuple(map(lookup, names))
+    if any(type(slot) is not MemberDescriptorType or slot.__name__ != name or slot.__objclass__ is not cls
+           for name, slot in zip(names, descriptors)):
+        return None
+
+    def read(owner):
+        # A previous item's callbacks can replace a live slot. Check the owning
+        # class namespace before using its exact descriptors, without invoking
+        # replacements or re-resolving inherited attributes for every field.
+        if (type(owner) is cls and len(namespace) == len(keys)
+                and all(map(is_, keys, namespace)) and all(map(is_, descriptors, map(lookup, names)))):
+            try:
+                values = map(MemberDescriptorType.__get__, descriptors, repeat(owner))
+                return dict(zip(names, values)).__getitem__
+            except AttributeError:
+                pass  # The ordinary checks report an unset field at its use.
+        return partial(_member, owner)
+
+    return read
 
 
 def _literal_match(actual, expected):
@@ -89,6 +126,8 @@ class _MethodShape:
     code: CodeType
     defaults: tuple
     verified_code: CodeType = None
+    verified_function: FunctionType = None
+    verified_defaults: tuple = None
 
     def verify(self, method, cls, namespace):
         if type(method) is not self.kind:
@@ -107,17 +146,21 @@ class _MethodShape:
             if not _safe_constants(code.co_consts) or code != self.code:
                 raise ValueError("changed export method")
             self.verified_code = code
-        defaults = () if method.__defaults__ is None else method.__defaults__
-        if not _literal_match(defaults, self.defaults):
+        defaults = method.__defaults__
+        if (defaults is not None or self.defaults) and not _literal_match(
+                () if defaults is None else defaults, self.defaults):
             raise ValueError("changed export defaults")
         closure = method.__closure__ or ()
         if closure and (code.co_freevars != ("__class__",)
                         or len(closure) != 1 or closure[0].cell_contents is not cls):
             raise ValueError("changed export closure")
+        if self.kind is FunctionType and not closure:
+            self.verified_function = method
+            self.verified_defaults = defaults
         return method
 
 
-@dataclass(frozen=True)
+@dataclass
 class _ClassShape:
     name: str
     base_path: tuple
@@ -127,6 +170,7 @@ class _ClassShape:
     annotate: object
     methods: dict
     fields: frozenset
+    verified_layout: tuple = None
 
     @classmethod
     def analyze(cls, node, code, path):
@@ -190,24 +234,38 @@ class _ClassShape:
         return cls(node.name, base_path, literals, slots, frozenset(annotations),
                    bodies.get("__annotate__"), methods, frozenset(fields))
 
-    def verify(self, cls, base, namespace, path, check_builtins):
+    def verify(self, cls, base, namespace, path, available, check_builtins):
         actual = vars(cls)
-        if any(type(name) is not str for name in actual):
-            raise ValueError("unsupported export class attribute name")
-        descriptors = dict.fromkeys(self.slots or (), MemberDescriptorType)
-        if self.slots is None:
-            if base.__dictoffset__ == 0:
-                descriptors["__dict__"] = GetSetDescriptorType
-            if base.__weakrefoffset__ == 0:
-                descriptors["__weakref__"] = GetSetDescriptorType
-        for name, kind in descriptors.items():
-            slot = actual.get(name)
-            if type(slot) is not kind or slot.__name__ != name or slot.__objclass__ is not cls:
-                raise ValueError("changed export slot")
+        # Only the canonical names, immutable literals and slot identities can
+        # use this comparison. Methods and other live bindings are checked below.
+        if self.verified_layout is not None:
+            verified_cls, verified_base, keys, names, values = self.verified_layout
+            layout_matches = (cls is verified_cls and base is verified_base and len(actual) == len(keys)
+                              and all(map(is_, keys, actual))
+                              and all(map(is_, values, map(actual.get, names))))
+        else:
+            layout_matches = False
+        if not layout_matches:
+            if any(type(name) is not str for name in actual):
+                raise ValueError("unsupported export class attribute name")
+            descriptors = dict.fromkeys(self.slots or (), MemberDescriptorType)
+            if self.slots is None:
+                if base.__dictoffset__ == 0:
+                    descriptors["__dict__"] = GetSetDescriptorType
+                if base.__weakrefoffset__ == 0:
+                    descriptors["__weakref__"] = GetSetDescriptorType
+            for name, kind in descriptors.items():
+                slot = actual.get(name)
+                if type(slot) is not kind or slot.__name__ != name or slot.__objclass__ is not cls:
+                    raise ValueError("changed export slot")
+            names = tuple(self.literals.keys() | descriptors.keys())
+            if any(not _literal_match(actual.get(name, _ABSENT), value) for name, value in self.literals.items()):
+                raise ValueError("changed export class shape")
+            declared = set(names) | self.methods.keys() | {"__module__"}
 
-        names = self.literals.keys() | descriptors.keys() | self.methods.keys() | {"__module__"}
         if self.name == "BaseModel" and path.name == "_mx_sys.py":
-            names.add("path")
+            if not layout_matches:
+                declared.add("path")
             if type(actual.get("path")) is not type(path) or actual["path"] != path.parent:
                 raise ValueError("changed export path")
         if self.annotations:
@@ -216,18 +274,30 @@ class _ClassShape:
                 if (type(annotate) is not FunctionType or annotate.__globals__ is not namespace
                         or not _safe_constants(annotate.__code__.co_consts) or annotate.__code__ != self.annotate):
                     raise ValueError("changed export annotation function")
-                names.add("__annotate_func__")
+                if not layout_matches:
+                    declared.add("__annotate_func__")
             if self.annotate is None or "__annotations__" in actual:
                 mapping = actual.get("__annotations__")
                 if type(mapping) is not dict or any(type(key) is not str for key in mapping) or mapping.keys() != self.annotations:
                     raise ValueError("changed export annotations")
-                names.add("__annotations__")
-        if (actual.keys() != names or not _literal_match(actual["__module__"], namespace["__name__"])
-                or any(not _literal_match(actual[name], value) for name, value in self.literals.items())):
+                if not layout_matches:
+                    declared.add("__annotations__")
+        if not _literal_match(actual.get("__module__"), namespace["__name__"]):
             raise ValueError("changed export class shape")
+        if not layout_matches:
+            if actual.keys() != declared:
+                raise ValueError("changed export class shape")
+            self.verified_layout = cls, base, tuple(actual), names, tuple(map(actual.get, names))
         for name, method in self.methods.items():
-            function = method.verify(actual[name], cls, namespace)
-            check_builtins(getattr(function, "__builtins__", None))
+            descriptor = actual[name]
+            function = method.verified_function
+            if (function is None or descriptor is not function
+                    or function.__globals__ is not namespace or function.__code__ is not method.verified_code
+                    or function.__defaults__ is not method.verified_defaults or function.__kwdefaults__ is not None):
+                function = method.verify(descriptor, cls, namespace)
+            mapping = getattr(function, "__builtins__", None)
+            if mapping is not available:
+                check_builtins(mapping)
 
 
 def _analyze_source(path, source):
@@ -268,7 +338,7 @@ def _attest_classes(path, module, shapes, runtime):
             raise ValueError("unsupported export base class")
         if type(base) is not type or len(cls.__bases__) != 1 or cls.__bases__[0] is not base:
             raise ValueError("changed export ancestry")
-        shape.verify(cls, base, namespace, path, check_builtins)
+        shape.verify(cls, base, namespace, path, available, check_builtins)
         verified[cls] = base, shape.fields
     return verified
 
@@ -290,11 +360,14 @@ class _TableEntry:
     path: Path
     metadata: dict
     manifest_path: Path
-    manifest_digest: str
+    manifest_bytes: bytes
     binary_path: Path
-    binary_digest: str
+    binary_bytes: bytes
     run_rows: object
     owner_paths: tuple
+    source_files: tuple
+    item_fields: tuple
+    source_bytes: dict = field(default_factory=dict, repr=False, compare=False)
     source_shapes: dict = field(default_factory=dict, repr=False, compare=False)
 
     def fail(self, reason):
@@ -305,13 +378,13 @@ class _TableEntry:
             manifest = self.manifest_path.read_bytes()
         except OSError as exc:
             raise self.fail("report_manifest_missing") from exc
-        if sha256(manifest).hexdigest() != self.manifest_digest:
+        if manifest != self.manifest_bytes:
             raise self.fail("report_manifest_identity")
         try:
             binary = self.binary_path.read_bytes()
         except OSError as exc:
             raise self.fail("report_binary_missing") from exc
-        if sha256(binary).hexdigest() != self.binary_digest:
+        if binary != self.binary_bytes:
             raise self.fail("report_binary_identity")
 
     def _authorize(self, host):
@@ -320,24 +393,28 @@ class _TableEntry:
         classes = {}
         runtime = sys.modules.get(self.package + "._mx_sys")
         try:
-            for name, digest in self.metadata["sources"].items():
-                path = self.path / name
-                if path.resolve() != path or self.path not in path.parents:
+            root = str(self.path)
+            if realpath(root) != root:
+                raise ValueError("unexpected export source location")
+            for path, filename, direct_child, inside, module_name, digest in self.source_files:
+                if not inside or (islink(filename) if direct_child else realpath(filename) != filename):
                     raise ValueError("unexpected export source location")
                 source = path.read_bytes()
-                if sha256(source).hexdigest() != digest:
+                expected = self.source_bytes.get(path)
+                if expected is None:
+                    if sha256(source).hexdigest() != digest:
+                        raise ValueError("changed export source")
+                    self.source_bytes[path] = source
+                elif source != expected:
                     raise ValueError("changed export source")
-                module_name = self.package + "." + name[:-3].replace("/", ".")
-                if module_name.endswith(".__init__"):
-                    module_name = module_name[:-9]
                 module = sys.modules.get(module_name)
                 if module is not None:
                     origin = vars(module).get("__file__") if type(module) is ModuleType else None
-                    if type(origin) is not str or Path(origin).resolve() != path:
+                    if type(origin) is not str or (origin != filename and realpath(origin) != filename):
                         raise ValueError("changed export origin")
-                    if name not in self.source_shapes:
-                        self.source_shapes[name] = _analyze_source(path, source)
-                    classes.update(_attest_classes(path, module, self.source_shapes[name], runtime))
+                    if path not in self.source_shapes:
+                        self.source_shapes[path] = _analyze_source(path, source)
+                    classes.update(_attest_classes(path, module, self.source_shapes[path], runtime))
             _attest_mros(classes)
             if type(host) not in classes:
                 raise ValueError("unknown report host")
@@ -388,10 +465,12 @@ class _TableEntry:
                 raise self.fail("report_owner_changed")
             self._verify_refs(owner, references, model)
 
-    def _verify_refs(self, owner, references, model):
+    def _verify_refs(self, owner, references, model, read=None):
+        if read is None:
+            read = partial(_member, owner)
         for name, (kind, expected) in references.items():
             try:
-                value = _member(owner, name)
+                value = read(name)
             except AttributeError as exc:
                 raise self.fail("report_reference_changed") from exc
             if kind == "type":
@@ -403,18 +482,27 @@ class _TableEntry:
             if not valid:
                 raise self.fail("report_reference_changed")
 
-    def _cold(self, space):
+    def _cold(self, read):
+        if type(read) is BuiltinFunctionType:
+            # A complete slot batch has already established that every field
+            # is present. Exact dictionaries can be checked without callbacks.
+            caches = tuple(map(read, self.metadata["cold_dicts"]))
+            if (not all(map(is_, map(type, caches), repeat(dict))) or any(caches)
+                    or len(set(map(id, caches))) != len(caches)
+                    or not all(map(is_, map(read, self.metadata["cold_flags"]), repeat(False)))):
+                raise self.fail("warm_report_host")
+            return
         caches = set()
         for name in self.metadata["cold_dicts"]:
-            cache = _member(space, name)
+            cache = read(name)
             if type(cache) is not dict or cache or id(cache) in caches:
                 raise self.fail("warm_report_host")
             caches.add(id(cache))
-        if any(_member(space, name) is not False for name in self.metadata["cold_flags"]):
+        if any(read(name) is not False for name in self.metadata["cold_flags"]):
             raise self.fail("warm_report_host")
 
-    def _owner(self, host, path, model, base, classes):
-        owner = _follow(host, path)
+    def _owner(self, host, path, model, base, classes, read=None):
+        owner = _follow(host, path, read)
         if path:
             if type(type(owner)) is not type or type(owner) not in classes:
                 raise self.fail("report_reference_changed")
@@ -426,33 +514,38 @@ class _TableEntry:
                 raise self.fail("report_reference_changed")
         return owner
 
-    def _inputs(self, host, model, base, classes, pd):
-        roots = _member(host, "_mx_roots")
-        key = _member(host, self.metadata["parameter"])
+    def _inputs(self, host, model, base, classes, pd, read=None):
+        if read is None:
+            read = partial(_member, host)
+        roots = read("_mx_roots")
+        key = read(self.metadata["parameter"])
         registry = _member(base, "_mx_itemspaces")
         if (type(roots) is not list or len(roots) != 1 or roots[0] is not host
-                or _member(host, "_parent") is not base or type(key) is not int or key < 0
+                or read("_parent") is not base or type(key) is not int or key < 0
                 or type(registry) is not dict or any(type(item) is not int for item in registry)
                 or registry.get(key) is not host):
             raise self.fail("report_item_host")
-        self._cold(host)
-        return self._bindings(host, model, base, classes, pd)
+        self._cold(read)
+        return self._bindings(host, model, base, classes, pd, read)
 
-    def _bindings(self, host, model, base, classes, pd):
-        self._verify_refs(host, self.metadata["owner_refs"][self.metadata["space"]], model)
-        if _follow(host, self.metadata["pandas_ref"]) is not pd:
+    def _bindings(self, host, model, base, classes, pd, read=None):
+        self._verify_refs(host, self.metadata["owner_refs"][self.metadata["space"]], model, read)
+        if _follow(host, self.metadata["pandas_ref"], read) is not pd:
             raise self.fail("report_pandas_changed")
         for path, dtype, expected in self.metadata["refs"]:
-            val = _follow(host, path)
+            val = _follow(host, path, read)
             if type(val) is not _TYPES[dtype] or val != expected:
                 raise self.fail("report_reference_changed")
         for path in self.owner_paths:
-            self._owner(host, path, model, base, classes)
+            self._owner(host, path, model, base, classes, read)
         values = []
         for path, dtype in self.metadata["inputs"]:
-            value = _follow(host, path)
+            value = _follow(host, path, read)
             if dtype == "pyint":
                 if type(value) is not int:
+                    raise self.fail("input_scalar_type")
+            elif dtype in ("f64", "bool"):
+                if type(value) is not _TYPES[dtype]:
                     raise self.fail("input_scalar_type")
             else:
                 value = bind_input(value, "scalar", dtype, (), self.metadata["target"], None)
@@ -465,6 +558,17 @@ class _TableEntry:
         return host, values, authorized[-1]
 
     def _frame(self, pd, length, columns, *, total=False):
+        if total and length:
+            import numpy as np
+
+            labels = self.metadata["labels"]
+            if (type(columns) is np.ndarray and columns.dtype == np.dtype("float64")
+                    and columns.shape == (len(labels), length)
+                    and all(type(label) is str for label in labels) and len(set(labels)) == len(labels)):
+                index = pd.Index(np.arange(length, dtype=np.int64), name=self.metadata["index_name"])
+                # The native slice can still have unused rows in its backing
+                # allocation. Give pandas a copy confined to the published rows.
+                return pd.DataFrame(columns.T, columns=labels, index=index, copy=True)
         index = pd.Index(list(range(length)), name=self.metadata["index_name"])
         values = columns if total or length else [[] for _ in columns]
         return pd.DataFrame(dict(zip(self.metadata["labels"], values)), index=index)
@@ -480,7 +584,7 @@ class _TableEntry:
         model, base, classes, pd = self._authorize(host)
         if host is not base:
             raise self.fail("report_base_host")
-        self._cold(base)
+        self._cold(partial(_member, base))
         registry = _member(base, "_mx_itemspaces")
         if type(registry) is not dict or registry:
             raise self.fail("warm_report_factory")
@@ -491,8 +595,11 @@ class _TableEntry:
         if type(table) is not pd.DataFrame or len(table) != count:
             raise self.fail("report_book_count")
 
+        read_item = _slot_reader(type(base), self.item_fields)
+
         def validate(item):
-            return self._inputs(item, model, base, classes, pd)
+            read = read_item(item) if read_item is not None else None
+            return self._inputs(item, model, base, classes, pd, read)
 
         end, rates = self.run_rows(base, inputs, count=count, validate=validate)
         return self._frame(pd, end, rates.T, total=True)
@@ -503,7 +610,8 @@ def _load_native(path, fingerprint, target):
     # The extension reports its initialization snapshot before we retain it.
     with _native_lock:
         try:
-            digest = sha256(path.read_bytes()).hexdigest()
+            image = path.read_bytes()
+            digest = sha256(image).hexdigest()
             if path in _native_images:
                 original, contract, run_rows = _native_images[path]
                 if digest != original:
@@ -525,7 +633,7 @@ def _load_native(path, fingerprint, target):
                     spec.loader.exec_module(native)
                 contract, loaded = native._mx_table_contract()
                 if (type(contract) is not str or type(loaded) is not str or loaded != digest
-                        or sha256(path.read_bytes()).hexdigest() != digest):
+                        or path.read_bytes() != image):
                     raise ValueError("the loaded report image differs from the file")
                 run_rows = native.run_rows
                 _native_images[path] = digest, contract, run_rows
@@ -533,7 +641,7 @@ def _load_native(path, fingerprint, target):
             raise Unsupported("report_binary_identity", target) from exc
     if contract != fingerprint:
         raise Unsupported("report_manifest_identity", target)
-    return digest, run_rows
+    return image, run_rows
 
 
 def find_table(host, targets):
@@ -568,7 +676,7 @@ def find_table(host, targets):
     fingerprint = sha256(payload).hexdigest()
     if binary != binary.resolve():
         raise Unsupported("report_binary_identity", targets[0])
-    binary_digest, run_rows = _load_native(binary, fingerprint, targets[0])
+    binary_bytes, run_rows = _load_native(binary, fingerprint, targets[0])
     metadata = json.loads(payload)
     if type(metadata) is not dict or metadata.keys() - {"book_abi"} != _FIELDS or metadata["module"] != _TABLE_MODULE:
         raise Unsupported("report_manifest_schema", targets[0])
@@ -579,5 +687,19 @@ def find_table(host, targets):
         raise Unsupported("report_book_abi", targets[0])
     metadata = _freeze_metadata(metadata)
     owner_paths = tuple(dict.fromkeys(path[:-1] for path in (*metadata["thunks"], metadata["row_table"])))
-    return _TableEntry(name.rsplit(".", 1)[0], path, metadata, manifest, fingerprint,
-                       binary, binary_digest, run_rows, owner_paths)
+    paths = (metadata["pandas_ref"], *owner_paths, *(path for path, _ in metadata["inputs"]),
+             *(path for path, _, _ in metadata["refs"]))
+    item_fields = tuple(dict.fromkeys(("_mx_roots", metadata["parameter"], "_parent",
+                                     *metadata["cold_dicts"], *metadata["cold_flags"],
+                                     *metadata["owner_refs"][metadata["space"]],
+                                     *(path[0] for path in paths if path))))
+    package = name.rsplit(".", 1)[0]
+    source_files = []
+    for name, digest in metadata["sources"].items():
+        source = path / name
+        module = package + "." + name[:-3].replace("/", ".")
+        if module.endswith(".__init__"):
+            module = module[:-9]
+        source_files.append((source, str(source), source.parent == path, path in source.parents, module, digest))
+    return _TableEntry(package, path, metadata, manifest, payload, binary, binary_bytes,
+                       run_rows, owner_paths, tuple(source_files), item_fields)
