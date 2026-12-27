@@ -80,8 +80,9 @@ to select the root. The CLI also builds its ordinary Cython package.
 A report request takes a fresh ItemSpace from the original Python export.
 It returns the labeled table for that item. For a full book, prepare the
 base Space and call `totals(count)` with the number of physical rows. The
-reduction visits those rows in order and returns a compensated sum. It
-releases the ItemSpaces it acquires, including when a Cell raises.
+native reduction visits those rows in order and returns a compensated sum.
+It validates the bindings on every fresh ItemSpace and releases each item
+it acquires, including when binding or a Cell raises.
 
 ```python
 one = prepare(model.Projection[0], targets=["result_cf"], mode="require")
@@ -97,11 +98,17 @@ removed or replaced ItemSpace, and a book factory with outstanding items
 are rejected before policy calculations. Public Data methods keep their
 ordinary behavior, including their caches.
 
-Each call verifies the native module, report metadata, and Python export
-used to build it. References on the prepared Space and its reachable
-exported owners must retain their original primitive types or bindings.
-Only references used as fixed values by the plan must retain the same
-value.
+Repeated calls on a prepared request reuse the static analysis of the
+export sources. Each call checks the native module, report manifest, and
+export source digests again, and checks the live classes, owners and
+input values before calculation. References on the prepared Space and
+its reachable exported owners must retain their original primitive
+types or bindings. References used as fixed values by the plan must
+retain the same value.
+
+Rebuild report sidecars from earlier experimental versions with the
+current CLI. A sidecar with an earlier book ABI raises
+`report_book_abi` when selected.
 
 ## Optional dependency
 

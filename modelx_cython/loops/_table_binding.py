@@ -2,7 +2,7 @@
 
 import ast
 import builtins
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from dis import get_instructions
 from hashlib import sha256
 from importlib.machinery import EXTENSION_SUFFIXES, ExtensionFileLoader, ModuleSpec, SourceFileLoader
@@ -20,15 +20,17 @@ from ._ir import Unsupported
 _TYPES = {"bool": bool, "i64": int, "f64": float, "str": str}
 _REFERENCE_TYPES = {cls.__name__: cls for cls in (*_TYPES.values(), type(None))}
 _TABLE_MODULE = "_mx_table"
+_BOOK_ABI = 1
 _FIELDS = frozenset("""target cls space parameter index_name max_rows pandas_ref labels row_table
     inputs refs thunks sources cold_dicts cold_flags owner_refs module build_id""".split())
 _METHOD_KINDS = {"staticmethod": staticmethod, "classmethod": classmethod, "property": property}
 _BUILTINS = {name: vars(builtins)[name] for name in (
     "abs", "all", "bool", "dict", "float", "int", "len", "list", "max", "min",
-    "range", "sum", "tuple", "type", "ValueError", "zip",
+    "OverflowError", "range", "sum", "tuple", "type", "ValueError", "zip",
 )}
 _native_images = {}
 _native_lock = RLock()
+_ABSENT = object()
 
 
 def _freeze_metadata(value):
@@ -43,8 +45,8 @@ def _member(owner, name):
     cls = type(owner)
     if type(cls) is type:
         for parent in cls.__mro__:
-            if name in vars(parent):
-                slot = vars(parent)[name]
+            slot = vars(parent).get(name, _ABSENT)
+            if slot is not _ABSENT:
                 if type(slot) is MemberDescriptorType and slot.__name__ == name and slot.__objclass__ is parent:
                     return slot.__get__(owner, cls)
                 break
@@ -81,84 +83,161 @@ def _safe_constants(values):
     return True
 
 
-def _class_layout(cls, declared, base, code, namespace, path):
-    actual = vars(cls)
-    if any(type(name) is not str for name in actual):
-        raise ValueError("unsupported export class attribute name")
-    expected = {"__module__": namespace["__name__"], "__doc__": ast.get_docstring(declared, clean=False)}
-    functions, annotations, slots = {}, set(), ()
-    explicit_slots = False
-    for node in declared.body:
-        if isinstance(node, ast.FunctionDef):
-            if declared.name.startswith("_c_") and node.name in ("__new__", "__getattribute__", "__getattr__", "__setattr__"):
-                raise ValueError("unsupported export class method")
-            functions[node.name] = node
-        elif isinstance(node, ast.AnnAssign) and node.simple and node.value is None:
-            annotations.add(node.target.id)
-        elif isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
-            name = node.targets[0].id
-            if name == "__slots__":
-                slots = ast.literal_eval(node.value)
-                if (type(slots) is not tuple or len(set(slots)) != len(slots)
-                        or any(type(slot) is not str or slot.startswith("__") for slot in slots)):
-                    raise ValueError("unsupported export slots")
-                explicit_slots = True
-                expected[name] = slots
-            elif (name == "path" and declared.name == "BaseModel" and path.name == "_mx_sys.py"
-                  and ast.dump(node.value) == ast.dump(ast.parse("pathlib.Path(__file__).parent", mode="eval").body)):
-                if type(actual.get(name)) is not type(path) or actual[name] != path.parent:
-                    raise ValueError("changed export path")
+@dataclass
+class _MethodShape:
+    kind: type
+    code: CodeType
+    defaults: tuple
+    verified_code: CodeType = None
+
+    def verify(self, method, cls, namespace):
+        if type(method) is not self.kind:
+            raise ValueError("changed export descriptor")
+        if self.kind in (staticmethod, classmethod):
+            method = method.__func__
+        elif self.kind is property:
+            if method.fset is not None or method.fdel is not None:
+                raise ValueError("changed export property")
+            method = method.fget
+        if (type(method) is not FunctionType or method.__globals__ is not namespace
+                or method.__kwdefaults__ is not None):
+            raise ValueError("changed export method")
+        code = method.__code__
+        if code is not self.verified_code:
+            if not _safe_constants(code.co_consts) or code != self.code:
+                raise ValueError("changed export method")
+            self.verified_code = code
+        defaults = () if method.__defaults__ is None else method.__defaults__
+        if not _literal_match(defaults, self.defaults):
+            raise ValueError("changed export defaults")
+        closure = method.__closure__ or ()
+        if closure and (code.co_freevars != ("__class__",)
+                        or len(closure) != 1 or closure[0].cell_contents is not cls):
+            raise ValueError("changed export closure")
+        return method
+
+
+@dataclass(frozen=True)
+class _ClassShape:
+    name: str
+    base_path: tuple
+    literals: dict
+    slots: object
+    annotations: frozenset
+    annotate: object
+    methods: dict
+    fields: frozenset
+
+    @classmethod
+    def analyze(cls, node, code, path):
+        if node.decorator_list or node.keywords or len(node.bases) > 1:
+            raise ValueError("unsupported export inheritance")
+        base_path = ()
+        if node.bases:
+            base, = node.bases
+            if isinstance(base, ast.Name):
+                base_path = (base.id,)
+            elif (isinstance(base, ast.Attribute) and isinstance(base.value, ast.Name)
+                  and base.value.id == "_mx_sys"):
+                base_path = (base.value.id, base.attr)
             else:
-                raise ValueError("unsupported export class attribute")
-        elif not (isinstance(node, ast.Pass) or (isinstance(node, ast.Expr)
-                  and isinstance(node.value, ast.Constant) and type(node.value.value) is str)):
-            raise ValueError("unsupported export class declaration")
+                raise ValueError("unsupported export base class")
 
-    descriptors = dict.fromkeys(slots, MemberDescriptorType)
-    if not explicit_slots:
-        if base.__dictoffset__ == 0:
-            descriptors["__dict__"] = GetSetDescriptorType
-        if base.__weakrefoffset__ == 0:
-            descriptors["__weakref__"] = GetSetDescriptorType
-    for name, kind in descriptors.items():
-        slot = actual.get(name)
-        if type(slot) is not kind or slot.__name__ != name or slot.__objclass__ is not cls:
-            raise ValueError("changed export slot")
+        literals = {"__doc__": ast.get_docstring(node, clean=False)}
+        slots, methods, annotations, fields = None, {}, set(), set()
+        bodies = {fn.co_name: fn for fn in code.co_consts if type(fn) is CodeType}
+        for statement in node.body:
+            if isinstance(statement, ast.FunctionDef):
+                name = statement.name
+                if node.name.startswith("_c_") and name in ("__new__", "__getattribute__", "__getattr__", "__setattr__"):
+                    raise ValueError("unsupported export class method")
+                kind = FunctionType
+                if statement.decorator_list:
+                    decorator, = statement.decorator_list
+                    kind = _METHOD_KINDS.get(getattr(decorator, "id", None))
+                    if kind is None:
+                        raise ValueError("unsupported export descriptor")
+                defaults = tuple(ast.literal_eval(value) for value in statement.args.defaults)
+                methods[name] = _MethodShape(kind, bodies.get(name), defaults)
+                if name == "__init__":
+                    for assignment in statement.body:
+                        if isinstance(assignment, ast.Assign):
+                            fields.update(target.attr for target in assignment.targets if isinstance(target, ast.Attribute)
+                                          and isinstance(target.value, ast.Name) and target.value.id == "_self")
+            elif isinstance(statement, ast.AnnAssign) and statement.simple and statement.value is None:
+                annotations.add(statement.target.id)
+            elif isinstance(statement, ast.Assign) and len(statement.targets) == 1 and isinstance(statement.targets[0], ast.Name):
+                name = statement.targets[0].id
+                if name == "__slots__":
+                    slots = ast.literal_eval(statement.value)
+                    if (type(slots) is not tuple or any(type(slot) is not str or slot.startswith("__") for slot in slots)
+                            or len(set(slots)) != len(slots)):
+                        raise ValueError("unsupported export slots")
+                    literals[name] = slots
+                elif not (name == "path" and node.name == "BaseModel" and path.name == "_mx_sys.py"
+                          and ast.dump(statement.value) == ast.dump(ast.parse("pathlib.Path(__file__).parent", mode="eval").body)):
+                    raise ValueError("unsupported export class attribute")
+            elif not (isinstance(statement, ast.Pass) or (isinstance(statement, ast.Expr)
+                      and isinstance(statement.value, ast.Constant) and type(statement.value.value) is str)):
+                raise ValueError("unsupported export class declaration")
 
-    # CPython emits these names in class code. Do not fetch annotations or
-    # evaluate their deferred functions.
-    previous = None
-    for instruction in get_instructions(code):
-        if instruction.opname == "STORE_NAME" and instruction.argval in ("__firstlineno__", "__static_attributes__"):
-            expected[instruction.argval] = previous.argval
-        previous = instruction
-    methods = {fn.co_name: fn for fn in code.co_consts if type(fn) is CodeType}
-    annotations_present = set()
-    if annotations:
-        if "__annotate__" in methods:
-            annotate = actual.get("__annotate_func__")
-            if (type(annotate) is not FunctionType or annotate.__globals__ is not namespace
-                    or not _safe_constants(annotate.__code__.co_consts)
-                    or annotate.__code__ != methods["__annotate__"]):
-                raise ValueError("changed export annotation function")
-            annotations_present.add("__annotate_func__")
-        if "__annotate__" not in methods or "__annotations__" in actual:
-            mapping = actual.get("__annotations__")
-            if type(mapping) is not dict or any(type(key) is not str for key in mapping) or mapping.keys() != annotations:
-                raise ValueError("changed export annotations")
-            annotations_present.add("__annotations__")
+        # These values are emitted by CPython alongside the class members.
+        previous = None
+        for instruction in get_instructions(code):
+            if instruction.opname == "STORE_NAME" and instruction.argval in ("__firstlineno__", "__static_attributes__"):
+                literals[instruction.argval] = previous.argval
+            previous = instruction
+        return cls(node.name, base_path, literals, slots, frozenset(annotations),
+                   bodies.get("__annotate__"), methods, frozenset(fields))
 
-    names = expected.keys() | descriptors.keys() | functions.keys() | annotations_present
-    if declared.name == "BaseModel" and path.name == "_mx_sys.py":
-        names.add("path")
-    if actual.keys() != names or any(not _literal_match(actual[name], value) for name, value in expected.items()):
-        raise ValueError("changed export class shape")
-    return functions, methods
+    def verify(self, cls, base, namespace, path, check_builtins):
+        actual = vars(cls)
+        if any(type(name) is not str for name in actual):
+            raise ValueError("unsupported export class attribute name")
+        descriptors = dict.fromkeys(self.slots or (), MemberDescriptorType)
+        if self.slots is None:
+            if base.__dictoffset__ == 0:
+                descriptors["__dict__"] = GetSetDescriptorType
+            if base.__weakrefoffset__ == 0:
+                descriptors["__weakref__"] = GetSetDescriptorType
+        for name, kind in descriptors.items():
+            slot = actual.get(name)
+            if type(slot) is not kind or slot.__name__ != name or slot.__objclass__ is not cls:
+                raise ValueError("changed export slot")
+
+        names = self.literals.keys() | descriptors.keys() | self.methods.keys() | {"__module__"}
+        if self.name == "BaseModel" and path.name == "_mx_sys.py":
+            names.add("path")
+            if type(actual.get("path")) is not type(path) or actual["path"] != path.parent:
+                raise ValueError("changed export path")
+        if self.annotations:
+            if self.annotate is not None:
+                annotate = actual.get("__annotate_func__")
+                if (type(annotate) is not FunctionType or annotate.__globals__ is not namespace
+                        or not _safe_constants(annotate.__code__.co_consts) or annotate.__code__ != self.annotate):
+                    raise ValueError("changed export annotation function")
+                names.add("__annotate_func__")
+            if self.annotate is None or "__annotations__" in actual:
+                mapping = actual.get("__annotations__")
+                if type(mapping) is not dict or any(type(key) is not str for key in mapping) or mapping.keys() != self.annotations:
+                    raise ValueError("changed export annotations")
+                names.add("__annotations__")
+        if (actual.keys() != names or not _literal_match(actual["__module__"], namespace["__name__"])
+                or any(not _literal_match(actual[name], value) for name, value in self.literals.items())):
+            raise ValueError("changed export class shape")
+        for name, method in self.methods.items():
+            function = method.verify(actual[name], cls, namespace)
+            check_builtins(getattr(function, "__builtins__", None))
 
 
-def _attest_classes(path, module, source, runtime):
+def _analyze_source(path, source):
     code = compile(source, str(path), "exec", dont_inherit=True)
     classes = {node.name: node for node in ast.parse(source).body if isinstance(node, ast.ClassDef)}
+    return {body.co_name: _ClassShape.analyze(classes[body.co_name], body, path) for body in code.co_consts
+            if type(body) is CodeType and body.co_name in classes}
+
+
+def _attest_classes(path, module, shapes, runtime):
     verified = {}
     namespace = vars(module)
     if any(type(name) is not str for name in namespace):
@@ -166,64 +245,31 @@ def _attest_classes(path, module, source, runtime):
     available = namespace.get("__builtins__", {})
     if type(available) is ModuleType:
         available = vars(available)
-    if type(available) is not dict or any(namespace.get(name, available.get(name)) is not obj for name, obj in _BUILTINS.items()):
-        raise ValueError("changed built-in binding")
-    for body in code.co_consts:
-        if type(body) is not CodeType or body.co_name not in classes:
-            continue
-        declared = classes[body.co_name]
-        cls = namespace.get(declared.name)
-        if type(cls) is not type or cls.__name__ != declared.name or cls.__qualname__ != declared.name:
+    checked_builtins = {}
+
+    def check_builtins(mapping):
+        if mapping is None or id(mapping) in checked_builtins:
+            return
+        if type(mapping) is not dict or any(namespace.get(name, mapping.get(name)) is not obj for name, obj in _BUILTINS.items()):
+            raise ValueError("changed built-in binding")
+        checked_builtins[id(mapping)] = mapping
+
+    check_builtins(available)
+    for name, shape in shapes.items():
+        cls = namespace.get(name)
+        if type(cls) is not type or cls.__name__ != name or cls.__qualname__ != name:
             raise ValueError("changed export class")
-        if declared.decorator_list or declared.keywords or len(declared.bases) > 1:
-            raise ValueError("unsupported export inheritance")
         base = object
-        if declared.bases:
-            parent, = declared.bases
-            if isinstance(parent, ast.Name) and parent.id in classes:
-                base = namespace.get(parent.id)
-            elif (isinstance(parent, ast.Attribute) and isinstance(parent.value, ast.Name)
-                    and parent.value.id == "_mx_sys" and namespace.get("_mx_sys") is runtime):
-                base = vars(runtime).get(parent.attr)
-            else:
-                raise ValueError("unsupported export base class")
+        if len(shape.base_path) == 1 and shape.base_path[0] in shapes:
+            base = namespace.get(shape.base_path[0])
+        elif len(shape.base_path) == 2 and namespace.get("_mx_sys") is runtime:
+            base = vars(runtime).get(shape.base_path[1])
+        elif shape.base_path:
+            raise ValueError("unsupported export base class")
         if type(base) is not type or len(cls.__bases__) != 1 or cls.__bases__[0] is not base:
             raise ValueError("changed export ancestry")
-        functions, methods = _class_layout(cls, declared, base, body, namespace, path)
-        for node in functions.values():
-            member = vars(cls).get(node.name)
-            kind = FunctionType
-            if node.decorator_list:
-                decorator, = node.decorator_list
-                kind = _METHOD_KINDS.get(getattr(decorator, "id", None))
-            if type(member) is not kind:
-                raise ValueError("changed export descriptor")
-            if type(member) in (staticmethod, classmethod):
-                member = member.__func__
-            elif type(member) is property:
-                if member.fset is not None or member.fdel is not None:
-                    raise ValueError("changed export property")
-                member = member.fget
-            if (type(member) is not FunctionType or not _safe_constants(member.__code__.co_consts)
-                    or member.__code__ != methods.get(node.name)
-                    or member.__globals__ is not namespace or member.__kwdefaults__ is not None):
-                raise ValueError("changed export method")
-            defaults = tuple(ast.literal_eval(value) for value in node.args.defaults)
-            actual = () if member.__defaults__ is None else member.__defaults__
-            if not _literal_match(actual, defaults):
-                raise ValueError("changed export defaults")
-            closure = member.__closure__ or ()
-            if closure and (member.__code__.co_freevars != ("__class__",)
-                            or len(closure) != 1 or closure[0].cell_contents is not cls):
-                raise ValueError("changed export closure")
-        initializer = functions.get("__init__")
-        fields = set()
-        if initializer is not None:
-            for node in initializer.body:
-                if isinstance(node, ast.Assign):
-                    fields.update(target.attr for target in node.targets if isinstance(target, ast.Attribute)
-                                  and isinstance(target.value, ast.Name) and target.value.id == "_self")
-        verified[cls] = base, fields
+        shape.verify(cls, base, namespace, path, check_builtins)
+        verified[cls] = base, shape.fields
     return verified
 
 
@@ -248,6 +294,8 @@ class _TableEntry:
     binary_path: Path
     binary_digest: str
     run_rows: object
+    owner_paths: tuple
+    source_shapes: dict = field(default_factory=dict, repr=False, compare=False)
 
     def fail(self, reason):
         return Unsupported(reason, self.metadata["target"])
@@ -287,7 +335,9 @@ class _TableEntry:
                     origin = vars(module).get("__file__") if type(module) is ModuleType else None
                     if type(origin) is not str or Path(origin).resolve() != path:
                         raise ValueError("changed export origin")
-                    classes.update(_attest_classes(path, module, source, runtime))
+                    if name not in self.source_shapes:
+                        self.source_shapes[name] = _analyze_source(path, source)
+                    classes.update(_attest_classes(path, module, self.source_shapes[name], runtime))
             _attest_mros(classes)
             if type(host) not in classes:
                 raise ValueError("unknown report host")
@@ -396,9 +446,8 @@ class _TableEntry:
             val = _follow(host, path)
             if type(val) is not _TYPES[dtype] or val != expected:
                 raise self.fail("report_reference_changed")
-        for path in self.metadata["thunks"]:
-            self._owner(host, path[:-1], model, base, classes)
-        self._owner(host, self.metadata["row_table"][:-1], model, base, classes)
+        for path in self.owner_paths:
+            self._owner(host, path, model, base, classes)
         return tuple(bind_input(_follow(host, path), "scalar", dtype, (), self.metadata["target"], None)
                      for path, dtype in self.metadata["inputs"])
 
@@ -427,30 +476,18 @@ class _TableEntry:
         registry = _member(base, "_mx_itemspaces")
         if type(registry) is not dict or registry:
             raise self.fail("warm_report_factory")
-        self._bindings(base, model, base, classes, pd)
+        inputs = self._bindings(base, model, base, classes, pd)
         path = self.metadata["row_table"]
         owner = self._owner(base, path[:-1], model, base, classes)
         table = getattr(owner, path[-1])()
         if type(table) is not pd.DataFrame or len(table) != count:
             raise self.fail("report_book_count")
 
-        import numpy as np
+        def validate(item):
+            return self._inputs(item, model, base, classes, pd)
 
-        rates = np.zeros((self.metadata["max_rows"], len(self.metadata["labels"])))
-        compensation = np.zeros_like(rates)
-        end = 0
-        for key in range(count):
-            item = base(key)
-            try:
-                n, columns = self.run_rows(item, self._inputs(item, model, base, classes, pd))
-                end = max(end, n)
-                values = np.column_stack(columns) - compensation[:n]
-                updated = rates[:n] + values
-                compensation[:n] = (updated - rates[:n]) - values
-                rates[:n] = updated
-            finally:
-                del base[key]
-        return self._frame(pd, end, rates[:end].T, total=True)
+        end, rates = self.run_rows(base, inputs, count=count, validate=validate)
+        return self._frame(pd, end, rates.T, total=True)
 
 
 def _load_native(path, fingerprint, target):
@@ -525,9 +562,14 @@ def find_table(host, targets):
         raise Unsupported("report_binary_identity", targets[0])
     binary_digest, run_rows = _load_native(binary, fingerprint, targets[0])
     metadata = json.loads(payload)
-    if type(metadata) is not dict or metadata.keys() != _FIELDS or metadata["module"] != _TABLE_MODULE:
+    if type(metadata) is not dict or metadata.keys() - {"book_abi"} != _FIELDS or metadata["module"] != _TABLE_MODULE:
         raise Unsupported("report_manifest_schema", targets[0])
     if metadata["cls"] != cls.__name__ or metadata["target"].rsplit(".", 1)[-1] != targets[0]:
         return None
-    return _TableEntry(name.rsplit(".", 1)[0], path, _freeze_metadata(metadata),
-                       manifest, fingerprint, binary, binary_digest, run_rows)
+    abi = metadata.get("book_abi")
+    if type(abi) is not int or abi != _BOOK_ABI:
+        raise Unsupported("report_book_abi", targets[0])
+    metadata = _freeze_metadata(metadata)
+    owner_paths = tuple(dict.fromkeys(path[:-1] for path in (*metadata["thunks"], metadata["row_table"])))
+    return _TableEntry(name.rsplit(".", 1)[0], path, metadata, manifest, fingerprint,
+                       binary, binary_digest, run_rows, owner_paths)

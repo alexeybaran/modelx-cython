@@ -20,10 +20,13 @@ def item(policy):
 
 
 def rows():
-    return pd.DataFrame({"n": np.array([3, 0, 2]) * factor})
+    return pd.DataFrame({"n": np.array([3, 0, 2])[::1] * factor})
 
 
 def length():
+    hook = getattr(ledger.np, "_report_item_hook", None)
+    if hook is not None:
+        hook(policy)
     return int(ledger.rows().iloc[policy]["n"] * scale)
 
 
@@ -50,7 +53,23 @@ _SIDECAR = """
 import cython
 import numpy as np
 
-def run_rows(host, inputs):
+def run_rows(host, inputs, trace=None, *, count=None, validate=None):
+    if count is not None:
+        end = 0
+        rates = np.zeros((3, 2))
+        compensation = np.zeros_like(rates)
+        for physical in range(count):
+            item = host(physical)
+            try:
+                nrows, columns = run_rows(item, validate(item))
+                end = max(end, nrows)
+                values = np.column_stack(columns) - compensation[:nrows]
+                updated = rates[:nrows] + values
+                compensation[:nrows] = (updated - rates[:nrows]) - values
+                rates[:nrows] = updated
+            finally:
+                del host[physical]
+        return end, rates[:end]
     n: cython.longlong = host.length()
     t: cython.longlong
     key: cython.longlong = host.policy
@@ -109,19 +128,23 @@ def _build(project):
 
 
 _DRIVER = """
+import builtins
 from hashlib import sha256
 from importlib.machinery import EXTENSION_SUFFIXES
 import json
+import os
 from pathlib import Path
 import sys
-from types import ModuleType
+from types import FunctionType, ModuleType
 
 import numpy as np
 import pandas as pd
 
 from Book import mx_model
+import Book._mx_classes as classes
 from Book._mx_sys import BaseModel, BaseParent, BaseSpace
 from modelx_cython.loops import prepare
+from modelx_cython.loops import _table_binding
 from modelx_cython.loops._ir import Unsupported
 
 def query(host):
@@ -328,7 +351,77 @@ for book in (False, True):
     pd.testing.assert_frame_equal(call()['report'], other)
 
 model, host, call = begin(True)
+analyze = _table_binding._analyze_source
+analyzed = []
+
+def track_analysis(path, payload):
+    analyzed.append(path)
+    return analyze(path, payload)
+
+_table_binding._analyze_source = track_analysis
+try:
+    clean(True, call)
+    first = tuple(analyzed)
+    assert source.resolve() in first and len(set(first)) == len(first)
+    clean(True, call)
+    assert tuple(analyzed) == first
+finally:
+    _table_binding._analyze_source = analyze
+
+source_stat = source.stat()
+try:
+    source.write_bytes(source_bytes.replace(b'class ', b'Class ', 1))
+    os.utime(source, ns=(source_stat.st_atime_ns, source_stat.st_mtime_ns))
+    assert source.stat().st_size == source_stat.st_size
+    reject(call, 'report_export_changed')
+finally:
+    source.write_bytes(source_bytes)
 clean(True, call)
+
+try:
+    classes.OverflowError = ValueError
+    reject(call, 'report_export_changed')
+finally:
+    del classes.OverflowError
+clean(True, call)
+
+factory = type(host)
+original_method = vars(factory)['length']
+globals_ = original_method.__globals__
+builtin_mapping = globals_['__builtins__']
+try:
+    globals_['__builtins__'] = dict(vars(builtins), OverflowError=ValueError)
+    altered = FunctionType(original_method.__code__, globals_, original_method.__name__, original_method.__defaults__)
+finally:
+    globals_['__builtins__'] = builtin_mapping
+try:
+    factory.length = altered
+    reject(call, 'report_export_changed')
+finally:
+    factory.length = original_method
+clean(True, call)
+
+def alter_next_item(key):
+    seen.append(key)
+    if key == 0:
+        host.right = replacement
+
+np._report_item_hook = alter_next_item
+try:
+    seen, replacement = [], 9.0
+    changed = expected.copy()
+    changed.loc[[0, 1], 'cost'] += 7.0
+    pd.testing.assert_frame_equal(call()['report'], changed)
+    assert seen == [0, 1, 2] and not host._mx_itemspaces
+    host.right = 2.0
+    seen, replacement = [], np.float64(9.0)
+    reject(call, 'report_reference_changed')
+    assert seen == [0] and not host._mx_itemspaces
+    host.right = 2.0
+finally:
+    del np._report_item_hook
+clean(True, call)
+
 data = json.loads(original)
 data['labels'].reverse()
 try:

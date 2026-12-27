@@ -157,13 +157,14 @@ class ReportBuild:
         return _sources(original) == expected and (copied is None or _sources(copied) == expected)
 
     def stage(self, path):
-        from ._table_binding import _TABLE_MODULE
+        from ._table_binding import _BOOK_ABI, _TABLE_MODULE
 
-        key = sha256((self.generated + json.dumps(self.metadata, sort_keys=True)).encode()).hexdigest()
+        metadata = dict(self.metadata, module=_TABLE_MODULE, book_abi=_BOOK_ABI)
+        key = sha256((self.generated + json.dumps(metadata, sort_keys=True)).encode()).hexdigest()
         directory = path.parent / (path.name + "_loops")
         directory.mkdir(exist_ok=True)
         source = directory / (_TABLE_MODULE + ".py")
-        manifest = json.dumps(dict(self.metadata, module=_TABLE_MODULE, build_id=key),
+        manifest = json.dumps(dict(metadata, build_id=key),
                               sort_keys=True, allow_nan=False).encode("utf-8")
         fingerprint = sha256(manifest).hexdigest()
         source.write_text(self.generated + f"""
