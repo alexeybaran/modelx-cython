@@ -13,6 +13,7 @@ from ._table_plan import _bindings
 
 
 _COMPARE = {"==": "=", "!=": "!=", "<": "<", "<=": "<=", ">": ">", ">=": ">="}
+_PURE_FOLD_OPS = {*_COMPARE, "+", "-", "*", "abs", "and", "or", "not"}
 
 
 def _and(conditions):
@@ -528,6 +529,95 @@ def _fold_weights(body, amount, iterator, cells):
                 yield ident, weight.site
 
 
+def _pure_fold_value(value, defined, weight):
+    if value is weight:
+        return True
+    if value.type not in ("bool", "f64"):
+        return False
+    if value.tag == "const":
+        return True
+    if value.tag == "local":
+        return value.args[0] in defined
+    return (value.tag == "op" and value.args[0] in _PURE_FOLD_OPS
+            and all(_pure_fold_value(arg, defined, weight) for arg in value.args[1:]))
+
+
+def _pure_fold_updates(body, defined, weight):
+    for stmt in body:
+        if stmt.tag == "let":
+            name, value = stmt.args
+            if value.type != "f64" or not _pure_fold_value(value, defined, weight):
+                return None
+            defined = defined | {name}
+        elif stmt.tag == "if":
+            test, yes, no = stmt.args
+            if not _pure_fold_value(test, defined, None):
+                return None
+            after_yes = _pure_fold_updates(yes, defined, weight)
+            after_no = _pure_fold_updates(no, defined, weight)
+            if after_yes is None or after_no is None:
+                return None
+            defined = after_yes & after_no
+        else:
+            return None
+    return defined
+
+
+def _shared_member(cell, before, statement, weights):
+    iterator, _, _, _, body = statement.args
+    amount, _ = body[0].args
+    updates = body[1:]
+    if cell.walk is not None or len(weights) > 1:
+        return None
+    writes = {node.args[0] for node in _tree(updates) if isinstance(node, Stmt) and node.tag == "let"}
+    if writes.intersection((iterator, amount)):
+        return None
+    state = []
+    for stmt in reversed(before):
+        if stmt.tag != "let" or stmt.args[1].type != "f64" or stmt.args[1].tag != "const":
+            break
+        if stmt.args[0] in writes and stmt.args[0] not in state:
+            state.append(stmt.args[0])
+    earlier = {node.args[0] for node in _tree(before) if isinstance(node, Stmt)
+               and node.tag in ("let", "range", "checked_power")}
+    if not state or writes.intersection(earlier).difference(state) or amount in earlier:
+        return None
+    states = tuple(reversed(state))
+
+    weight = test = None
+    if weights:
+        if len(updates) != 1 or updates[0].tag != "if":
+            return None
+        test, yes, no = updates[0].args
+        if no or not yes or yes[0].tag != "let" or test.tag != "op" or test.args[0] != "!=":
+            return None
+        _, operand, zero = test.args
+        if not _is_key(operand, "local", amount) or not _is_key(zero, "const", 0.0):
+            return None
+        weight_id, site = weights[0]
+        reads = [node for node in _tree(yes[0].args[1]) if node.tag == "hist"]
+        if len(reads) != 1 or reads[0].args[0] != weight_id or reads[0].site != site:
+            return None
+        weight = reads[0]
+    if _pure_fold_updates(updates, {*states, amount}, weight) is None:
+        return None
+    return cell.id, statement.site, states, weight, test
+
+
+def _shared_folds(builders, members):
+    used = set()
+    for consumer, site, walk_id, demand in builders:
+        group, included = [], set()
+        for target, access, member in members:
+            if (target == walk_id and member[0] not in included and member[:2] not in used
+                    and demand.is_equal(access)):
+                group.append(member)
+                included.add(member[0])
+                used.add(member[:2])
+        if group:
+            yield Guard("shared_folds", (consumer, tuple(group)), site)
+
+
 def _dense_folds(cells, roles, domains, active, lags, outputs, first):
     reads = defaultdict(list)
     for read, relation, _ in active:
@@ -539,10 +629,11 @@ def _dense_folds(cells, roles, domains, active, lags, outputs, first):
     # starts. Later columns run only after the entire first column completes.
     offsets = _minimum_offsets(active, lags, outputs[:1], roles)
     folds, used = [], {}
+    builders, members = [], []
     for consumer, cell in cells.items():
         if roles.get(consumer) != 0 or len(cell.axes) != 1:
             continue
-        for statement in cell.body:
+        for i, statement in enumerate(cell.body):
             if statement.tag != "range":
                 continue
             iterator, _, _, step, body = statement.args
@@ -561,7 +652,17 @@ def _dense_folds(cells, roles, domains, active, lags, outputs, first):
             weights = tuple(_fold_weights(body[1:], amount, iterator, cells))
             folds.append(Guard("dense_fold", (consumer, walk_id, mode, read.site, weights), statement.site))
             used[walk_id] = walks[walk_id]
-    return (*used.values(), *folds)
+            exact = _read_map(reads, consumer, walk_id, read.site, certain=True)
+            if exact is None or not exact.is_equal(relation):
+                continue
+            demand = exact.set_tuple_name(isl.dim_type.in_, "row")
+            if mode == "build":
+                if not any(node.args[0] in (amount, iterator) for node in _tree(body[1:])
+                           if isinstance(node, Stmt) and node.tag in ("let", "range", "checked_power")):
+                    builders.append((consumer, statement.site, walk_id, demand))
+            elif (member := _shared_member(cell, cell.body[:i], statement, weights)) is not None:
+                members.append((walk_id, demand, member))
+    return (*used.values(), *folds, *_shared_folds(builders, members))
 
 
 def _outside(values):

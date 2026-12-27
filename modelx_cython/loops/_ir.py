@@ -184,3 +184,9 @@ def _tree(*nodes):
 # already completed row. Build mode must check readiness before reusing data.
 # Each (cell, site) in weights admits an unchecked address, with a cold fallback
 # at the original read site. The fold keeps the original lazy control flow.
+# Guard('shared_folds', (builder, members), range_site) gives late folds with
+# identical nonempty demand, and independent f64 updates after their Walk read.
+# Each member is (consumer, range_site, state_locals, weight_read, weight_test).
+# The state locals start from dominating constant lets. An optional weight read
+# runs under its original nonzero test and may be reused only when ready.
+# Only the original late demand can consume the partial state or publish a Cell.

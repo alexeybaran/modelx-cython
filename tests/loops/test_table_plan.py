@@ -35,6 +35,7 @@ def _export_source(tmp_path_factory, *, decay=None, initial=None, dense=False):
         roll.balance = 2 ** 80
         if dense:
             roll.new_cells(formula="def weight(age):\n    return 0.5\n")
+            roll.new_cells(formula="def other_weight(age):\n    return 0.25\n")
             roll.new_cells(formula=
                            "def weighted(month):\n"
                            "    value = 0.0\n"
@@ -43,6 +44,18 @@ def _export_source(tmp_path_factory, *, decay=None, initial=None, dense=False):
                            "        if amount != 0.0:\n"
                            "            value = value + amount * weight(age)\n"
                            "    return value\n")
+            roll.new_cells(formula=
+                           "def adjusted(month):\n"
+                           "    total = 0.0\n"
+                           "    correction = 0.0\n"
+                           "    for age in range(1, width(month) + 1):\n"
+                           "        position = cohort(month, age)\n"
+                           "        if position != 0.0:\n"
+                           "            part = position * other_weight(age)\n"
+                           "            step = total + part\n"
+                           "            correction = correction + ((total - step) + part)\n"
+                           "            total = step\n"
+                           "    return total + correction\n")
         for code in (
             "def model_item():\n    return owner.roster().iloc[physical]\n",
             "def extent():\n    return 5\n",
@@ -94,6 +107,7 @@ def _export_source(tmp_path_factory, *, decay=None, initial=None, dense=False):
                 roll.new_cells(formula="def entry():\n    return 1\n")
             if dense and code.startswith("def results("):
                 code = code.replace("'Cumulative':", "'Weighted': [weighted(month) for month in coords],\n"
+                                    "         'Adjusted': [adjusted(month) for month in coords],\n"
                                     "         'Cumulative':")
             roll.new_cells(formula=code)
         model.export(path)
@@ -137,7 +151,36 @@ def test_dense_fold_shares_first_column_history(dense_source):
     assert [(names[consumer], walk_id == producer, phase, tuple(names[i] for i, _ in weights))
             for consumer, producer, phase, _, weights in folds] == [
         ("sum_count", True, "build", ()), ("weighted", True, "ready", ("weight",)),
+        ("adjusted", True, "ready", ("other_weight",)),
     ]
+
+
+def test_shared_folds_keep_independent_state_and_lazy_weights(dense_source):
+    result = _plan(dense_source)
+    names = {cell.id: cell.site.cell for cell in result.cells}
+    guard, = [guard for guard in result.guards if guard.kind == "shared_folds"]
+    builder, members = guard.args
+    assert names[builder] == "sum_count"
+    assert [(names[consumer], site.cell, state, names[weight.args[0]], predicate.args[1].args[0])
+            for consumer, site, state, weight, predicate in members] == [
+        ("weighted", "weighted", ("value",), "weight", "amount"),
+        ("adjusted", "adjusted", ("total", "correction"), "other_weight", "position"),
+    ]
+
+
+@pytest.mark.parametrize(("before", "after"), [
+    ("part = position * _self.other_weight(age)",
+     "part = position * _self.other_weight(age) + _self.seed()"),
+    ("range(1, _self.width(month) + 1):\n            position",
+     "range(2, _self.width(month) + 1):\n            position"),
+])
+def test_shared_folds_refuse_a_different_demand_or_additional_call(dense_source, before, after):
+    modified = dense_source.replace(before, after)
+    assert modified != dense_source
+    result = _plan(modified)
+    guard, = [guard for guard in result.guards if guard.kind == "shared_folds"]
+    assert [member[1].cell for member in guard.args[1]] == ["weighted"]
+    assert any(g.kind == "dense_fold" and g.site.cell == "adjusted" for g in result.guards)
 
 
 @pytest.mark.parametrize(("before", "after"), [
