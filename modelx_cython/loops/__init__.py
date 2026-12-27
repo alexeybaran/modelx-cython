@@ -1,9 +1,24 @@
 """Opt-in execution of ordered roots against an existing model host."""
 
+from contextvars import ContextVar as _ContextVar
 from keyword import iskeyword as _iskeyword
 from typing import NamedTuple as _NamedTuple, Tuple as _Tuple
 
 __all__ = ["prepare"]
+
+_direct_enabled = _ContextVar("modelx_cython.loops.direct_enabled", default=True)
+
+
+class _HostRoute:
+    """Suspend Direct while the synchronous request is active."""
+
+    __slots__ = ("active",)
+
+    def __init__(self):
+        self.active = True
+
+    def __bool__(self):
+        return not self.active
 
 
 class _Request(_NamedTuple):
@@ -78,13 +93,23 @@ class _Query:
         if request.route == "reject":
             raise RuntimeError(f"loops: {request.reason} for {request.targets[0]!r}")
 
-        values = {}
-        for path in request.targets:
-            root = self._host
-            for name in path.split("."):
-                root = getattr(root, name)
-            values[path] = root()
-        return values
+        scope = None
+        if _direct_enabled.get():
+            scope = _HostRoute()
+            token = _direct_enabled.set(scope)
+        try:
+            values = {}
+            for path in request.targets:
+                root = self._host
+                for name in path.split("."):
+                    root = getattr(root, name)
+                values[path] = root()
+            return values
+        finally:
+            if scope is not None:
+                # Context copies may outlive this synchronous traversal.
+                scope.active = False
+                _direct_enabled.reset(token)
 
 
 def prepare(host, *, targets, mode="auto"):
@@ -92,8 +117,9 @@ def prepare(host, *, targets, mode="auto"):
 
     Pass a nonempty list of unique dotted names. The returned query describes
     its route with ``explain()`` and resolves the names only when ``run()``
-    is called. ``off`` and ``auto`` use the host when no qualified kernel is
-    available. ``require`` binds the native root on ``run()`` and raises if
-    the requested host, target or inputs cannot use it.
+    is called. ``off`` and an unqualified ``auto`` use ordinary host
+    execution, including nested calls during the request. ``require`` binds
+    the native root on ``run()`` and raises if the requested host, target or
+    inputs cannot use it.
     """
     return _Query(host, _make_request(targets, mode))

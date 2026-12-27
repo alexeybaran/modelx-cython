@@ -1,10 +1,14 @@
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
+from threading import Barrier
 from types import SimpleNamespace
 
 import modelx as mx
 import pytest
 from modelx.core.errors import DeletedObjectError
 
-from modelx_cython.loops import prepare
+from modelx_cython.loops import _direct_enabled, prepare
 
 
 class UnreadableHost:
@@ -115,16 +119,65 @@ def test_model_exception_is_preserved_and_stops_the_run(error_type):
 
 def test_resolution_exception_is_preserved():
     error = AttributeError("model descriptor failed")
+    contexts = []
 
     class Host:
         @property
         def Projection(self):
+            assert not _direct_enabled.get()
+            contexts.append(copy_context())
             raise error
 
     query = prepare(Host(), targets=["Projection.pay"])
+    assert _direct_enabled.get() is True
     with pytest.raises(AttributeError) as caught:
         query.run()
     assert caught.value is error
+    assert _direct_enabled.get() is True
+    assert bool(contexts[0].run(_direct_enabled.get))
+
+
+def test_nested_host_scope_expires_for_an_inherited_task():
+    async def observe():
+        return bool(_direct_enabled.get())
+
+    def nested():
+        assert not _direct_enabled.get()
+        return asyncio.create_task(observe())
+
+    def outer():
+        host = SimpleNamespace(nested=nested)
+        child = prepare(host, targets=["nested"], mode="auto").run()["nested"]
+        assert not _direct_enabled.get()
+        return child
+
+    async def scenario():
+        host = SimpleNamespace(outer=outer)
+        query = prepare(host, targets=["outer"], mode="off")
+        assert query.explain()["route"] == "host"
+        assert _direct_enabled.get() is True
+        child = query.run()["outer"]
+        assert _direct_enabled.get() is True
+        assert await child is True
+
+    asyncio.run(scenario())
+
+
+def test_host_scope_leaves_independent_thread_enabled():
+    overlap = Barrier(2, timeout=10)
+
+    def observe():
+        overlap.wait()
+        state = bool(_direct_enabled.get())
+        overlap.wait()
+        return state
+
+    host = SimpleNamespace(check=observe)
+    with ThreadPoolExecutor(max_workers=2) as threads:
+        scoped = threads.submit(prepare(host, targets=["check"], mode="off").run)
+        plain = threads.submit(observe)
+        assert scoped.result() == {"check": False}
+        assert plain.result() is True
 
 
 def test_live_itemspace_uses_its_inputs_cache_and_references():

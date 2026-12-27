@@ -600,10 +600,10 @@ class _Emitter:
     def prefix_body(self):
         start = f"_mx_l_bound = {self.name('direct_bind')}({_SELF})"
         run = "return " + _call(self.name("kernel"), (_SELF, "_mx_l_bound", "True", "None"))
+        enabled = f"if {_CY}.compiled and _mx_l_direct_enabled.get():\n"
         if self.mode == "require":
-            return f"if {_CY}.compiled:\n    {start}\n    if _mx_l_bound is not None:\n        {run}\n"
-        return (
-            f"if {_CY}.compiled:\n"
+            return enabled + f"    {start}\n    if _mx_l_bound is not None:\n        {run}\n"
+        return enabled + (
             f"    try:\n        {start}\n"
             "    except _mx_l_Unsupported:\n        pass\n"
             f"    else:\n        {run}\n"
@@ -616,6 +616,7 @@ class _Emitter:
         root = _Root(self.root.target, module, cls, formula, self.name("batch"), self.build_id)
         imports = (
             "from cython.cimports.libc.stdlib import malloc as _mx_l_malloc, free as _mx_l_free\n"
+            "from modelx_cython.loops import _direct_enabled as _mx_l_direct_enabled\n"
             "from modelx_cython.loops._binding import (\n"
             "    bind_input as _mx_l_bind_input, check_host as _mx_l_check_host,\n"
             "    register as _mx_l_register,\n"

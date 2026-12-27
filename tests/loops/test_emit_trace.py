@@ -10,6 +10,7 @@ import modelx as mx
 import numpy as np
 import pytest
 
+from modelx_cython.loops import prepare
 from modelx_cython.loops._binding import find
 from modelx_cython.loops._emit import _ABI, _Cache, emit
 from modelx_cython.loops._ir import Unsupported
@@ -264,3 +265,46 @@ def test_native_direct_reuses_completed_prefix_after_error(native):
         assert expected != _reference(rebound, direction, mutual)[0]
         assert host.total() == expected
         assert host.cache() == {name: reference_cache[name] for name in prior}
+
+
+@pytest.mark.parametrize("mode", ["off", "auto"])
+def test_native_host_route_bypasses_direct(native, mode):
+    (n, direction, mutual), cls, _ = native[-1]
+    values = [1.0] * n
+    expected, _, _ = _reference(values, direction, mutual)
+
+    for writable in (True, False):
+        space = cls()
+        space.x = np.array(values) if writable else _array(values)
+        query = prepare(space, targets=["total"], mode=mode)
+        assert query.explain()["route"] == "host"
+        assert query.run() == {"total": -1000.0}
+        assert space.total() == -1000.0  # The public cache still owns the warm value.
+        assert not any(space.cache().values())
+
+    space = cls()
+    space.x = _array(values)
+
+    class Parent:
+        def indirect(self):
+            query = prepare(space, targets=["total"], mode=mode)
+            return query.run()["total"]
+
+        def explicit(self):
+            query = prepare(space, targets=["total"], mode="require")
+            return query.run()["total"]
+
+    parent = Parent()
+    query = prepare(parent, targets=["explicit", "indirect"], mode=mode)
+    results = query.run()
+    assert list(results) == ["explicit", "indirect"]
+    assert results["explicit"] != expected  # The explicitly required kernel is corrupt.
+    assert results["indirect"] == -1000.0
+
+    fresh = cls()
+    fresh.x = _array(values)
+    assert fresh.total() == results["explicit"]
+    rejected = cls()
+    rejected.x = np.array(values)
+    with pytest.raises(Unsupported, match="input_array_owner"):
+        rejected.total()
