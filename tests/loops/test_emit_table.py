@@ -87,6 +87,54 @@ def plan():
                 Report(("Space",), "id", "month", N, ("pd",)), thunks)
 
 
+def dense_plan():
+    report = plan()
+    diagonal, first = report.cells
+    p = expr("param", "i64", 0)
+    q = expr("param", "i64", 1)
+    z = expr("local", "i64", "z")
+    t = expr("local", "i64", "t")
+    zero = expr("const", "f64", 0.0)
+    seed, _, recur = diagonal.body
+    limit_read = expr("hist", "i64", 5, ())
+    bound = stmt("if", op(">", "bool", q, limit_read), (stmt("return", zero),), ())
+    weight = expr("hist", "f64", 4, (op("-", "i64", q, integer(1)),))
+    prior = expr("local", "f64", "prior")
+    diagonal = replace(diagonal, body=(bound, seed, recur),
+                       walk=Walk("prior", (stmt("return", op("*", "f64", prior, weight)),), (), N))
+    _, fold, _ = first.body
+    iterator, start, stop, step, block = fold.args
+    boxed_stop = expr("box", "pyint", stop)
+    first = replace(first, body=(first.body[0], replace(fold, args=(iterator, start, boxed_stop, step, block)),
+                                 first.body[2]))
+    sick = expr("hist", "f64", 1, (p, z))
+    rate = expr("hist", "f64", 4, (z,))
+    a = expr("local", "f64", "a")
+    acc = expr("local", "f64", "acc")
+    weighted = stmt("let", "acc", op("+", "f64", acc, op("*", "f64", a, rate)))
+    late_fold = replace(fold, args=(iterator, start, boxed_stop, step, (
+        stmt("let", "a", sick),
+        stmt("if", op("!=", "bool", a, zero), (weighted,), ()),
+    )))
+    late = replace(first, id=3, body=(first.body[0], late_fold, first.body[2]))
+    rates = Cell(4, ("y",), "f64", (stmt("return", expr("host", "f64", 2, (p,))),),
+                 Storage("table", N + 1, (N + 1,)), SITE)
+    maximum = Cell(5, (), "i64", (stmt("return", integer(N)),), Storage("scalar", 1), SITE)
+    initial, backwards, output = report.control
+    _, _, end, _, _ = output.args
+    forward = stmt("range", "t", integer(0), end, integer(1), backwards.args[-1])
+    weighted_output = stmt("range", "t", integer(0), end, integer(1), (
+        stmt("emit", 1, t, expr("hist", "f64", 3, (t,))),
+    ))
+    guards = (
+        Guard("dense_walk", (1, 4, -1, (limit_read,)), recur.site),
+        Guard("dense_fold", (2, 1, "build", SITE, ()), fold.site),
+        Guard("dense_fold", (3, 1, "ready", sick.site, ((4, rate.site),)), late_fold.site),
+    )
+    return replace(report, cells=(diagonal, first, late, rates, maximum),
+                   control=(initial, forward, weighted_output), guards=report.guards + guards)
+
+
 def build_report(tmp_path_factory, report, name):
     folder = tmp_path_factory.mktemp(name)
     source = emit_table(report, trace=True)
@@ -136,6 +184,44 @@ class Host:
         if "adjustment" in self.failure:
             raise ValueError("later column")
         return float(-t)
+
+
+def test_dense_fold_reuses_rows_and_preserves_lazy_demands(tmp_path_factory):
+    class SelectiveRate(Host):
+        def rate(self, z):
+            self.calls.append(("rate", z))
+            if z in self.failure:
+                raise ValueError(f"rate {z}")
+            return 0.25
+
+    report = dense_plan()
+    fallback = replace(report, guards=tuple(g for g in report.guards if not g.kind.startswith("dense_")))
+    direct = build_report(tmp_path_factory, report, "native_dense")
+    scalar = build_report(tmp_path_factory, fallback, "native_dense_scalar")
+    for n, bias, throws in ((0, 0, ()), (1, -1, (1,)), (2, 0, ()), (N, 0, ()),
+                            (N, 0, (N - 2,)), (N, 0, (N,))):
+        hosts, traces = [SelectiveRate(n, throws), SelectiveRate(n, throws)], [[], []]
+        for host in hosts:
+            host.bias = bias
+        if throws and n > 1:
+            for native, host, trace in zip((direct, scalar), hosts, traces):
+                with pytest.raises(ValueError, match=f"rate {throws[0]}"):
+                    native.run_rows(host, trace=trace)
+        else:
+            n_direct, values = direct.run_rows(hosts[0], trace=traces[0])
+            n_scalar, expected = scalar.run_rows(hosts[1], trace=traces[1])
+            assert n_direct == n_scalar == n
+            np.testing.assert_array_equal(values, expected)
+        assert hosts[0].calls == hosts[1].calls
+        assert traces[0] == traces[1]
+
+    books = [Book([SelectiveRate(N), SelectiveRate(2), SelectiveRate(N)]) for _ in range(2)]
+    traces = [[], []]
+    n_direct, values = direct.run_rows(books[0], trace=traces[0], count=3)
+    n_scalar, expected = scalar.run_rows(books[1], trace=traces[1], count=3)
+    assert n_direct == n_scalar == N
+    np.testing.assert_array_equal(values, expected)
+    assert traces[0] == traces[1]
 
 
 def test_diagonal_and_order(native):

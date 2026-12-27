@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from math import prod
 
 from ._emit import _Body, _CY, _Emitter, _TYPES, _call, _local, _pointer, _tuple
-from ._ir import Expr, Stmt, Unsupported
+from ._ir import Expr, Stmt, Unsupported, _tree
 
 _CTX, _WORK = "_mx_h_ctx", "_mx_h_Work"
 _VALUE, _KEYS, _SLOT = "_mx_h_value", "_mx_h_keys", "_mx_h_slot"
@@ -44,6 +44,24 @@ class _Memo:
     predicate: object = None
 
 
+@dataclass(frozen=True)
+class _DirectRead:
+    slot: str
+    ready: str = "False"
+    build: object = None
+
+
+@dataclass(frozen=True)
+class _DenseBuild:
+    prior_row: str
+    prior_column: str
+    prior_slot: str
+    weight_slot: str
+    start: str
+    stop: str
+    window_start: str
+
+
 class _ReportEmitter(_Emitter):
     """The scalar expression renderer also serves report formulas."""
 
@@ -56,6 +74,10 @@ class _ReportEmitter(_Emitter):
         self.output_types = tuple(output.dtype for output in plan.outputs)
         domains = {}
         self.warm = set()
+        self.dense_walks = {}
+        self.dense_folds = {}
+        self.direct_reads = {}
+        self.direct_previous = None
         for guard in plan.guards:
             if guard.kind == "axis_domain":
                 identifier, bounds, predicate = guard.args
@@ -63,6 +85,12 @@ class _ReportEmitter(_Emitter):
             elif guard.kind == "warm_read":
                 consumer, producer = guard.args
                 self.warm.add((consumer, producer, guard.site))
+            elif guard.kind == "dense_walk":
+                identifier, *proof = guard.args
+                self.dense_walks[identifier] = proof
+            elif guard.kind == "dense_fold":
+                consumer, *proof = guard.args
+                self.dense_folds[consumer, guard.site] = proof
         self.prefix = "_mx_h_"
         self.traced = traced
         self.consumer = self.root.cell
@@ -153,6 +181,8 @@ class _ReportEmitter(_Emitter):
         def get(value):
             return self.expr(body, value, params)
 
+        if tag == "local" and self.direct_previous and args[0] == self.direct_previous[0]:
+            return self.direct_previous[1]
         if tag == "lookup":
             identifier, coordinates = args
             rank = self.arrays.get(identifier)
@@ -191,10 +221,15 @@ class _ReportEmitter(_Emitter):
                 name = f"warm_{identifier}"
             else:
                 name = f"cell_{identifier}"
-            line = str(expression.site.line)
-            self.event(body, "demand", str(self.consumer), str(identifier), line, _tuple(keys))
-            result = body.assign(_REPORT_TYPES[dtype], _call(self.name(name), (_CTX, *keys)))
-            self.event(body, "read", str(self.consumer), str(identifier), line, _tuple(keys))
+            event = (str(self.consumer), str(identifier), str(expression.site.line), _tuple(keys))
+            self.event(body, "demand", *event)
+            call = _call(self.name(name), (_CTX, *keys))
+            direct = self.direct_reads.get((identifier, expression.site)) if tag != "host" else None
+            if direct:
+                result = self.direct_read(body, expression, keys, direct, call)
+            else:
+                result = body.assign(_REPORT_TYPES[dtype], call)
+            self.event(body, "read", *event)
             return result
         if tag == "input":
             return f"{_CTX}.input_{args[0]}"
@@ -302,6 +337,8 @@ class _ReportEmitter(_Emitter):
                 local, value = args
                 name = body.declare(_local(local), "object")
                 body.line(f"{name} = {self.expr(body, value, params)}")
+            elif tag == "range" and (self.consumer, statement.site) in self.dense_folds:
+                self.dense_fold(body, statement, params)
             elif tag == "range" and any(end.type == "pyint" for end in args[1:3]):
                 self.boxed_range(body, statement, params)
             elif tag == "recur":
@@ -312,6 +349,125 @@ class _ReportEmitter(_Emitter):
                 body.line("return False")
             else:
                 super().statements(body, (statement,), params, **kwargs)
+
+    def direct_read(self, body, expression, keys, direct, call):
+        identifier = expression.args[0]
+        memo = self.memo[identifier]
+        value = self.value_at(memo, direct.slot)
+        if direct.ready == "True":
+            return body.assign(_TYPES[expression.type], value)
+        flag = self.flags_at(memo, direct.slot)
+        result = body.temporary(_TYPES[expression.type])
+        body.line(f"if {direct.ready} or {flag} == 2:")
+        body.line(f"    {result} = {value}")
+        if direct.build:
+            self.dense_point(body, self.cells[identifier], keys, direct.slot, result, direct.build)
+        body.line("else:")
+        body.line(f"    {result} = {call}")
+        if direct.build:
+            body.depth += 1
+            self.witnessed_start(body, identifier, keys[0], direct.build)
+            body.depth -= 1
+        return result
+
+    def witnessed_start(self, body, identifier, row, build):
+        witness = f"{_CTX}.dense_witness_{identifier}"
+        body.line(f"if {witness}[0] == {row}:")
+        body.line(f"    {build.start} = max({build.window_start}, {witness}[1] + 1)")
+
+    def dense_point(self, body, cell, keys, slot, result, build):
+        _, column = keys
+        weight_id, _, prefix_reads = self.dense_walks[cell.id]
+        weight = self.memo[weight_id]
+        memo = self.memo[cell.id]
+        flag = self.flags_at(memo, slot)
+        checks = (
+            f"{build.start} <= {column} < {build.stop}", f"{flag} == 0",
+            f"{self.flags_at(weight, build.weight_slot)} == 2",
+        )
+        body.line(f"elif {' and '.join(checks)}:")
+        body.depth += 1
+        body.line(f"{flag} = 1")
+        previous_consumer, previous_reads = self.consumer, self.direct_reads
+        self.consumer = cell.id
+        # The witnessed recurrence reached these same memo reads at invariant
+        # keys. Emit their diagnostic events with the original source keys.
+        if self.traced:
+            for read in prefix_reads:
+                identifier, coords = read.args
+                event = (str(cell.id), str(identifier), str(read.site.line),
+                         _tuple(self.native_keys(body, coords, keys)))
+                self.event(body, "demand", *event)
+                self.event(body, "read", *event)
+        prior_keys = _tuple((build.prior_row, build.prior_column))
+        self.event(body, "walk_demand", str(cell.id), _tuple(keys), prior_keys)
+        self.event(body, "walk_read", str(cell.id), prior_keys)
+        previous = body.assign(_TYPES[cell.type], self.value_at(memo, build.prior_slot))
+        resume, = cell.walk.resume
+        weight_read, = (node for node in _tree(resume) if isinstance(node, Expr)
+                        and node.tag in ("hist", "cur") and node.args[0] == weight_id)
+        self.direct_reads = {(weight_id, weight_read.site): _DirectRead(build.weight_slot, "True")}
+        self.direct_previous = (cell.walk.result, previous)
+        value = self.expr(body, resume.args[0], keys)
+        body.line(f"{result} = {value}")
+        self.finish_cell(body, cell, slot, result, keys)
+        self.direct_previous = None
+        self.consumer, self.direct_reads = previous_consumer, previous_reads
+        body.depth -= 1
+
+    def dense_fold(self, body, statement, params):
+        iterator, start, stop, step, statements = statement.args
+        walk_id, mode, read_site, weights = self.dense_folds[self.consumer, statement.site]
+        memo = self.memo[walk_id]
+        boxed = start.type == "pyint" or stop.type == "pyint"
+        if (step.tag != "const" or step.args != (1,) or not params or memo.predicate is not None
+                or any(self.memo[weight_id].predicate is not None for weight_id, _ in weights)
+                or (mode == "build" and self.memo[self.dense_walks[walk_id][0]].predicate is not None)):
+            if boxed:
+                self.boxed_range(body, statement, params)
+            else:
+                super().statements(body, (statement,), params)
+            return
+        bound_type = "object" if boxed else _INT
+        first, last = (body.assign(bound_type, self.expr(body, bound, params)) for bound in (start, stop))
+        column = body.declare(_local(iterator), _INT)
+        row = params[0]
+        (row_lo, _), (col_lo, _) = memo.bounds
+        width = memo.shape[1]
+        interval = f"{_CTX}.dense_interval_{walk_id}"
+        body.line(f"if {first} < {last}:")
+        body.depth += 1
+        if boxed:
+            first, last = (body.assign(_INT, bound) for bound in (first, last))
+        index = body.assign(_INT, f"({row} - {row_lo})")
+        base = body.assign(_INT, f"({index} * {width} - {col_lo})")
+        ready = body.assign(_BOOL,
+                            f"{interval}[2 * {index}] <= {first} and {last} <= {interval}[2 * {index} + 1]")
+        build = None
+        if mode == "build":
+            weight_id, lag, _ = self.dense_walks[walk_id]
+            weight_lo, weight_hi = self.memo[weight_id].bounds[0]
+            prior_row, prior_column = f"({row} - 1)", f"({column} + ({lag}))"
+            available = body.assign(_BOOL, f"{index} > 0 and {_CTX}.top_{walk_id} == 0")
+            low, high = (body.assign(_INT, f"{interval}[2 * ({index} - 1) + {i}] if {available} else 0")
+                         for i in range(2))
+            window_start = body.assign(_INT, f"max({low} - ({lag}), {weight_lo - lag})")
+            window_stop = body.assign(_INT, f"min({high} - ({lag}), {weight_hi - lag})")
+            start = body.assign(_INT, window_stop)
+            build = _DenseBuild(prior_row, prior_column, f"{base} - {width} + {prior_column}",
+                                f"{prior_column} - {weight_lo}", start, window_stop, window_start)
+            self.witnessed_start(body, walk_id, row, build)
+        old_reads = self.direct_reads
+        self.direct_reads = {**old_reads, (walk_id, read_site): _DirectRead(f"{base} + {column}", ready, build)}
+        for weight_id, site in weights:
+            (lo, _), = self.memo[weight_id].bounds
+            self.direct_reads[weight_id, site] = _DirectRead(f"{column} - {lo}")
+        self.scoped(body, f"for {column} in range({first}, {last}):",
+                    lambda: self.statements(body, statements, params))
+        self.direct_reads = old_reads
+        body.line(f"{interval}[2 * {index}] = {first}")
+        body.line(f"{interval}[2 * {index} + 1] = {last}")
+        body.depth -= 1
 
     def boxed_range(self, body, statement, params):
         iterator, start, stop, step, statements = statement.args
@@ -496,6 +652,10 @@ class _ReportEmitter(_Emitter):
         self.event(body, "walk_read", str(cell.id), _tuple(keys))
         values = (_CTX, *params, self.value_at(memo, prior), *(_local(name) for name, _ in cell.walk.live))
         body.line(f"{_VALUE}[0] = {_call(self.name(f'resume_{cell.id}'), values)}")
+        if cell.id in self.dense_walks:
+            witness = f"{_CTX}.dense_witness_{cell.id}"
+            body.line(f"{witness}[0] = {params[0]}")
+            body.line(f"{witness}[1] = {params[1]}")
         body.line("return False")
         body.depth -= 1
         for i, key in enumerate(keys):
@@ -605,6 +765,9 @@ class _ReportEmitter(_Emitter):
             fields.append(f"stack_{cell.id}_slot: {_INT}[{depth}]")
             fields.extend(f"stack_{cell.id}_{_local(name)}: {_TYPES[dtype]}[{depth}]"
                           for name, dtype in cell.walk.live)
+            if cell.id in self.dense_walks:
+                fields.append(f"dense_witness_{cell.id}: {_INT}[2]")
+                fields.append(f"dense_interval_{cell.id}: {_INT}[{2 * cell.storage.shape[0]}]")
         return f"@{_CY}.cclass\nclass {_WORK}:\n" + "".join(f"    {line}\n" for line in fields)
 
     def allocate_workspace(self, body):
@@ -675,6 +838,10 @@ class _ReportEmitter(_Emitter):
         self.scoped(body, f"if {_CTX}.flags == {_CY}.NULL:", lambda: self.allocate_workspace(body))
         body.line("else:")
         body.line(f"    _mx_h_memset({_CTX}.flags, 0, {self.flags})")
+        for identifier in self.dense_walks:
+            interval = f"{_CTX}.dense_interval_{identifier}"
+            body.line(f"_mx_h_memset({interval}, 0, {_CY}.sizeof({interval}))")
+            body.line(f"{_CTX}.dense_witness_{identifier}[0] = -1")
         if self.sizes["pyint"]:
             body.line(f"{_CTX}.values_pyint = [None] * {self.sizes['pyint']}")
         body.line(f"{_CTX}.host = host")
