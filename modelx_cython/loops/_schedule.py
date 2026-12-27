@@ -19,17 +19,17 @@ def _interval(cell, start, stop):
     return _region(cell, f"{start} <= t < {stop}")
 
 
-def _affine(value):
+def _affine(value, variable=("param", (0,))):
     if value.type != "i64":
         return None
     if value.tag == "const":
         return 0, value.args[0]
-    if value.tag == "param":
+    if (value.tag, value.args) == variable:
         return 1, 0
     if value.tag != "op":
         return None
     op, *operands = value.args
-    terms = tuple(_affine(operand) for operand in operands)
+    terms = tuple(_affine(operand, variable) for operand in operands)
     if any(term is None for term in terms):
         return None
     if len(terms) == 1 and op == "-":
@@ -44,21 +44,21 @@ def _affine(value):
     return apply(a, c), apply(b, d)
 
 
-def _predicate(value):
+def _predicate(value, variable=("param", (0,))):
     if value.tag == "const" and value.type == "bool":
         return "1 = 1" if value.args[0] else "1 = 0"
     if value.tag != "op":
         return None
     op, *operands = value.args
     if op in ("and", "or", "not"):
-        terms = tuple(_predicate(operand) for operand in operands)
+        terms = tuple(_predicate(operand, variable) for operand in operands)
         if any(term is None for term in terms):
             return None
         if op == "not":
             return f"not ({terms[0]})"
         return f" {op} ".join(f"({term})" for term in terms)
     if op in _COMPARE:
-        terms = tuple(_affine(operand) for operand in operands)
+        terms = tuple(_affine(operand, variable) for operand in operands)
         if any(term is None for term in terms):
             return None
         (a, b), (c, d) = terms
@@ -219,41 +219,30 @@ def _order_and_regions(cells, limits, root_read, bounds, fail):
     return effects, active, domains, ancestry.reverse(), (low, high)
 
 
-def _request_order(ancestry, domains, bounds, span, direction, fail, read):
-    """Prove that a sweep extension executes just the points newly demanded."""
-    start, _, step = bounds
+def _request_order(first_read, domains, bounds, span, direction, fail, read):
+    """Choose offsets for phases first needed at a shifted root read."""
+    _, _, step = bounds
     low, high = span
     starts = [_extents(d)[0] for d in domains.values() if not d.is_empty()]
     stops = [_extents(d)[1] for d in domains.values() if not d.is_empty()]
     origin = -min(starts, default=0) if direction == 1 else max(stops, default=1) - 1
-    request = isl.UnionMap(f"{{ c{read.args[0]}[t] -> [q] : q = {step}t }}")
-    first_read = ancestry.apply_range(request).lexmin()
     offsets = {}
     same_order = step == direction and low < high
     for cell, domain in domains.items():
         if domain.is_empty():
             offsets[cell] = 0
             continue
-        actual = first_read.intersect_domain(domain.to_union_set())
         # For matching sweeps, first demand is an affine function of rank
         # clamped to the first requested point. This allows B(t-1) -> A(t),
         # where B(t-1) is first needed only at time t of the reduction.
         if same_order:
-            pairs = actual.as_map().wrap().flatten()
+            pairs = first_read.intersect_domain(domain.to_union_set()).as_map().wrap().flatten()
             diff_map = isl.Map(f"{{ [t, q] -> [d] : d = q - {step}t }}")
             offset = pairs.apply(diff_map).dim_min_val(0).to_python()
             if offset < 0:
                 fail("nonmonotone_request", read.site)
-            predicted = isl.Map(
-                f"{{ c{cell}[t] -> [q] : "
-                f"(q = {step}t + {offset} and q >= {step * start}) or "
-                f"(q = {step * start} and q >= {step}t + {offset}) }}"
-            ).intersect_domain(domain)
         else:
             offset = 0
-            predicted = isl.Map(f"{{ c{cell}[t] -> [q] : q = {step * start} }}").intersect_domain(domain)
-        if not actual.is_equal(predicted.to_union_map()):
-            fail("unproven_request_schedule", read.site)
         offsets[cell] = offset
     return origin, offsets
 
@@ -278,16 +267,46 @@ def _schedule_order(edges, domains, offsets, direction, fail):
     return order
 
 
-def _verify_schedule(edges, domains, offsets, phases, direction, fail, site):
+def _actual_schedule(control, request_span, request_step):
+    """Decode the emitted control back to ISL, without using phase offsets."""
     schedule = isl.UnionMap("{ }")
+    if not control:
+        return schedule, schedule
+    outer, = control
+    iterator, initial, stop, step, block = outer.args
+    if (outer.tag != "range" or initial.tag != "param" or initial.args != (1,)
+            or step.tag != "const" or step.args != (1,)):
+        raise ValueError("Invalid outer control range")
+    scale, bias = _affine(stop)
+    lo, hi = request_span
+    end = max(scale * lo + bias, scale * (hi - 1) + bias)
+    variable = ("local", (iterator,))
+    for phase, branch in enumerate(block):
+        condition, (call,), other = branch.args
+        cell, (index,) = call.args
+        if branch.tag != "if" or other or call.tag != "call":
+            raise ValueError("Invalid phase control")
+        predicate = _predicate(condition, variable)
+        a, b = _affine(index, variable)
+        times = isl.Map(f"{{ c{cell}[k] -> [t, p] : 0 <= t < {end} and p = {phase} "
+                        f"and k = {a}t + ({b}) and ({predicate}) }}")
+        schedule = schedule.union(times.to_union_map())
+    low, high = (lo, hi - 1) if request_step == 1 else (1 - hi, -lo)
+    triggered = schedule.apply_range(isl.UnionMap(
+        f"{{ [t, p] -> [q] : {low} <= q <= {high} and t < {scale * request_step}q + ({bias}) }}"
+    )).lexmin()
+    return schedule, triggered
+
+
+def _verify_schedule(control, edges, domains, span, request_step, first_read, fail, site):
+    schedule, triggered = _actual_schedule(control, span, request_step)
     domain = isl.UnionSet("{ }")
-    for phase, cell in enumerate(phases):
-        points = domains[cell]
-        times = isl.Map(f"{{ c{cell}[t] -> [q, p] : q = {direction}t + {offsets[cell]} and p = {phase} }}")
-        schedule = schedule.union(times.intersect_domain(points).to_union_map())
+    for points in domains.values():
         domain = domain.union(points.to_union_set())
     if not schedule.domain().is_equal(domain) or not schedule.is_single_valued() or not schedule.is_injective():
         fail("nonunique_schedule", site)
+    if not triggered.is_equal(first_read):
+        fail("unproven_request_schedule", site)
     times = schedule.range().universe()
     earlier = times.lex_lt_union_set(times)
     for edge, relation in edges:
@@ -389,10 +408,12 @@ def lower(cells, limits, root_read, bounds, target):
     if len(shifts) > 1:
         fail("mixed_recurrence_directions", root_read.site)
     direction = -next(iter(shifts)) if shifts else bounds[2]
-    origin, offsets = _request_order(ancestry, domains, bounds, span, direction, fail, root_read)
+    request = isl.UnionMap(f"{{ c{root_read.args[0]}[t] -> [q] : q = {bounds[2]}t }}")
+    first_read = ancestry.apply_range(request).lexmin()
+    origin, offsets = _request_order(first_read, domains, bounds, span, direction, fail, root_read)
     phases = _schedule_order(edges, domains, offsets, direction, fail)
-    _verify_schedule(edges, domains, offsets, phases, direction, fail, root_read.site)
     control = _control(root_read.site, span, direction, origin, offsets, phases, domains)
+    _verify_schedule(control, edges, domains, span, bounds[2], first_read, fail, root_read.site)
     intervals = {cell: _extents(domain) for cell, domain in domains.items()}
     root_cell = root_read.args[0]
     root_slots = 1 if bounds[2] == direction else span[1] - span[0]
