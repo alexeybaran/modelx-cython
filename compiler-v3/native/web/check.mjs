@@ -19,6 +19,13 @@ try {
   for (const args of ['rev=1&bp=101','rev=1&bp=-101','rev=x&bp=2','rev=1&bp=0&bp=2','bp=1'])
     assert.equal((await get('/value?'+args)).status, 400)
 
+  // A completed report must not make its internal cached coordinates queryable.
+  for (const extra of ['cell=fee', 'precs=fee', 'succs=fee', 'overwrite=1', 'report=other']) {
+    assert.equal((await get('/value?rev=5&bp=0&' + extra)).status, 400)
+    assert.equal((await get('/' + extra.split('=')[0])).status, 400)
+  }
+  assert.deepEqual(await (await get('/value?rev=6&bp=0')).json(), {rev:6, pv:values[2].pv})
+
   // Exercise the actual browser script with a tiny in-memory DOM and reordered replies.
   const nodes = {}, jobs = [], el = id => nodes[id] ??= {style:{},setAttribute(){}}
   el('growth').value = '100'

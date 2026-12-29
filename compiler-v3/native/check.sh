@@ -22,6 +22,14 @@ for file in forecast libmxprobe.so.1 dashboard verify; do
     syms=$(nm -D "./$file")
     if grep -Eiq 'libpython|not found|[[:space:]]_?Py[A-Z_]' <<<"$deps $syms"; then exit 1; fi
 done
+# Check the report-only ABI and reject unrecognized CLI requests before output.
+test "$(nm -D --defined-only libmxprobe.so.1 | awk '{print $NF}')" = mx_project_v1
+for request in cell precs succs overwrite undeclared_report; do
+    if printf '1 0 1 100 3\n' | ./forecast "$request" >unexpected; then exit 1; fi
+    test ! -s unexpected
+    if printf '1 0 1 100 3 %s\n' "$request" | ./forecast >unexpected; then exit 1; fi
+    test ! -s unexpected
+done
 if ldd ./forecast | grep 'libmxprobe'; then exit 1; fi
 readelf -d ./dashboard | grep 'NEEDED.*libmxprobe.so.1'
 run=(env -i PATH=/nonexistent OMP_DYNAMIC=FALSE OMP_THREAD_LIMIT=8)

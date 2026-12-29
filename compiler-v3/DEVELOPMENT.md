@@ -1,45 +1,48 @@
-# Организация разработки
+# Development workflow
 
-## 1. Где работать
+## 1. Where to work
 
-Основная работа идёт в локальном Codex с доступом к дереву проекта, сборке, таймерам и RTX 3070. Состояние проекта хранится в Git и воспроизводимых запусках. Chat удобен для решения спорных вопросов на коротком пакете фактов, внешнего разбора архитектуры и сравнения вариантов. Обсуждение в чате становится решением после записи в репозитории. В независимый обзор передавать контракт, факты и альтернативы без предлагаемого вердикта. Закрытые модели и измерения остаются в разрешённом контуре.
+Use local Codex for development with access to the source tree, build tools, timers and RTX 3070. Keep project state in Git and reproducible runs. Use Chat to resolve disputed questions from a short evidence package, obtain an outside architecture review or compare alternatives. Record decisions in the repository before acting on them. For an independent review, give the reviewer the contract, facts and alternatives without disclosing the proposed verdict. Keep private models and measurements within their authorized environment. Write all GitHub content in English.
 
-Назначить одного ответственного за интеграцию. Он выбирает следующий минимальный проверяемый перенос и ведёт сессию до контрольной точки. Новую сессию начинать по состоянию репозитория. Для длинной работы оставить одну рабочую ветку на этап и короткие изолированные изменения. Ревью проверяет конкретный commit, после исправлений повторяется затронутая часть.
+Appoint one integration lead. The lead selects the smallest testable transfer and runs the session to a checkpoint. Start each new session from repository state. For longer efforts use one working branch per milestone with short, isolated changes. Review a specific commit and repeat the affected checks after fixes.
 
-## 2. Модели и агенты
+The lead owns two public execution contracts. In **recursive execution**, callers can query any Cell with valid keys, including Cells omitted from samples and reports. In **loop-enabled execution**, callers may obtain only preselected reports with their declared parameters. Conversion may cover just part of the graph. Internal recursive calls grant no external Cell access. Only live modelx supports `precs` and `succs` tracing or overwriting Cell values. Compiler sample profiling is optional and cannot change these permissions.
 
-Это начальные рекомендации по распределению задач при наличии указанных моделей в конкретной установке. Зафиксировать фактически выбранные модель и уровень в журнале. Проверить выбор на нескольких одинаковых задачах по времени до принятого изменения, количеству возвратов и дефектам. Уровень усилия не служит доказательством качества.
+## 2. Models and agents
 
-| Роль | Стартовый выбор | Что получает и возвращает |
+These recommendations assume the named models are available in the local installation. Record actual model and effort settings in the run log. Evaluate the choices on comparable tasks using time to acceptance, review cycles and defects. Verify quality independently of the effort setting.
+
+| Role | Initial choice | Assignment and expected result |
 |---|---|---|
-| Основная сессия, интегратор | Astra 6.3 High | Цель этапа, контракты, diff, проверяемое решение и отчёт владельцу |
-| Границы архитектуры, несогласие по точности, памяти и падению скорости | Astra 6.3 Extra High, если доступно | Две конкурирующие гипотезы, различающий эксперимент, стоимость изменения и условия отмены |
-| Автор локального изменения | Sol 6.2 High | Один модуль или адаптер, независимый тест, изменения размера и времени |
-| Поиск по исходникам, шаблон теста, форматирование, простой воспроизводимый сбой | Sol 6.2 Medium | Проверяемые пути, команды, минимальная правка или отчёт |
-| Независимое ревью численной семантики и управления ресурсами | Новая сессия Astra 6.3 High, сложный спор Extra High | Контрпример или проверенная гипотеза, степень риска и список оставшихся пробелов |
-| Экспериментатор производительности | Sol 6.2 High для сбора, Astra 6.3 High для интерпретации | Неподменённый протокол, сырые пары, разбивка стоимости, независимое воспроизведение |
+| Main session and integration lead | Astra 6.3 High | Work from the milestone and contracts. Deliver a reviewable diff, verifiable decision and report to the owner |
+| Architecture boundaries, numerical disputes, memory or throughput regressions | Astra 6.3 Extra High when available | Present two competing hypotheses, an experiment to distinguish them, the cost of change and rollback criteria |
+| Local implementation | Sol 6.2 High | Own one module or adapter. Deliver an independent test and changes in size and runtime |
+| Source search, test scaffolding, formatting or a straightforward reproducible failure | Sol 6.2 Medium | Provide verifiable paths and commands with a minimal change or findings |
+| Independent numerical and resource review | Fresh Astra 6.3 High session, Extra High for difficult disputes | Provide a counterexample or tested hypothesis, risk assessment and remaining gaps |
+| Performance investigation | Sol 6.2 High for collection, Astra 6.3 High for interpretation | Preserve the agreed protocol, raw pairs, cost breakdown and independent reproduction |
 
-Если доступен один вариант модели, сохранить независимость через отдельный контекст, другой способ вычисления ожидаемого результата и разные права на изменение тестов. Ссылки на [описания моделей](https://developers.openai.com/api/docs/models), [субагентов](https://learn.chatgpt.com/docs/agent-configuration/subagents) и [AGENTS.md](https://learn.chatgpt.com/docs/agent-configuration/agents-md) помогают проверить настройки конкретного клиента.
+If only one model is available, preserve reviewer independence through a separate context, a different method of computing expected results and separate permissions to modify tests. Check client capabilities using the [model descriptions](https://developers.openai.com/api/docs/models), [subagent documentation](https://learn.chatgpt.com/docs/agent-configuration/subagents) and [AGENTS.md guidance](https://learn.chatgpt.com/docs/agent-configuration/agents-md).
 
-**Предписывать разделение полномочий.** Выбор числа агентов для обычной правки оставить интегратору. Для сложного переноса разумное начало — два независимых читателя и один автор. Первый восстанавливает поведение из оригинала. Второй пытается сломать проверку или найти скрытую работу. Автор меняет единственное назначенное дерево. Общие структуры, формулы и ABI меняет один владелец в один момент. Назначать явный список файлов, ограничения и критерий завершения. Параллельные авторы допустимы в отдельных worktree с непересекающимися контрактами. Во время измерений ноутбук принадлежит одному исполнителю. Не запускать рекурсивные цепочки агентов.
+**Prescribe responsibilities.** Let the integration lead choose the number of agents for routine edits. For a complex transfer, start with two independent readers and one writer. One reader reconstructs behavior from the original. The other looks for gaps in the tests and hidden work. The writer edits one assigned tree. Give shared structures, formulas and ABI a single owner at a time. Assign explicit files, constraints and completion criteria. Parallel writers may use separate worktrees for disjoint contracts. During measurements, reserve the laptop for one runner. Avoid recursive chains of agents.
 
-## 3. Контроль и участие владельца
+## 3. Checkpoints and owner involvement
 
-| Когда | Автоматически | Решение владельца |
+| Checkpoint | Automated work | Owner decision |
 |---|---|---|
-| До M0 | Инвентаризация, контроль целостности, воспроизведение, поиск пробелов, оценка времени | Утвердить исходные эталоны, допуски и границы поставки. Отдельно согласовать замену утраченной серии |
-| После M1 | Получить сгенерированные артефакты, выполнить реальные полные сценарии каждого семейства и независимую проверку | Принять либо вернуть архитектуру, пока от неё зависят немногие продукты |
-| M2–M4 | Самостоятельные небольшие изменения, тесты, ревью, отчёт и переход после успешной приёмки в согласованных пределах | Подключаться при изменении семантики, внешнего API, зависимости поставки, бюджета, точности, набора эталонов или устойчивом конфликте требований |
-| M5 | Сборка чистых пакетов и их развёртывание на тестовой машине, контроль версий и отката | Принять выпуск, целевые платформы, известные ограничения, внешнюю публикацию |
+| M0 baseline review | Inventory, integrity checks, reproduction, gap analysis, run cost and expected access behavior for each target | Approve reference versions, tolerances and delivery scope. Approve replacements for missing series separately |
+| After M1 | Generate the artifacts. Run full representative cases from every family. Independently test both execution contracts and live-only restrictions | Accept or return the architecture while few products depend on it |
+| M2–M4 | Proceed through small changes, tests, independent review and reporting. Advance within approved scope after passing each milestone | Review any proposed change to semantics, public API, runtime dependencies, budget, precision or control set, and persistent conflicts between requirements |
+| M5 | Build clean packages, deploy on test hosts, verify shipped interfaces, versions and rollback | Approve the release, target platforms, known limitations and external publication |
 
-Не ждать согласования каждой функции. Не давать автоматическому процессу право ослаблять тесты, перезаписывать контроль или менять определение выполненной работы. При сбое сохранить минимальный пример, изолировать причину, исправить и повторить. При расхождении после независимого воспроизведения представить варианты, цену, риск и конкретное требуемое решение. Продолжать независимую полезную работу.
+Avoid waiting for owner approval on individual functions. Automation cannot weaken tests, overwrite a control or change what counts as completed work. On failure, save a minimal example, isolate the cause, fix it and rerun. If disagreement persists after independent reproduction, present alternatives, cost, risks and the specific decision needed. Continue independent useful work.
 
-## 4. Что хранить и проверять
+## 4. Records and checks
 
-- `STATUS.md` создаётся в начале разработки. Поля — ревизии, текущий этап, обязательства по идентификаторам, пройдено, заблокировано, последняя успешная команда, следующий эксперимент, владелец решения. Частные данные заменять непрозрачными идентификаторами.
-- Для каждого существенного решения — короткая запись с контекстом, вариантами и одинаковыми критериями оценки, выбранным вариантом, тестом, ссылкой на результат и условием пересмотра. Контракт включает поведение при ошибке, правила владения памятью и описание ожидаемого пути исполнения.
-- В матрице переноса каждой идее присвоить источник, судьбу (перенос, замена, сознательный отказ), функцию, тест, полный сценарий, срок, ответственного и измерение. Включить также отклонённые идеи и причину. Непроверенные клетки матрицы остаются открытыми.
-- На каждое изменение запускать быстрые тесты затронутых модулей и отрицательные примеры. На интеграцию проверять отдельную установку, дифференциальные тесты и изменения объёма. На этапе — полный накопленный объём, анализ артефактов и независимое воспроизведение худшего результата. Общая CI подходит для функциональной проверки. Решение о скорости принимает воспроизводимый запуск на выделенном ноутбуке.
-- Для быстрой работы с AI хранить маленькие живые примеры, дамп цепочки происхождения решения по Cell, вывод расписания и памяти, JSON диагностики, выборочный повтор по ID. Измерять цикл «редактирование → проверенный результат» отдельно от времени массового расчёта. Переиспользовать разбор и сборку незатронутых фрагментов, проверяя результат против чистой сборки.
-- Отделить лицензионную проверку и происхождение кода от численных тестов. Не переносить весь прототип в продукт. Выделять общий механизм при наличии двух реальных потребителей или независимого теста его необходимости. Временный адаптер имеет владельца и условие удаления.
-
+- Create `STATUS.md` at the start of development. Track revisions, milestone, obligations by ID, passed and blocked cases, last successful command, next experiment and decision owner. Use opaque identifiers for private data.
+- For significant decisions record context, options evaluated on common criteria, choice, test, result link and conditions for reconsideration. Include error behavior, memory ownership and the expected execution path in each contract.
+- Map every earlier idea to its source, disposition (transfer, replacement or deliberate rejection), feature, test, full workload, due milestone, owner and measurement. Record the reasoning for rejected ideas. Leave unverified entries open.
+- On each change run affected unit tests and negative examples. At integration, verify separate installation, differential tests and code-size changes. At every milestone, run all obligations transferred to date, inspect artifacts and independently reproduce the worst result. Use shared CI for functional checks and the reserved laptop for performance acceptance.
+- Run the [access tests](MILESTONES.md) on every applicable target. Include a successful out-of-sample recursive Cell call, a valid parameterized report, rejection of an undeclared report, and denial of an arbitrary Cell call in a loop-enabled artifact even if its value is cached. Verify tracing and Cell value overrides on the live model and their absence on all derived artifacts. Repeat with and without compiler profiling. Keep rejected calls out of throughput totals.
+- Measure first and warm Cell access, selected reports, conversion and edit-to-verified-result time separately. At every milestone report kernel and end-to-end throughput, memory and owned code against both the fixed prototype and previous accepted build. Use 1/2/4/8 physical cores and actual synchronized RTX 3070 runs for each applicable precision. Any required row losing more than 10% throughput blocks promotion.
+- To shorten AI-assisted iterations, keep small executable examples, the compiler's rationale for each Cell decision, schedules, memory layouts, JSON diagnostics and selective replay by ID. Reuse unaffected parsing and build artifacts. Check incremental results against a clean build.
+- Review licensing and source provenance separately from numerical correctness. Keep complete prototypes in the reference environment. Extract a shared mechanism when two real consumers need it or an independent test establishes the need. Every temporary adapter has an owner and a removal condition.
