@@ -9,6 +9,15 @@ Use the local machine. Keep all references, raw data and timings outside the pub
 Read the private README.md under MX_REFERENCES. If unset, look for an authorised sibling
 checkout containing compiler-v3/restore.sh, trees.json and coverage.py. Never guess a baseline.
 
+Use English for everything destined for GitHub, including code, comments, documentation,
+commits, review threads, evidence, generated files and archive contents.
+Keep the execution contracts distinct throughout preparation, export and deployment.
+Recursive execution must answer any valid Cell query, including an unseen key and a Cell
+outside every report. Loop-enabled execution exposes only preselected reports. Internal
+recursion, cached intermediates and fallback must never expand that interface. Only live
+modelx supports tracing precs/succs or overwriting Cell values. Compiler sample profiling
+cannot confer those capabilities. Test allowed and forbidden operations on each target.
+
 Start M0 now. Work through all independent tasks, then return one evidence-backed checkpoint.
 1. Record the actual OS, CPU topology and affinity, GIL, compilers, CUDA, VRAM, power and
    thermal controls. Reserve 1/2/4/8 distinct physical cores. Use a single measurement queue.
@@ -36,7 +45,7 @@ Start M0 now. Work through all independent tasks, then return one evidence-backe
 
 Use independent readers for semantics and measurement integrity. One writer per interface.
 Run no other heavy work during timing. Reproduce failures before changing the design.
-At each checkpoint report in Russian what runs, commands, missing inputs, actual numbers
+At each checkpoint report what runs, commands, missing inputs, actual numbers
 for 1/2/4/8 and GPU by precision, deltas vs both anchors where applicable, memory,
 owned code added/removed and the next decision. Keep provisional results visibly separate.
 Stop for owner review of M0 and later M1 before broad rollout. Do not push, merge, change

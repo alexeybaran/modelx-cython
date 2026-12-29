@@ -45,6 +45,17 @@ All seven rows are mandatory. Run the complete corpus registered under each, inc
 * `target`, `previous` and `candidate` identify build manifests. The candidate must differ from both references. Keep each prototype's full implementation and build parameters independently verifiable.
 * `code` counts nonnegative physical lines of owned code across the stage. Include templates, adapters and required configuration. Count a changed line as a removal plus an addition. Attach component diffs, tests and generated-code totals separately.
 
+## Interface checks before timing
+
+Include the execution contract and its schema in `work`. Compare equivalent calls.
+For recursive execution, verify access to every resolved Cell signature and include
+previously unseen keys. For loop-enabled execution, freeze the selected reports and
+test rejected requests for other Cells, even after a report cached those values.
+Only live modelx exposes `precs` and `succs` tracing or permits Cell value overwrites.
+Verify this boundary on the actual artifact, including its native symbols and host
+bindings. A manifest alone cannot demonstrate it. Preserve these functional receipts
+alongside the numerical oracle. Do not count rejected calls as throughput.
+
 ## Paired evidence
 
 Use sequential fresh runs with nested pools disabled. Count a computing caller within p. Use sufficient independent work to exercise all p workers. First run A/A on the identical target binary. If unstable, diagnose the host before interpreting comparisons. Run twenty pairs per case, reference and worker count, with a predeclared shuffled order, ten each way. Every side records two nested timers. Five-pair pilots help local diagnosis only.

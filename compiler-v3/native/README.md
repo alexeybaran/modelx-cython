@@ -12,6 +12,12 @@ printf '2 0.01 2\n100 3\n500 12\n' | out/forecast
 printf '1 1 -0.01\n3 3 0.01\n3 2 0.02\n' | out/dashboard
 ```
 
+This is a loop-enabled artifact with one preselected fee-PV report. Only
+`mx_project_v1` is exported. Its declared outputs are per-policy present values.
+The dashboard displays their sum. Internal fee values and recursive calls remain
+private. Neither dependency tracing nor Cell overwrites are available. The separate
+recursive product contract will require a different artifact in M1.
+
 A single C++17 object implements a synthetic model. The forward loop computes a monthly
 fee of 1% of the closing balance. A bounded recursive present value method consumes that
 same array and discounts by 1.002 per month. The independent C oracle instead sums
