@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Fee projection · Native model</title>
+<style>
+*{box-sizing:border-box}body{margin:0;padding:6vh 5vw;background:#eef3f0;color:#173631;font:16px/1.45 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:660px;margin:auto;background:white;border:1px solid #d3e1db;border-radius:18px;padding:clamp(18px,5vw,44px);box-shadow:0 15px 40px #123b3210}
+header,section{display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap}
+header{font-size:12px;letter-spacing:.08em;color:#46675e}#status{letter-spacing:0}
+h1{font-size:19px;font-weight:500;margin:32px 0 0}strong{font-size:clamp(38px,7vw,66px);letter-spacing:-.045em}
+#diff{color:#087461;margin:0 0 32px}section{font-weight:600}input{accent-color:#007564;width:100%;height:28px;margin:8px 0;cursor:pointer}
+.track{height:13px;border-radius:6px;background:#edf2ef;overflow:hidden;margin:8px 0 18px}.track div{height:100%;background:#007564}
+#baseBar{background:#92aca4}small,footer{color:#506860;font-size:13px}small{display:flex;justify-content:space-between;margin-bottom:28px}
+footer{border-top:1px solid #dae5df;padding-top:16px}#status[role=alert]{color:#a02a19}
+</style>
+<main>
+<header>NATIVE MODEL · 05 POLICIES <span id="status" role="status">Connecting…</span></header>
+<h1>Present value of fees</h1>
+<strong id="total" aria-live="polite">—</strong>
+<p id="diff">Waiting for the native projection</p>
+<section><label for="growth">Monthly growth</label><output id="rate" for="growth"></output></section>
+<input type="range" id="growth" min="-100" max="100" value="100" disabled>
+<small><span>−1.00%</span><span>0.00%</span><span>+1.00%</span></small>
+<section>Selected scenario <span id="chosen">—</span></section>
+<div class="track"><div id="selectedBar" style="width:0"></div></div>
+<section>Baseline at −1.00% <span id="base">—</span></section>
+<div class="track"><div id="baseBar" style="width:0"></div></div>
+<footer>Illustrative book · 0–120 active months<br>Monthly fee of 1% of closing balance, discounted at 0.2% per month. Amounts in model units.</footer>
+</main>
+<script>
+const el = id => document.getElementById(id)
+const slider = el('growth')
+const money = x => x.toFixed(2)
+let revision = 0, baseline, timer
+function status(text, error=false) {
+  el('status').setAttribute('role',error?'alert':'status')
+  el('status').textContent = text
+}
+async function read(rev,bp) {
+  const response = await fetch('/value?rev='+rev+'&bp='+bp)
+  if (!response.ok) throw Error('Native projection unavailable')
+  const data = await response.json()
+  if (data.rev !== rev || !Number.isFinite(data.pv)) throw Error('Invalid result')
+  return data.pv
+}
+function select() {
+  const rev = ++revision, bp = Number(slider.value)
+  el('rate').textContent = (bp>0 ? '+' : '') + money(bp/100) + '%'
+  status('Updating…')
+  el('total').textContent = el('chosen').textContent = el('diff').textContent = '—'
+  el('selectedBar').style.width = '0%'
+  clearTimeout(timer)
+  timer = setTimeout(async () => {
+    try {
+      const pv = await read(rev,bp)
+      if (rev !== revision) return
+      el('total').textContent = el('chosen').textContent = money(pv)
+      el('diff').textContent = '+' + money(pv-baseline) + ' (' + money(100*(pv/baseline-1)) + '%) vs baseline'
+      el('selectedBar').style.width = 100*pv/Math.max(pv,baseline)+'%'
+      el('baseBar').style.width = 100*baseline/Math.max(pv,baseline)+'%'
+      status('Calculated · '+rev)
+    } catch (e) { if (rev === revision) status(e.message,true) }
+  },50)
+}
+read(0,-100).then(pv => {
+  baseline = pv
+  el('base').textContent = money(pv)
+  slider.disabled = false
+  slider.oninput = select
+  select()
+}).catch(e => status(e.message,true))
+</script>
+</html>
