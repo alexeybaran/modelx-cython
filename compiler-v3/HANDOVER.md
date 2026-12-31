@@ -11,7 +11,7 @@ Open `compiler-v3` on `codex/compiler-v3-upstream` in the public modelx-cython f
 | lifelib | Authored models and the model register in `devnotes/compiler-models`. Check the selected source for each mode and precision. |
 | modelx-benchmark-toolkit | Local guide, authorized reference restoration, experimental adapters, source locks, workload definitions and private evidence. |
 
-The current guide and work order supersede execution instructions archived with the earlier reference kit. An experimental success leaves qualification and rollout subject to owner review.
+The [source pin index](SOURCE_PINS.md) gives the exact upstream controls, model register and selected prototype commits. The current guide and work order supersede execution instructions archived with the earlier reference kit. An experimental success leaves qualification and rollout subject to owner review.
 
 ## What to carry forward
 

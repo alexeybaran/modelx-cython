@@ -26,6 +26,7 @@ Start with the [Claude handover](HANDOVER.md), the [handbook locator](START_CODE
 | What was authorized for M1? | [Revision 6 authorization](M1_COMPLETION.md) and [historical selection](M1_SCOPE.md) |
 | What should I implement and how will it be judged? | [M1 execution plan](M1_PLAN.md) and [formula, configuration and compiler decisions](ARCHITECTURE.md#guide-22-design) |
 | What should we take from previous systems? | [Prototype map](PROTOTYPES.md) and [one owner and test per claim](TRANSFER.md) |
+| Which revisions should I use? | [Source pins](SOURCE_PINS.md) and the local lock described in the [handover](HANDOVER.md) |
 | How do we plan, challenge, run and review? | [Development process](DEVELOPMENT.md), [local setup](START_CODEX.md) and [repository instructions](AGENTS.md) |
 | How can I reproduce a check? | [M1 build and runtime](m1/README.md), [gate](gate/README.md), [native client](native/README.md) and [dashboard](native/web/README.md) |
 | What did earlier checkpoints recommend? | [Initial M1 checkpoint](history/M1_INITIAL.md), [basis review](history/M1_BASIS.md) and [original M0 assignment](history/M0_ASSIGNMENT.md) |

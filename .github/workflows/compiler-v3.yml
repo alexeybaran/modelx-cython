@@ -72,7 +72,7 @@ jobs:
       - working-directory: compiler-v3
         run: |
           mx=$(python -B -c 'from upstream import MX; print(MX)')
-          python -m pip install "modelx @ git+https://github.com/fumitoh/modelx.git@$mx" Cython==3.3.2 setuptools islpy==2026.2.2
+          python -m pip install "modelx @ git+https://github.com/fumitoh/modelx.git@$mx" Cython==3.3.2 setuptools islpy==2026.2.2 numpy
           python -B -m unittest discover -s m1 -t .
           python -B -m m1.cy_build "$RUNNER_TEMP/extensions"
           python -B -m m1.cy_test "$RUNNER_TEMP/extensions" --bindings
@@ -98,7 +98,7 @@ jobs:
           & (Join-Path $vs 'Common7/Tools/Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
 
           $mx = python -B -c 'from upstream import MX; print(MX)'
-          python -m pip install "modelx @ git+https://github.com/fumitoh/modelx.git@$mx" Cython==3.3.2 setuptools
+          python -m pip install "modelx @ git+https://github.com/fumitoh/modelx.git@$mx" Cython==3.3.2 setuptools numpy
           python -B -m unittest discover -s gate
           python -B -m unittest m1.test_cpp m1.test_results m1.test_program
           python -B -m unittest m1.test_resolved

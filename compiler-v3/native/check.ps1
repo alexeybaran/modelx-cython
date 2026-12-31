@@ -17,6 +17,32 @@ function Invoke-Checked([string]$Program) {
     }
 }
 
+function Read-NativeSmokeOutput([string]$Program, [string[]]$InputLines) {
+    $start = New-Object System.Diagnostics.ProcessStartInfo
+    $start.FileName = Join-Path $Build "$Program.exe"
+    $start.WorkingDirectory = $Build
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.RedirectStandardInput = $true
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    $process = [System.Diagnostics.Process]::Start($start)
+    try {
+        $stdout = $process.StandardOutput.ReadToEndAsync()
+        $stderr = $process.StandardError.ReadToEndAsync()
+        foreach ($line in $InputLines) { $process.StandardInput.WriteLine($line) }
+        $process.StandardInput.Close()
+        $process.WaitForExit()
+        if ($stderr.Result) { Write-Host $stderr.Result.TrimEnd() }
+        if ($process.ExitCode -ne 0) {
+            throw "$Program exited with code $($process.ExitCode)"
+        }
+        $stdout.Result -split '\r?\n' | Where-Object { $_ -ne '' }
+    } finally {
+        $process.Dispose()
+    }
+}
+
 Push-Location -LiteralPath $objects
 try {
     $flags = '/nologo', '/O2', '/W4', '/WX', '/fp:strict', '/MT'
@@ -60,10 +86,10 @@ Push-Location -LiteralPath $Build
 try {
     $env:Path = Join-Path $env:SystemRoot 'System32'
     $env:OMP_DYNAMIC = 'FALSE'
-    $reference = @(Invoke-Checked ./verify.exe)
-    $rows = @(("2 0.01 5", "100 0", "250 1", "100 3", "500 12", "120 120") | ./forecast.exe)
-    if ($LASTEXITCODE -ne 0 -or $reference.Count -ne 5 -or $rows.Count -ne 5) {
-        throw 'Expected five successful CLI results.'
+    $reference = @(Read-NativeSmokeOutput verify)
+    $rows = @(Read-NativeSmokeOutput forecast @("2 0.01 5", "100 0", "250 1", "100 3", "500 12", "120 120"))
+    if ($reference.Count -ne 5 -or $rows.Count -ne 5) {
+        throw "Expected five successful CLI results. Oracle returned $($reference.Count) and the CLI returned $($rows.Count)."
     }
     $total = 0.0
     for ($i = 0; $i -lt 5; ++$i) {
@@ -73,8 +99,8 @@ try {
         }
         $total += $value
     }
-    $events = @(("1 1 -0.01", "3 3 0.01", "3 2 0.02", "4 4 -1") | ./dashboard.exe)
-    if ($LASTEXITCODE -ne 0 -or $events.Count -ne 4 -or
+    $events = @(Read-NativeSmokeOutput dashboard @("1 1 -0.01", "3 3 0.01", "3 2 0.02", "4 4 -1"))
+    if ($events.Count -ne 4 -or
         $events[0] -cnotmatch '^show 1 ([0-9.]+)$' -or [double]$Matches[1] -le 0 -or
         [double]$Matches[1] -ge $total -or
         $events[1] -cnotmatch '^show 3 ([0-9.]+)$' -or
