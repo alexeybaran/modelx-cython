@@ -12,6 +12,22 @@ printf '2 0.01 2\n100 3\n500 12\n' | out/forecast
 printf '1 1 -0.01\n3 3 0.01\n3 2 0.02\n' | out/dashboard
 ```
 
+On Windows, use an x64 Visual Studio 2022 Developer PowerShell with the C++
+Build Tools and the OpenMP redistributable. Pass a new directory for the
+installed executables, DLL, and verification outputs. Run from `compiler-v3`.
+
+```powershell
+$out = Join-Path $env:TEMP "mx-probe-$PID"
+& ./native/check.ps1 $out
+node native/web/check.mjs (Join-Path $out 'dashboard.exe')
+node native/check-access.mjs $out
+```
+
+The Windows check builds the CLI with the fixture embedded and links the C
+clients against `mxprobe.dll`. It checks the export and imports with DUMPBIN.
+The executables run with only System32 on PATH and load OpenMP from the
+app-local `vcomp140.dll`.
+
 This is a loop-enabled artifact with one preselected fee-PV report. Only
 `mx_project_v1` is exported. Its declared outputs are per-policy present values.
 The dashboard displays their sum. Internal fee values and recursive calls remain
@@ -25,11 +41,12 @@ same array and discounts by 1.002 per month. The independent C oracle instead su
 It checks five rows and four scenarios at each of 1, 2, 4 and 8 workers. The tolerance
 is `1e-6 + 1e-10 × abs(reference)`. The script compares the CLI rows and displayed sum too.
 
-The CLI embeds the object. The C11 event consumer links to `libmxprobe.so.1` via the
-C ABI in `mx.h`. It simulates out-of-order completions on a fixed book. Every successful
-response carries its revision. Only the current revision is displayed. All three programs
-run with an empty executable search path. The script inspects ELF symbols and runtime
-dependencies. Delivery requires normal Linux runtime libraries including libgomp.
+The C11 event consumer uses the C ABI in `mx.h`. It simulates out-of-order
+completions on a fixed book. Every successful response carries its revision.
+Only the current revision is displayed. On Linux, the C11 clients link to
+`libmxprobe.so.1`, and all three programs run with an empty executable search
+path. The Linux script inspects ELF symbols and runtime dependencies. Delivery
+requires normal Linux runtime libraries including libgomp.
 
 The synchronous call borrows disjoint, valid buffers until return. The caller publishes
 them after success. A private scratch array prevents failed calls from changing the

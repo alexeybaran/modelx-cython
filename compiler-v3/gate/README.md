@@ -3,7 +3,7 @@
 Run from the handover root with Bash and Python 3.10+ (standard library). No metrics from actual hardware are bundled. The fixture only tests the checker.
 
 ```bash
-python3 -B gate/test_check.py
+python3 -B -m unittest discover -s gate
 out=$(mktemp -d)
 read -r I R < <(python3 -B gate/test_check.py --demo "$out/demo")
 rc=0
@@ -76,3 +76,32 @@ Evaluate each case, timer, worker count and reference separately. Define through
 A/A requires median paired B/A time m in [0.98, 1.02] and 15th smallest ratio U ≤ 1.05. Unstable A/A invalidates conclusions even when other results look satisfactory. For comparisons, U > 1/0.90 alone holds the result for a fresh full series. Review relative CPU scaling m₁/mₚ < 0.95. Track every loss immediately, including stable losses within the limits. Scaling and small-loss warnings alone do not block this numerical screen.
 
 Measured exits are 0 for SCREEN_PASS, 1 for HOLD or FAIL, 2 for invalid evidence or invocation. A valid synthetic campaign always returns 3 and status SYNTHETIC, with diagnostic arithmetic in `numerical_screen`. No output grants release approval. Corpus completeness, hardware, stronger per-workload requirements, memory, size and actual feature retention require independent review.
+
+## PoC 7
+
+Measured inventories must include the three base route P cases from lifelib revision `04ed423a047a0e8154727513223024a58da04fbe`. Pin the full source, preparation, schedule, generator, executable, driver and validated ordered inputs independently. Check the pinned work manifest and oracle before using the paired checker. The checker only validates declarations and receipt identities.
+
+Use `cpp_cpu/poc7/P/{model}/{variant}/fp64/policies/{n}` with fields `revision`, `route` equal to `P`, and integer `outputs`. Every case has its own work hash and requires both clocks at each CPU width under the existing rules.
+
+| Model | Base | Policies | Outputs |
+|---|---|---:|---:|
+| myga | myga-base | 11200 | 16 |
+| va | base-2 | 6647 | 20 |
+| ulsg | ulsg-base | 9000 | 15 |
+
+## Exact edit preflight
+
+From `compiler-v3`, run `python -B -m unittest discover -s gate -p test_edit.py`
+to replay the diagnostic and its synthetic failures. The private edit runner imports
+`gate.edit`. Call `validate_edit_preflight(receipt)` after consuming policy 14's
+`expenses(15)` and `expenses(14)` and before starting the ordered batch. Keep the
+artifact identities, recorded request details and monotonic events with the receipt.
+
+Use `validate_edit_results(receipt, rows, expected_rows, warm_rows, prior_rows)` inside
+the independent-check interval and `validate_edit_receipt(...)` for complete replay.
+Each row is `(idx, point_id, t, expenses)` in receiver and month order. Supply the actual
+cold and warm outputs and separately pinned independent ledgers for the edited and prior
+formulas. The replay checks all 6,063 ordered rows against the SEC FP64 profile and derives
+the elapsed intervals from named events. Keep source, books, raw outputs and receipts in
+the controlled evidence store. Verify their file identities and the recorded execution
+there. This preflight is diagnostic. Apply the separate comparison gate for promotion.

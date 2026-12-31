@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Model reports</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <main>
+    <h1>Model reports</h1>
+    <form id="request">
+      <label for="book">Book</label>
+      <select id="book" disabled></select>
+      <fieldset id="reports" disabled><legend>Reports</legend></fieldset>
+      <div class="actions">
+        <button id="run" disabled>Run reports</button>
+        <button id="cancel" type="button" disabled>Cancel</button>
+      </div>
+    </form>
+    <p id="status" role="status">Loading reports…</p>
+    <div id="result"></div>
+    <nav id="paging" aria-label="Result pages" class="actions" hidden>
+      <button id="previous" disabled>Previous rows</button>
+      <button id="next" disabled>Next rows</button>
+    </nav>
+  </main>
+</body>
+</html>

@@ -1,17 +1,31 @@
 # modelx compiler 3.0 · target architecture
 
+Start with the [handbook and startup procedure](START_CODEX.md#primary-development-instructions) and [M1 execution plan](M1_PLAN.md). The [Guide 2.2 design](#guide-22-design) records the basis for dividing responsibilities between model formulas, configuration and the compiler.
+
+## Native handoff decision
+
+For each declaration, share one resolved ISL request, one scheduled plan and one demand plan across C++ and Cython. The two widths use the same compiled images. A shared physical reader binds the input data at run time. A shared dispatcher splits contiguous ranges between the caller and any helpers. Each backend emits its own formula bodies and uses its own language binding. Compiler decisions such as which pure helpers can bypass the cache belong to the common deployment, independent of the host language.
+
+Validate a complete query batch against its declared roots, row identifiers and horizons before dispatch. Pack coordinates into typed arrays and return answers in request order. Bound dense state to the active item in each worker. For zero-delay scheduled reports, fold each month directly into the worker's private totals and accumulate the selected item sum in the same pass. Combine partial totals in worker order, keeping item results in input order. Check finite results before publication under strict floating-point semantics. Do not expose a query operation through a report image. Neither image offers live tracing or Cell overwrites.
+
+Keep expensive math reuse and short history inside the generated calculation. A cached operation must preserve its original arguments, value and error flags. Select scalar history only where the schedule permits it. A change to a host adapter must preserve those generator decisions.
+
+Keep the ISL report configuration as the source of truth. Resolve the authored calls, their constant arguments, dimensions and inputs once. Give the scheduled plan directly to the PoC 7 C++ generator. Derive the query plan from the same resolved request. Check the ordered specialized producers across the two plans before emitting either artifact. Read private integer extents from the owning Space's parameter sizes. Apply the report window and the current item's horizon to time keys.
+
+The input adapter owns file decoding and the row identifier. Deployment selects the allowed recursive roots and any per-item sum of an already selected column. Neither can add a report column. Product names, a second schedule, an independently maintained field list and per-Cell copies of parameter sizes have no role in lowering. Keep frozen control inventories in the test harness.
+
 ## 1. Twenty design principles
 
 1. **The model owns its formulas.** The author defines event conditions, the sign of a present value and the order of shocks. The compiler preserves these rules and identifies the operations it transformed.
 2. **Rebuild around demonstrated capabilities.** Legacy export formats, CLI conventions, internal classes, bytecode and Cython signatures can stay in the benchmark environment. The new implementation has no compatibility obligation.
 3. **Preserve the meaning of a call.** Receiver, keys, input version and observation point identify the same calculation across implementations.
 4. **Resolve inheritance first.** Record the effective formula and the owner of each reference. An inherited method sees the overrides of its concrete Space.
-5. **Separate the public interface from the internal schedule.** Recursive execution accepts any Cell with valid keys. Loop-enabled execution returns only selected reports. One report can combine keyed calls, forward loops, backward passes and reductions.
+5. **Separate the public interface from the internal schedule.** Ordinary Python export accepts any source-valid Cell. Compiled recursion admits the declared dense domain. Loop-enabled execution returns only selected reports. One report can combine keyed calls, forward loops, backward passes and reductions.
 6. **Derive facts once.** Types, shapes, axis units, ranges, conditions and effects have a common representation. Record the justification for each decision.
 7. **Keep profiling optional.** A sample can suggest a specialization. Only a proven property or a checked input contract can justify removing a guard. Dependency tracing through `precs` and `succs` and overwriting Cell values belong exclusively to live modelx.
 8. **Declare ambiguous constraints.** For complex SEC and DV01 calculations the author can specify boundaries, events and relationships. The compiler need never guess their financial meaning from observed calls.
 9. **Respect conditional demand.** Distinguish what might be needed, what a request requires and how outputs are formatted. An inactive branch must never raise an exception.
-10. **Publish one completed value per coordinate.** An internal method may consume a series produced by a loop. Keep padding and unfinished results out of the cache.
+10. **Publish one completed value per memoizable coordinate.** Preserve separate occurrences of uncached calls. An internal method may consume a series produced by a loop. Keep padding and unfinished results out of the cache.
 11. **Separate a program from its runs.** Formulas, books, scenarios, trial states and workspaces have different lifetimes. A new book within the same schema and specialization should need no rebuild.
 12. **Make export optional.** Use the same prepared program in memory or save it for another process. The recipient need not repeat the analysis.
 13. **Close the entire native execution path.** Every reachable operation from accepted input to result must run without Python. Diagnose missing capabilities at build time.
@@ -31,10 +45,16 @@ Authors work in live modelx, using ordinary Python formulas and compact declarat
 
 | Capability | Live modelx | Recursive execution | Loop-enabled execution |
 |---|---|---|---|
-| Read any Cell by receiver, ItemSpace keys and arguments | Yes | Yes, including Cells never called by a sample or named in a report | No, even if the value exists in an internal cache |
-| Choose results at run time | Any valid model call | Any valid Cell call without a predeclared list | Only a report selected at preparation and its declared parameters and outputs |
+| Read a Cell by receiver, ItemSpace keys and arguments | Yes | Ordinary Python export accepts all valid calls. Compiled recursion accepts only declared Cells and dense key axes | No, even from a warm cache |
+| Choose results at run time | Any valid call | Include unseen keys inside admitted axes and an off-report Cell | Only selected reports and declared parameters |
 | Trace predecessors or successors through `precs` or `succs` | Yes | No | No |
 | Overwrite a Cell value | Yes | No | No |
+
+**Only live modelx may overwrite the value of a Cell at a key.** For example, assigning to `Projection[13].expenses[15]` is a live user override. It must be unavailable or rejected on every derived target, including ordinary exported Python, prepared in-memory Python, Cython, native CPU and CUDA execution, CLI and dashboard. Test this before and after a successful read or report, and verify that a denied write leaves the calculated answer unchanged. Profiling never grants write or dependency-tracing access.
+
+A **source formula edit** changes the authored rule. In the MYGA edit experiment the developer changes the coefficient in `fee_by_amount(x)` from 0.1875 to 0.25 in an isolated source revision. Live modelx can activate that rule. Derived targets must prepare, export or rebuild the edited revision and calculate the new answer. The expected value is solely a check on the returned result. Injecting that value into a Cell, cache or report invalidates the experiment. Rebinding a declared input changes the input data and starts a fresh calculation.
+
+Bind the public contract to the prepared program and verify the identity of the code actually loaded. A caller cannot switch a checked program to a different contract by changing a mode flag, selecting a profiling option or reusing a cached receiver. Apply the same checks to single calls and batches.
 
 A **report** is a named result contract. It might return a scalar, a series, a state at selected dates, a portfolio total or several coordinated outputs. Each report defines allowed arguments, keys, dimensions and a result schema. The compiler requires neither a particular insurance product nor a table format. An output selection is legal only where the report declares it. Requests for unknown reports, internal Cells or undeclared output fields fail before evaluation. A general Cell name passed through a report parameter would break this contract.
 
@@ -46,35 +66,68 @@ The loop transformation applies to individual regions. A report can still depend
 | Standalone Python package | Run a prepared model without modelx | Recipient's Python environment with stated model dependencies | Resolved inheritance, chosen contract and local caches. No compiler at run time |
 | Python with a native extension | Accelerate hot paths while retaining dynamic formulas | Outside native regions | Direct methods and coarse blocks, with measurable crossings and private internal calls |
 | Native package | C++ applications, dashboards, embedded libraries, servers or CLI | Build machine only when the source requires Python | All promised operations, including input handling, run without CPython, modelx, pandas, Cython or a Python service |
-| GPU-enabled native package | Reuse resident data across many independent calculations | Same as native CPU | Target device driver and declared platform libraries are allowed. The CPU package installs separately |
+| GPU-enabled native package | Execute recursive Cell queries or selected reports with C++ and CUDA, including one-shot requests | Same as native CPU | Target device driver and declared platform libraries are allowed. The CPU package installs separately |
 
-A recursive artifact covers **every Cell** on the resolved model. A native recursive build must establish native implementations for all of them or fail with a diagnostic. It cannot silently shrink the available model to a set of known queries. A loop-enabled build for a dashboard with three reports must close those reports and their transitive dependencies. An unsupported unrelated Cell outside that closure need not block this build. A manifest identifies the contract, input schema and the corresponding Cell signatures or report schemas. The same restrictions apply to every binding, CLI, dashboard and device entry point.
+Always inventory the complete authored model before lowering. Publish the exact supported signatures and finite key axes for compiled recursion. An optional sample-restricted build can list only the observed Cells whose dependencies and dimensions are independently checked. Prove that all promised dependencies are implemented. Reject a missing declaration, a hole or an invalid argument before indexing, even in a forwarded call. Never spill to a dictionary or evaluate outside the declared domain. A report package closes only the selected reports and their dependencies. Apply its restrictions at every entry point.
 
 ### 2.1. Component boundaries
 
 ```mermaid
 flowchart TD
-    M["Live model and declarations"] --> R["Resolved definitions"]
-    R --> F["Call and data facts"]
-    I["Inputs and execution contract"] --> F
-    F --> D["Demand and dependencies"]
-    D --> P["Plan for methods and regions"]
-    T["Optional sample profile"] -.-> A["Specialization and placement"]
-    P --> A
-    A --> PY["Python methods and loops"]
-    A --> C["C++ arithmetic and methods"]
-    C --> H["CPU and native host"]
-    C --> G["CUDA kernels"]
-    PY --> V["Python instance"]
-    H --> V
-    H --> N["Standalone native package"]
-    G --> N
-    V --> E["In memory or Python package"]
+    subgraph Prep["Preparation on the build host"]
+        Live["Live modelx only · trace and overwrite Cells"] --> R["PR 2 resolution · effective receiver and source"]
+        Live --> Export["Ordinary Python export · any valid Cell"]
+        Decl["Input schemas, contract, reports and model facts"] --> R
+        R --> P["Program · scoped operations, ordered keyed reads, guards and faults"]
+        P --> Direct["Declared Cells · Dense methods from PR 63"]
+        P --> Roots["Selected reports · root and demand analysis"]
+        Roots --> Fixed["ISL monthly and multidimensional analysis"]
+        Roots --> Demand["Private keyed calls or explicit demand stack"]
+        Fixed --> Verify["Check access, control, lifetime and publication"]
+        Demand --> Verify
+        Direct --> Verify
+        Verify --> L["Plan · methods, regions, handoff and ordered outputs"]
+        L --> Spec["Placement, layout, resource limits and closure"]
+        Profile["Optional profile"] -.-> Spec
+        Spec --> PY["Python and Cython methods and loops"]
+        Spec --> CPP["Shared typed native operations"]
+        CPP --> CPU["C++ keyed evaluation and PoC 7 ranges"]
+        CPP --> GPU["CUDA keyed recursion, host batches and pilot report kernels"]
+    end
+    subgraph Delivery["Independent artifacts with one public contract each"]
+        PY --> Hosted["In memory or standalone Python"]
+        CPU --> Bind["Python or Cython binding"]
+        Bind --> Hosted
+        CPU --> Native["Native library · CPU or CUDA package"]
+        GPU --> Native
+        Native --> Clients["ABI, CLI and dashboard host"]
+        Hosted --> Surface{"Artifact contract"}
+        Clients --> Surface
+        Surface --> Cell["Compiled recursion · declared Cells and admitted dense keys"]
+        Surface --> Report["Loop-enabled · declared reports only"]
+    end
+    subgraph Run["Private execution inside one binding"]
+        Raw["Original inputs and scenario"] --> Session["Checked binding · build, book, request and trial identity"]
+        Cell --> Session
+        Report --> Session
+        Session --> Work["Keyed calls, scheduled regions and nested tasks"]
+        Work --> State["Owned scratch, readiness, reductions and barriers"]
+        State --> Publish["Validate owned results · publish current complete group"]
+    end
+    Live -.-> Oracle["Independent live and arithmetic checks"]
+    L -.-> Replay["Independent Plan replay and mutation tests"]
+    Publish -.-> Compare["Verify results, actual work, memory and clocks"]
+    Oracle --> Compare
+    Replay --> Compare
 ```
 
 Use Python for the initial build system so formula analysis and experiments remain easy to iterate on. C++17 is the first candidate for a shared native implementation of keyed methods and loops. Emit direct code with concrete types and layouts. Keep JSON traversal out of the calculation. A C ABI insulates clients from the C++ ABI. Thin bindings can expose the required Python interface.
 
-**Role of Cython.** Keep the #63 compiler and the prepared CPU loop as independent performance references. First compare direct C++ methods with native caching and a Python wrapper against #63. If they fall short, isolate public call overhead, binding, storage and arithmetic. Test a thin Cython adapter or a narrowly scoped alternative on the same plan if the measurements warrant it. A second permanent formula generator requires an explicit decision with a demonstrated gain, maintenance budget and retirement criteria. Native deployment remains independent of Python in every case.
+**Python and Cython execution.** Both Python and Cython experiments use the same planner and support both contracts. Compiled Cython methods respect the same dense domain as C++. A loop-enabled artifact exposes only the selected reports. The Python emitter can execute planned loops directly. A Cython module can call the shared C++ loop or compile a selected loop body from the same plan. Only the second option tests the speed of Cython-generated loops. Record the actual implementation of each region. Neither route may rediscover dependencies, create independent cache rules or expand access. A Python-only operation can run outside a native region on a Python host. Repeated callbacks within a hot loop require explicit accounting.
+
+**Python compatibility.** For Python-hosted delivery, test a typed native region called from ordinary Python alongside a thin Cython binding. Keep Python-dependent expressions in the host and identify every crossing. Check call counts, conversion cost, exception behavior, GIL requirements, packaging and incremental build time. Any reachable dependency on Python prevents a Python-free build of that contract.
+
+**Role of Cython.** Keep the #63 compiler and the prepared CPU loop as independent performance references. First compare direct C++ methods with native caching and a Python wrapper against #63. If they fall short, isolate public call overhead, binding, storage and arithmetic. Compare a thin Cython adapter to the ordinary Python binding with identical C++ arithmetic. Separately test compiling a small planned region with Cython where Python dependencies or boundary costs warrant it. A second permanent formula generator requires an explicit decision with a demonstrated gain, maintenance budget and retirement criteria. Native deployment remains independent of Python in every case.
 
 ### 2.2. Ownership of rules and artifacts
 
@@ -90,6 +143,102 @@ Use Python for the initial build system so formula analysis and experiments rema
 
 Two durable representations suffice. **Program** stores resolved definitions, expressions, contracts and provenance. **Plan** stores method bodies or report regions, reads and writes, typed operations and execution parameters. Targets share a logical plan. Physical specialization determines concrete placement, fast call signatures, block sizes and temporary storage. Discard transient analysis structures after the build. Version each format and reject unknown required fields. An independent small-case interpreter should be able to read a serialized plan without the compiler.
 
+### 2.3. Integration rules for M1 review
+
+The [prototype map](PROTOTYPES.md) gives the source and challenge for each choice. The target combines the ISL prototype's report conversion with Direct execution. The small M1 fixture is a test client. Its formula subset, horizon, common Cell set and manual order are unsuitable as production input requirements.
+
+1. **Resolve once.** The adapter records concrete receivers, effective definitions, dynamic reference capabilities and source spans. Analysis normalizes arguments and operations once. Every read carries its caller, callee, key map, guard, effect and origin. Never substitute an adjusted helper based only on its name. Trace each optimized body back to its effective source and assumptions. Reject stale dependencies before reuse.
+2. **Select closure independently.** Direct starts with the declared Cell roots and may use dense recursion with no report, sample or ISL dependency. A report begins with declared roots, including shape and ordering operations. Include internal methods in the closure, even when only a rare branch can call them. Both routes share typed operations and identity rules. A Python-dependent branch may stay on an explicitly hosted path. Reject an incomplete native closure before distribution.
+3. **Choose control per region.** Model fixed monthly and general affine domains as instances and producer-to-consumer relations. Reuse the monthly specialization where it preserves delays, guards and boundary semantics. Use the multidimensional analysis for coupled axes, resource order or trial reuse. Split off indirect, data-dependent or unbounded parts as private methods or demand traversals. An ordinary method can consume a loop result. No branch may invent its own key semantics.
+4. **Verify before committing to storage.** Independently compare extracted accesses with formula operations. A legal ordering of an incomplete graph is insufficient. Verify selected domains, visits, phases, branch-sensitive failures, dependence order, exchange barriers and one writer per coordinate. Determine last consumer including nested snapshots, reductions and borrowed outputs. Plan records logical lifetimes and required separation. Specialization proposes concrete slots, aliasing, materialization and placement. Verify them against Plan before emission. Keep full storage as the conservative comparison.
+5. **Build and bind.** Lower typed operations and explicit verified control to each route. Specializations reference a common logical identity and carry separate target, toolchain, precision, layout and numerical assumptions. No target reparses source or infers order from a hint. Serialize enough control to replay without modelx, ISL, formula evaluation from text or an inherited emitter. A Python-free target must also close over data access, controllers and error paths. A compatible book replaces data and dependent state only.
+6. **Observe and challenge.** Keep private verification counters for actual reads, occupied slots, fallbacks, useful launches, reductions and consumed outputs. Record per-Cell admission, observation source, cache policy, selected path and refusal reason. Cross-check actual work independently of admission. Expose no dependency tracing in prepared APIs. A separate interpreter checks serialized control. Live source and independent arithmetic check fidelity to the model. Compare warm and cold caches under the same binding policy.
+
+**Worked dependency.** Suppose a requested reader at month `t` needs a producer at `t+k`. With clock `month + delay`, require `delay(reader) ≥ delay(producer) + k` for every active fixed edge. At equality order the producer first within that tick. A future read by one month requires either a terminal producer with a legal domain or the exact source guard. Never silently clip the final read. For a helper choosing `t` or `t−13`, retain both relations and the predicate. A history bound of 13 alone says nothing about same-tick ordering. Prove the slot stays live until the last use under the chosen order. Delay, history depth and occupied slots are different quantities. For a true backwards recurrence try the reverse direction, then a proven demand traversal if permitted. Reject contradictory required fixed constraints with the offending edge.
+
+**Configuration precedence.** Contract and model semantics govern admissible work. A checked input declaration can refine unknown bounds. A target requirement can restrict which implementations qualify. Optional hints and sample history can only rank remaining choices. Reject conflicting required facts, unknown fields or impossible combinations before effects. Keep the schema small by separating these concerns.
+
+| Author supplies when needed | Compiler derives and reports | Failure or change |
+|---|---|---|
+| Receiver, argument schema, axis units, available tables and legal input bounds | Effective calls, types, conditional domains, key maps and validated capacity checks | Prove capacity for every admitted key. Reject holes and out-of-domain requests before lookup. Widening the contract requires a new proof |
+| Named output calls, axes, offsets, ordering, horizon and first-hit semantics | Required roots, exact active region or guarded demand, forward/reverse control, internal handoff | A change to a result selects a new closure even if code can be shared |
+| Phase at an event, state fields, child and scenario bindings, resource effects and commit policy | Task order, snapshot dependencies, invariant data, barriers and reduction sequence | An unknown effect forbids speculation, reordering and unsafe sharing |
+| Region policy `off`, `prefer` or `require`, required placement and numerical profile | Legal alternatives, selected path, reason for each split or refusal | A required ISL region fails if ISL is absent or cannot prove a legal implementation. Record private method use under `prefer` before any effect |
+| Optional workspace, reuse or binding budgets, layout and partition preferences | Storage proof, bound scope, chosen physical layout, observed use and costs | A smaller budget may trigger a safe alternate plan before work. Never truncate the domain, lose an output or repeat an effect |
+
+Keep proposal syntax illustrative. An author should not normally specify phase order, slot indexes, compiler temporaries, a tuned kernel or a product-specific compiler switch. Report required facts separately from model edits and optional tuning. The compatibility test is a renamed, independently edited model plus a different configuration using the same compiler revision.
+
+### Guide 2.2 design
+
+**Design basis for Guide 3.0.** Use the [M1 work order](M1_PLAN.md) to challenge this split before implementing a wider compiler.
+
+The model defines what the answer means. A small, versioned configuration says which data, dimensions and results a build admits. The compiler proves how to execute those definitions. The runtime checks each actual book and request. A compiler developer should be able to remove the insurance examples and still explain every shared rule.
+
+#### The boundary between formula, configuration and compiler
+
+Use three questions in order. Does changing the rule change a financial answer or its timing within a projection? Put the rule in a named formula. Is it a fact an author or data provider can state and the loader can check? Declare it once. Configuration can describe bounds and encodings. It cannot change arithmetic, event meaning or aggregation. Does correct execution depend on it regardless of the model? The compiler or runtime owns it. When the answer is unclear, keep stock and compare one alternative at a time.
+
+| Aspect | Formula in lifelib | Per-model configuration | Shared compiler and runtime |
+|---|---|---|---|
+| Scope and inherited names | Use normal Python names, defaults, local variables and overrides | Identify receiver and published roots. Declare a role for an ambiguous parameter. | Resolve each use in its defining scope. Preserve receiver, locals and builtin identity. A local called t cannot silently become the caller's month. |
+| Key domains | Define which policy, fund and time the calculation uses | Name axes, types, finite labels, valid ranges, holes and actual counts. Distinguish capacity from legal keys. | Infer simple bounds. Check the rest before coercion, forwarding or lookup. Map sparse labels to dense positions. Check allocated and retained bytes. |
+| Input binding | Keep business conversions and exceptional financial defaults explicit | State required headers, units, missing-data rules, order and variation permitted within one specialization | Decode original files or equivalent typed buffers. Reject bad types or counts. Rebind compatible content without a build, including a same-path replacement. |
+| Time and conditional reads | Specify entry, maturity, anniversary, previous or next period and lazy branches | Declare horizon, event origins, endpoint convention and any bounded lead or lag the compiler cannot derive | Preserve actual arguments, read order, producer validity and last consumer. Prove schedule legality and suppress unneeded reads. Never infer demand from zero amounts. |
+| Scans and recurrences | Own the predicate, direction, reset, base state and financial meaning of “never” | Select the output, scan range and permitted state, including how dates map to keys | Schedule a recognized recurrence or first match. Use a private checked method when simpler. Avoid guessing from Cell names. |
+| Irregular and nested models | Define event cash flows, child state, valuation order, shock meaning and weights | Specify child axes, scenario identifiers, snapshots and output order | Reuse immutable inputs, isolate child state, prevent stale trial writes and group only compatible work. Keep requested order independent of execution order. |
+| Arithmetic and precision | Own discount conventions, signs and business rounding. Name a stable equivalent formula only after a reproduced discrepancy. | Record units, required outputs and the approved profile per variant and measure | Preserve grouping and demanded reads. Use validated native operations and deterministic reductions where required. Compare against an independent oracle. Keep unresolved precision held. |
+| Reports and interactive results | Define the measures and aggregation semantics | Declare aliases, selected series, validity masks, units, ordering, weights and grouping | Verify schema. Share eligible computation across requested outputs. Return typed results with explicit lifetime, views and cancellation. CSV is optional. |
+| Speed and placement | Keep economic rules independent of threads and devices | Name the supported build and target, with a measured override only when justified | Generate direct reads, choose storage, parallelize, dispatch CPU or CUDA and account for copies. Keep scheduling heuristics and machine IDs out of authored formulas. |
+
+#### How one program reaches two builds
+
+##### Resolve once, in the correct scope
+
+Inventory the effective formulas, inheritance and reference identities. Collect assigned names before resolving any expression. Track a local, parameter, model reference and builtin as distinct symbols even when spelled alike. Reject an ambiguous or unassigned read before evaluating any boundary input. Never turn a missing builtin and a present reference holding None into the same binding.
+
+For each operation keep its typed operands, receiver, source location and ordered read occurrences. A read carries the producer, actual arguments in the defining scope, demand condition and possible failure. A small example shows why. When a caller uses month 1 and its helper assigns a local month 2, both the helper's argument and its branch use 2. A backend must consume that decision directly. Reconstructing it from an expression string risks using 1.
+
+Treat reads of raw columns differently from calls that can fail. Validate structural requirements at binding. Compute a fallible expression only under its guard for the requested closure. A broken input calculation reachable only from report B must not spoil report A. If that distinction cannot be established, reject the specialization with the source location.
+
+##### Choose storage from the request
+
+**Recursive build.** Start with roots and checked domains. Prefer declared types, actual input extents and verified bounds over tracing. If facts remain missing, name them and allow a minimal sample to restrict the published Cell list. An observed key range alone proves no bound. Provide a pre-lookup guard for every exposed and forwarded access. Inline a private, pure fee helper when semantics allow. Otherwise prove an explicit finite mapping or reject that build. A floating amount cannot silently create an unbounded cache.
+
+**Report build.** Start with the chosen outputs and walk backward to actual demand. Give the Integer Set Library (ISL) proven affine relationships, domains and offsets. Check its phase order, delay and lifetime solution independently. Keep conditional reads and non-affine exceptions explicit. For a first proof store distinct logical months with presence bits. Only then substitute scalar retention, a ring or a tile once the last required consumer is known. A stored zero is valid. A missing producer is a fault.
+
+**Partial conversion.** The author selects results. The planner may use a checked private recursive method inside a report when a schedule cannot express it cheaply. A finite cap can limit work or storage. It cannot identify every legal dependency, guard or last use. Require a complete boundary of arguments, results, effects and cost. Compare the split with the full scheduled control and remove it if redundant. No new collect syntax, public hybrid mode or fallback access to Cells.
+
+##### Generate the operation in its host
+
+Bind a proven read at generation to a constant, typed field, bounded history access or native checked call. For example, a current-period count can become a direct state-field load. The prior-period version requires a different coordinate and a presence test. A variable fund key requires checked mapping. Carry explicit validity and first-fault behavior. Check a fallible result where demanded. Reuse that fact only for an unchanged copy under the same guard, type, precision and binding. Preserve ordered reads even when multiplied by zero. Sequence potentially failing operands explicitly in C++.
+
+Generate from those operations directly into the retained phase interface. Keep the worker's grouping, arithmetic, reader and fold fixed for the comparison. The production compiler must derive its own bindings. Emit constants from authored formulas and derive field positions from verified layouts. Reject compiler branches that recognize a product or fee literal, hand-assigned slots, text patches and hard-coded phase counts. Use the existing narrow scalar compiler as a semantics witness. Retain one production resolver and one source of dependencies across targets. Avoid a universal intermediate language project.
+
+Key the compiled artifact by program, declared contract, specialization, precision, backend and toolchain. Keep file paths and compatible book contents out of this identity. Identify each binding by the actual build and validated inputs. A request records the active program revision and loaded build, binding, scenario, parameters, request token and either the root with typed keys or the ordered report list. A cache entry belongs to a calculation in this context. A publication token additionally distinguishes two identical requests. A formula change invalidates affected code. A moved path or new compatible book opens new inputs with fresh caches. Selecting already shipped reports never requires a build. Fail an incompatible bind explicitly and prevent stale publication.
+
+Keep the small versioned C interface. Return owned typed buffers with names, types, axes, units, masks and order. Compare a C++23 view with the existing C++ client without moving the whole toolchain. Python retains the owner for borrowed arrays. Publish a requested group only after every member succeeds. The dashboard accepts only the latest request token for the active revision and binding. A late result after an edit to the same book must be discarded. Release memory after work and views finish. No promise to keep an old session callable. Require separate evidence before adding a persistent service or a mandatory table library.
+
+#### Decisions on actual model changes
+
+| Case | First choice | Cheaper local alternative and decision test |
+|---|---|---|
+| MYGA expenses | Keep stock and the separate fee-edit control intact. Bind current values directly. Do not make authors remove backend dispatch. | A separate variant can share the in-force count after acquisition and maintenance if purity is proved. It changes the read count, so never substitute it for the two-read control. Verify inactive and active first-fault order. |
+| DIA survival and premiums | Check premium coordinates, absence, padding and tie order in the binder. Keep the event definition and both lives in the model. | If sparse event queries resist scheduling, compare named payout and commutation survival helpers. Check before, at and after the event, never commuted and accelerated instalments. A carried value is not automatically the event value. |
+| VA and VUL funds | Declare actual counts and ordered identifiers. Allow inactive padding and prove that only valid lanes are read. | Prefer small named withdrawal and fee-reset recurrences over duplicating account formulas for each layout. In a constructed case with the sole withdrawal in month eight a whole-year query in month two is already true. A running flag is false and cannot replace it. |
+| ULSG grace and mortality | Keep the lapse rule and cap endpoint in the model. Use ordinary checked offsets and a key at the exact cap. | Trial a grace-expired helper under entry, previous-lapse and inclusive end guards before writing a general latch transformation. Test a changed endpoint and every birthday phase around the cap. |
+| FXWholeLife Japan | Try a reverse scan with an explicit horizon and identical recurrence order. Keep the inclusive first-hit rule distinct from UK scans. | Trial the two historical balance helpers and one changed caller for dense suffix requests. Test 1, 11, 12 and 13 months and a single query. Retire the helper if the stock formulation is as clear and fast. |
+| FIA and other terminal reads | Specify the required future month and terminal rule. Prove the producer exists even beyond the final public month. | Do not shorten the dependency to fit allocated history. A terminal-only case must fail if its producer is removed. |
+| Nested DV01 and feedback | Define base case by key, requested shock order, child state and trial decisions. Declare state layout and identify the authored aggregation. | Keep precision rewrites separate from scheduling changes. Test a stable local expression against higher precision before extending a compiler rule. A base-last request or unequal weights cannot silently reuse the first case. |
+
+##### How to choose the least costly owner
+
+1. Reproduce the stock failure or measured bottleneck on a named book. Identify the smallest offending expression and its callers. Keep stock recursive execution available.
+2. Compare unchanged stock with checked declarations, a supported private method and one local formula variant where appropriate. Measure required new shared rules, affected models, maintained functions, extra configuration, independent tests, memory, edit latency and consumed throughput. Remove each change in turn. A smaller number of edited formulas is a preference, not an acceptance target.
+3. Prefer a small clear formula for isolated financial reasoning. Prefer a declaration for a verifiable fact. Invest in a shared rule when it prevents a correctness failure or handles the same mechanism in distinct models without name tests. Challenge it with renamed inputs and an independent counterexample. No optimization needs to speed every model. Unaffected models should pay no mandatory runtime cost.
+4. Record each proposed model variant in the lifelib compiler register with source revision, parent, mode, changed Cells, owner, test and retirement condition. Separate optional speed, report conversion and precision edits. Promote no variant until its own equivalence and cost checks pass. Do not silently fall back to another variant.
+
+**Repository boundaries.** Keep live semantics and unrestricted Python export in modelx. Put authored variants, declaration examples and the model register in lifelib. The modelx-cython compiler owns resolution, planning, generation, binding and shipped clients. The benchmark toolkit owns independent controls, workload definitions, raw observations and replay. Keep protected materials, generated references and machine evidence outside the public checkout.
+
 ## 3. Types, ranges and profiling
 
 ### 3.1. Why the prototypes used different techniques
@@ -101,10 +250,10 @@ Both approaches can use static analysis, explicit types, a real book at binding 
 | Fact | Keyed method, including recursion | Scheduled loop |
 |---|---|---|
 | Argument and result types | Required for typed methods, cache keys and values. Python can retain an object representation | Required for operations, buffers, carried state, outputs and reductions |
-| Valid key | Check on entry or at the call site. Sparse caches need no fixed maximum | Need an enumeration of required keys or a verifiable termination condition |
+| Valid key | Validate the declared domain at both entry and forwarded calls. Keep ordinary Python unrestricted. | Need an enumeration of required keys or a verifiable termination condition |
 | Actual demand | Emerges from nested calls | Requires exact predicates, a bounded domain or a demand-driven traversal |
 | Values and indices | Check indexing, detect cyclic requests and control stack depth | Also justify read order, lifetimes, parallel writes and array bounds |
-| Cache strategy | Key frequencies help choose between a dense window, an associative cache and a dictionary | History and reuse determine whether to use a scalar, ring buffer, array or recomputation |
+| Cache strategy | Compiled queries use dense slots with readiness and checked finite mappings. Profiling cannot justify a fallback. | History and reuse determine whether to use a scalar, ring buffer, array or recomputation |
 | Unknown dependency | Python method where allowed, a supported native keyed operation or a diagnostic | Reduce the region, prepare an input, traverse dynamically or decline that transformation |
 | Independence | Required for concurrent calls sharing data | Required for every parallel axis and the merge of partial results |
 
@@ -134,6 +283,10 @@ Distinguish four quantities. The **domain** defines legal calls. **Demand** iden
 
 A Cell has a stable result type within a specialization. Join integers and floating-point values only when the required semantics survive. Indices, booleans, categories and amounts play different roles. Test negative indexing, floor division, remainder signs, `-(t == 0)`, conditional expressions, rounding including negative digits, powers and domain errors. Keep arbitrary dynamically dispatched objects in Python or require an explicit conversion contract.
 
+### Financial integer arithmetic
+
+**Owner decision.** Financial models are expected to stay within the supported integer range. Integer overflow handling is out of scope. Do not build special arithmetic, overflow branches or an overflow test campaign for model formulas. Retain ordinary index, buffer, shape and allocation bounds at runtime boundaries. Those protect memory and the validity of the request.
+
 ### 3.4. Evidence and proposed policy
 
 A probe inspected the #63 analyzer's choices for Projection methods. Importing without calls provided a control with an empty history.
@@ -148,7 +301,7 @@ After import alone all 64 and 160 results remained `object`. These counts reveal
 
 With sample execution and instrumentation disabled, a separate check on 28 adapted SEC models produced 28 main plans, 293 columns and three additional date searches. Two regions with explicit outputs also bypassed table parsing. Generated Cython agreed with live modelx on 3,466 Term and 48,294 DIA values, with separate checks on totals. This demonstrates a limited code generation path. The input reader ran for all 31 plans and could invoke Data or read files. The planner still needed types and sizes.
 
-**Decision for v3.** The build has no mandatory sample script. Keep the schema, optional profiling, calculation contract and independent verification workload separate. Implement the unprofiled path first. Add profiling where uncertainty has a measured cost. On the same inputs compare an explicit schema alone, a schema plus a short profile and a full sample. Measure preparation time, hot method types, memory and speed on held-out data. Test that observed calls alone can never justify an index bound, branch exclusion, parallel write or restriction on accessible Cells.
+**Decision for v3.** The build has no mandatory sample script. Keep the schema, optional profiling, calculation contract and independent verification workload separate. Implement the unprofiled path first. Add profiling where uncertainty has a measured cost. On the same inputs compare an explicit schema alone, a schema plus a short profile and a full sample. Measure preparation time, hot method types, memory and speed on held-out data. Test that observed calls alone can never justify an index bound, branch exclusion, parallel write or expansion of the declared domain.
 
 ## 4. From the author's model to an executable program
 
@@ -157,7 +310,7 @@ With sample execution and instrumentation disabled, a separate check on 28 adapt
 The following names are provisional. The first end-to-end implementation must preserve the behavior even if the syntax changes.
 
 ```python
-# Recursive execution. Every resolved Cell is available at valid keys.
+# Recursive execution. The compiled package publishes its admitted Cells and dense dimensions.
 recursive = prepare(model)
 a = recursive.bind(book_a)
 value = a.Projection[0].net_cf(12)
@@ -181,7 +334,7 @@ report_program.build("dist", target="cpp", products=["library", "cli"])
 
 Each preparation follows the useful property of PR #2. It creates a new independent object from a live model, including after formula edits, without an intermediate file. A program can carry default data. Equivalent preparations can share immutable analysis results for the same model revision. Each binding owns its state.
 
-In recursive execution `a.Projection[7].premiums(6)` is legal even if no sample ever called it and the report declaration omits it. In loop-enabled execution `reports` defines the entire output surface and `blocks` suggests regions to optimize. A simple declaration can specify both when the region is unambiguous. A loop build must select at least one report. Changing a region's implementation leaves its report contract intact. Passing `blocks` alone cannot create a recursive object with an implicit reporting interface.
+In recursive execution `a.Projection[7].premiums(6)` is legal inside its declared domain even if no sample ever called it and the report declaration omits it. In loop-enabled execution `reports` defines the entire output surface and `blocks` suggests regions to optimize. A simple declaration can specify both when the region is unambiguous. A loop build must select at least one report. Changing a region's implementation leaves its report contract intact. Passing `blocks` alone cannot create a recursive object with an implicit reporting interface.
 
 The report call specifies batch demand before entering the hot path. Avoid creating a DataFrame or one Python object per policy along that path. The report instance has no public `Projection` accessor, including after a run that computed `net_cf(12)`. An unknown report such as `r.run("premiums")` fails even if the underlying calculation exists. A caller needing both interfaces instantiates two separate objects.
 
@@ -197,28 +350,28 @@ A live assignment such as `cell[0] = 20` has no equivalent in either prepared co
 
 ### 4.3. Choosing and scheduling regions
 
-1. Start from every Cell for a recursive artifact or from the selected reports for a loop-enabled artifact. Within the report closure, consider explicit region candidates. Identify reachable formulas, external inputs, policy and time scalars, dependencies, keys and predicates. Classify pure expressions, data preparation, external calls and effects.
+1. Start from the declared Cells for a compiled recursive artifact or from the selected reports for a loop-enabled artifact. Within the report closure, consider explicit region candidates. Identify reachable formulas, external inputs, policy and time scalars, dependencies, keys and predicates. Classify pure expressions, data preparation, external calls and effects.
 2. Analyze mutually recursive groups. Distinguish a dependency cycle within a month from a valid read of a previous step. For each read establish that the producer is available under a legal order. Include terminals, initial state, negative offsets and series with different starting points.
-3. For eligible report regions start with simple scalar and time passes. Reuse ISL for affine domains and multidimensional dependencies. Topological sorting suffices for a simple acyclic order. Both strategies share the order verifier and schedule representation. Maintain one planner.
+3. For eligible report regions start with the ISL prototype's monthly and multidimensional analyses. Use ISL at preparation for domain, dependence, schedule construction and verification. Evaluate a direct acyclic order as a narrow shortcut only on the same facts with the same verifier. A failed proof cannot be bypassed by choosing that shortcut. Keep one planner and one Plan.
 4. Assign each value a unique owner. Opaque fragments can retain an ordinary method call or use a bounded demand-driven traversal with an explicit stack. Compose the report from blocks with defined inputs. A fully native report may include recursive methods.
-5. Decide which block results are needed immediately or later, which can be reduced and which need storage. Determine the last read and storage location. Record reuse decisions, barriers and parallel requirements in the plan.
+5. Decide which block results are needed immediately or later, which can be reduced and which need storage. Determine the last read and logical lifetime. Verify proposed physical slots separately. Record reuse decisions, barriers and parallel requirements in the plan.
 6. Verify the plan independently. Each published output has exactly one valid write path. Every read has an initialized producer under its predicate. Conditions, failures and results match the contract. Replay a serialized plan in a fresh process with a different hash seed.
 
 Three local policies control region selection. `off` disables the optimization for a comparison. `prefer` allows ordinary methods and requires an explanation for regions left unconverted. `require` specifies the outputs and implementation required by a test or deployment. None changes the public contract. Native closure and complete conversion to loops are independent requirements. Select a compatible implementation for a different input shape **before** the first effect. Never hide a formula error, partial write or device failure by rerunning a calculation.
 
 ### 4.4. Boundary between a method and a loop
 
-A value's logical key includes the binding revision, receiver with its ItemSpace chain, Cell, normalized arguments, scenario and, when relevant, trial and state phase. Instance ownership and offsets can encode these fields without allocating a key object per month. The following interactions occur **inside** a report calculation. Internal publication never creates public Cell access.
+A value's logical key includes the binding revision, receiver with its ItemSpace chain, Cell, normalized arguments, scenario and, when relevant, trial and state phase. Instance ownership and offsets can encode these fields without allocating a key object per month. Program records the source cache policy. Memoizable calls may share an equivalent completed coordinate. An uncached or effectful invocation retains its occurrence and order. Test two equal calls returning successive values and an inactive third call. The following interactions occur **inside** a report calculation. Internal publication never creates public Cell access.
 
 | Situation | Execution rule |
 |---|---|
 | First read of a series | Determine the active range, compute in private memory, validate and publish completed ranges once |
 | An internal method first needs a single month | Continue the pass if sufficient state exists. Otherwise preserve completed values and choose a compatible route before work begins |
 | A Cell calls a loop-backed computation | Read shared storage or use a borrowed view. Avoid reentering the calculation through a public interface |
-| Another thread needs the result | One writer owns each entry. Other readers consume published data or wait. Diagnose a recursive read of the same unfinished coordinate by its owner |
+| Another thread needs the result | Prefer worker-local ownership. Shared entries have one writer. Prove acyclic waits or detect wait cycles across workers as well as self-recursion. Wake waiters on failure and cancellation and test a fresh retry |
 | Error or cancellation | Discard incomplete writes, report the coordinate and stage and retain independent committed results |
 | Table tail | Never publish padding zeros as Cell values. Apply the terminal rule separately |
-| Release | Keep the buffer alive through its last reader. Internal collection through `collect()` and ItemSpace deletion release ownership. Returned views must retain storage or use copies |
+| Release | Keep the buffer alive through its last reader. Release internal ownership when a value expires or an ItemSpace is deleted. Returned views must retain storage or use copies |
 
 Six partially converted original SEC models recomputed 285,953 of 300,417 returned values. The 95.2% figure measures value count. Actual time loss needs a separate measurement. A useful DIA boundary covered `lives_if(t,1)`, `lives_if(t,2)` and `lives_if_last(t)`. Transferring 48,294 active values required only 56 further evaluations of these series. Publishing padding out to the table width caused 72 errors on 24 of 26 policies. Test these cases before integrating the complete SEC suite. Record repeated work at the boundary, elapsed cost and deliberate recomputation to limit memory separately.
 
@@ -293,9 +446,15 @@ Minimize required settings. Remove a hint only after comparing the same graph an
 
 ## 6. Native C++ delivery without Python on the target machine
 
+**Capped recursive execution.** For independent policies use one reusable parameterized Space per worker and parent by default. The cap limits live instances. A dense cache belongs to the active instance. Never allocate one for every policy. Hold immutable inputs, compact request keys and owned answers separately. Validate the batch without retaining receiver pointers, then evaluate contiguous requests in caller order.
+
+- On reassignment invalidate old handles, nested children, readiness and fault state before binding the new policy. On failure withhold the partial result. Hits leave creation order intact. If more than one live context is necessary, size from simultaneous demand and reuse the oldest created slot. Refuse to overwrite an active victim.
+- Recompute valid evicted keys on fresh recursive calls. Reject stale handles. Preserve all declared Cell and key checks. A cap cannot expose an internal Cell from a report-only build.
+- Test alternating policies, unseen valid keys, nested invalidation when applicable, an active victim and a poisoned inactive branch. Count live instances, rebinds, hits, recomputation and peak memory. Distinguish a resident hit from a second traversal that recreates evicted contexts. Preserve the original first-answer and source-edit checks.
+
 ### 6.1. Native eligibility follows the public contract
 
-A **recursive** package must support every Cell in the resolved model at every valid key, including Cells absent from samples and reports. The compiler must establish native closure for all of them. It cannot exclude a difficult Cell and still claim to deliver the recursive model.
+A **compiled recursive** package must provide a complete native implementation of each declared Cell across its admitted domain. A valid Python key outside that domain is rejected. Ordinary Python export keeps unrestricted source-valid access.
 
 A **loop-enabled** package exposes only the reports selected at build time, with their declared parameters and output schemas. Check the full dependency closure of each report. It may include direct recursive methods outside scheduled regions. Those methods remain internal. The package has no public Cell lookup, graph inspection, ad hoc report construction or recursive fallback on an unknown report. An unrelated Cell outside all selected reports can remain unsupported.
 
@@ -303,7 +462,7 @@ For each required root, follow the entire path from decoding inputs to returning
 
 | Operation | Permitted implementation | Admission condition |
 |---|---|---|
-| Pure expression or recursive read | Generated C++ method, typed cache or explicit stack | Resolve all calls. Establish how evaluation terminates, which ranges it can access and how to handle memory exhaustion |
+| Pure expression or recursive read | Generated C++ host or CUDA device method, typed cache or explicit stack | Resolve all calls. Establish how evaluation terminates, which ranges it can access and how to handle memory exhaustion |
 | Verified traversal | Generated CPU loop or device kernel | Satisfy read and write dependencies and check bounds |
 | Immutable resource | Table, constant or index serialized at build time | Include every dependency in the key. The resource must remain valid after supported dashboard edits |
 | Dynamic input | Application data, caller-supplied arrays or native preparation module | Validate version, units, sizes, shapes, categories, calendar, missing values and ownership |
@@ -317,12 +476,14 @@ For dynamic selection from a finite set of functions, compile the allowed altern
 ### 6.2. Package contents
 
 - **Model library.** Provide a C header with opaque handles and fixed-width numeric types, a shared library for the target platform and, where useful, a static library and thin C++ RAII wrapper. Keep internal classes and STL containers behind the ABI.
-- **Standalone executable.** Link the same model object code with argument parsing, file or stream handling and diagnostic exit codes. Do not start a server or interpreter by default. Build Linux and Windows artifacts separately. Python independence and fully static system linkage are separate properties.
+- **Standalone executable.** Link the same model object code with argument parsing, file or stream handling and diagnostic exit codes. Do not start a server or interpreter by default. Build each target artifact separately from the same sources. Python independence and fully static system linkage are separate properties.
 - **Resources.** Include the applicable Cell signatures or report schemas, input schemas, units, axis IDs, category codes, table data, provider versions, precision choices, required libraries and licenses. Ship a ready-to-use directory. A fixed book may justify embedding resources in a single executable.
 - **Manifest.** Record the execution contract and IDs for the model, program, plan, specialization, ABI and platform. Specify required CPU instructions, floating-point settings, size limits and accelerator requirements. Check the exact type and position of each field, even if the total byte count matches.
 - **Developer kit.** Supply the generator version, a CMake project or equivalent, build commands, an embedding example, a test book, expected results and a mapping from errors to source locations. Keep these tools out of the production process.
 
-The proposed first target is Linux x86-64 with C++17. Validate Windows x64 DLL and EXE builds before declaring the interface stable. Add other platforms as they pass qualification.
+**One implementation for Windows, Linux and macOS.** The compiler must run natively on all three systems. Use one compiler, one set of generated ISO C++17 sources and one CPU runtime. Do not introduce OS-specific implementations or select algorithms, formulas, cache semantics, scheduling or numerical behavior by operating system. Use standard language and library facilities. Keep toolchain selection, compiler flags, packaging and test launch commands in build and test configuration. Rebuild binaries for each target from the same sources. Include the toolchain, target ABI, macro definitions, language level and floating-point flags in the native build identity.
+
+Use native Windows x64 with MSVC C++17 and precompiled CUDA on the development laptop. Evaluate C++23 views in host clients and optional C++17-compatible multidimensional views separately. Keep the C boundary stable and the CPU-only client independent of CUDA.
 
 ### 6.3. API lifecycle
 
@@ -333,7 +494,7 @@ The following names are provisional. Exercise the contract from two independent 
 | `open` and `describe` | Open a package and return the ABI version, execution contract and applicable schemas. Reject incompatible builds or resources |
 | `bind` | Create an immutable book. Borrow buffers only when the owner remains alive explicitly. Offer a copy for short-lived input |
 | `prepare` | Bind static tables, indices and market arrays. Several isolated sessions may share one book |
-| `cell` · recursive only | Resolve a Space path, ItemSpace keys, Cell name and arguments. Evaluate any valid Cell on demand and return its typed result. No report registration is required |
+| `cell` · recursive only | Resolve a Space path, ItemSpace keys, Cell name and arguments. Evaluate any admitted Cell on demand and return its typed result. No report registration is required |
 | `run` · loop-enabled only | Accept a selected report ID and validate its declared parameters, such as rows, dates or scenario. Check book and request versions, work budget and output sink. Return the declared report or a structured error |
 | `cancel` | Check cancellation between work blocks and major phases. A running GPU kernel may finish with its late result discarded |
 | `release` | Release the result, session, book and model while accounting for in-flight calls. Memory is freed by the side that allocated it |
@@ -400,6 +561,23 @@ Compare FP64 and FP32 separately. Use FP64 as the financial reference. Qualify F
 
 On the RTX 3070, synchronize before stopping each relevant timer. Measure execution on resident data, both transfer directions, end-to-end request time and a repeated scenario change. Separate context warmup. Check individual rows and totals. Exercise sizes 0, 1, 31, 32, 33, 127, 128 and 129, a partial final batch, the full portfolio and exhaustion of the configured memory budget. When the caller explicitly selects the GPU, report any inability to launch to both the caller and the checker. Never silently substitute the CPU. Device execution preserves the same report boundary as the corresponding CPU package.
 
+### 7.3. Recursive C++ execution on CUDA
+
+The recursive GPU package exposes the same `cell` operation as the CPU package. A caller can supply a single receiver, ItemSpace keys, Cell and arguments after preparation. No predefined report, known key set, minimum batch size or sample is required. Preserve the live model's conditional demand, inheritance, return type and errors. Neither tracing nor Cell assignment is available. Keep `cell` absent from every report-only binding even when its private implementation uses these methods.
+
+Resolve native closure for **every** Cell, including dynamically selected callees, on the C++ host and device together. Record placement and required capabilities for each region. The host can validate requests, resolve keys, marshal inputs, control demand and publish results. For an explicitly device-required calculation, require its promised arithmetic to execute on the GPU. Reject incomplete required coverage at preparation. Distinguish an explicitly declared split between host and device from a fully device-evaluated formula graph. Never silently route an unsupported query to Python, omit it from the model or convert a requested GPU run into a CPU run. Test the standalone CPU package on a machine without CUDA libraries.
+
+| Experiment | Where the recursion runs | Evidence and cost to test |
+|---|---|---|
+| Device-side evaluation | Dispatch a typed root on the device. A device method follows dependent Cell calls and memoizes completed values. Compare direct device calls with an explicit device stack where depth or storage requires it | Verify nested device evaluations and the selected branch. Measure stack depth, bytes per active request, local-memory spills, divergence and occupancy. Reject an unsafe depth or insufficient storage before publishing any result |
+| Host-driven GPU batching | Generated C++ follows the demand graph. Group ready independent coordinates by device operation, launch even a singleton, then resume dependent calls after their results complete | Verify both host continuations and device-produced values. Count launches, synchronization points, transferred bytes, host scheduling time and batch waiting. Preserve request order and error identity |
+
+Use the same logical queries, input versions and precision for both experiments and the direct CPU control. A batch is an internal scheduling choice. Never wait for a second caller to make progress. Keep incomplete coordinates private and prevent duplicate writers. Invalidate cached values when their inputs change. On device loss, cancellation or exhausted workspace, return the corresponding error and leave the previous published revision intact. Reuse of an earlier answer is a cache test and cannot demonstrate a device launch.
+
+**Acceptance probes.** With profiling off and with only key 0 sampled, query the [M1 fixture](M1_EXPERIMENT.md) at unseen Derived key 7. In fresh sessions request `pv(0)`, inherited `fee(1)` and unrelated `audit(2)`. Verify each device result against the live model and independent arithmetic. Repeat in reordered groups with duplicate keys and after rebinding growth. Check the zero-horizon branch never touches a fee. Reject invalid keys, tracing and overwrites, and confirm unchanged valid results afterward. Exercise the same requests through the native ABI and CLI. Deny all three arbitrary queries in the report-only artifact, including after warming its fee cache.
+
+Record the planned and observed route, root and region identifiers, cold or cached status, device launches, completed coordinates and which values the caller consumed. Synchronize before reading results. Disable the required kernel and require a diagnostic rather than a successful CPU answer. Compare cold single-query latency, warm misses, hits and independent batches separately, including host work, VRAM and both timers. A launch alone cannot establish that the device produced the returned value. Retain both strategies as experiments until correctness and full-workload cost justify a selection.
+
 ## 8. Nested projections, DV01 and feedback
 
 ### 8.1. Expressing nested work through reusable tasks
@@ -414,7 +592,7 @@ The author declares the parent projection, selected dates, named output state an
 | Narrow report | Year 1 and the 5Y node. Two valuations per policy, 14 PVs, when the outer request proves these sufficient. Compare with the corresponding slice of the full matrix |
 | Full report | 3 base PVs, 21 DV01 values, 21 CS01 values, 1,440 inner base cash flows, 36 actual cash flows and 189 state fields. Check all 1,710 values and separately verify the 168 PVs |
 
-The model defines the sign of sensitivities, weights, CS01 calculation and shock sets. Test for state leakage by moving the base scenario to the end, changing curves and weights, injecting a failure midway and returning to the original book. Prepare market data once per complete key of relevant factors. Include policy or state in the key when either influences market preparation. Retain only the state needed to produce the selected outputs. A full backward series can require more memory than a reduction to one PV.
+The model defines the sign of sensitivities, weights, CS01 calculation and shock sets. Pool flows before revaluation only with compatible weights per date and key and a permitted reduction law. Move the base key last and change the second policy's weights alone. Require correct individual valuation or refuse unsupported pooling before work. Test for state leakage by moving the base scenario to the end, changing curves and weights, injecting a failure midway and returning to the original book. Prepare market data once per complete key of relevant factors. Include policy or state in the key when either influences market preparation. Retain only the state needed to produce the selected outputs. A full backward series can require more memory than a reduction to one PV.
 
 Qualify Fumito's dynamic version, version X with prepared references, the 42,000-projection Direct workload and the native pilot schedules separately. Their dimensions, dates, shocks and outputs differ. Speedups do not transfer across these workloads. In particular, a large-shock test cannot establish the accuracy of a one-basis-point sensitivity.
 
@@ -426,7 +604,13 @@ Exercise two strategy variants, the rule that a later cash flow cannot cover an 
 
 ## 9. Operations, diagnostics and reliability
 
-**Numerical policy.** For valid inputs the standard SEC check is elementwise `abs(x-ref) ≤ 1e-6 + 1e-10 × abs(ref)`. Preserve the stricter `3e-8 + 1e-10 × abs(ref)` bound in the three earlier pilots that used it. For Fumito's original DV01 workload check all 1,710 values with absolute error at most `3e-9`. Fix absolute and relative tolerances for scaled totals in advance. Set a separate error bound for the sensitivity itself near zero. FP32 requires a model-specific validation profile, for example independent checks of transitions and sensitivities against FP64. Reject nonfinite active values. Deliberately corrupt one value, the ordering, a mask and a discrete decision in separate tests and confirm that each test fails.
+### Numerical acceptance
+
+**Owner decision.** Judge every financial quantity against its independent reference within the agreed precision for that case, output and scale. Use the declared absolute, relative or aggregate rule. Differences inside the bound pass even if the floating-point bits differ. Binary identity and output hashes establish provenance and can help investigate a discrepancy. They do not determine numerical acceptance. When a required profile is undecided, record the observed errors and leave the claim blocked.
+
+Keep exact checks for identities, ordered keys, domains, masks, discrete transitions and publication on success or failure. Check sensitivities directly. Agreement of two liability totals cannot establish agreement of their difference.
+
+**Numerical policy.** For valid inputs the standard SEC check is elementwise `abs(x-ref) ≤ 1e-6 + 1e-10 × abs(ref)`. Preserve the stricter `3e-8 + 1e-10 × abs(ref)` bound in the three earlier pilots that used it. For Fumito's original DV01 workload check all 1,710 values with absolute error at most `3e-9`. Fix absolute and relative tolerances for scaled totals in advance. Set a separate error bound for the sensitivity itself near zero. FP32 requires a model-specific validation profile, for example independent checks of transitions and sensitivities against FP64. Reject nonfinite active values. Check fallible operations at their point of demand, preserving source evaluation order within a row. A later finite value can mask an earlier invalid division. Exercise the identical expression under an inactive guard. Deliberately corrupt one value, the ordering, a mask and a discrete decision in separate tests and confirm that each test fails.
 
 **Diagnostics.** Provide a short human-readable message and a structured record. Include schema version, model, request, receiver path, formula and line, coordinates, basis for type and scheduling decisions, required and actual execution paths, rejection reason, bytes transferred, repeat counts and phase times. Count consumption of individual outputs to catch a benchmark that invokes the fast kernel and returns an answer from the slow path. Retain aggregates by default. Compiler diagnostics and performance counters do not expose runtime predecessor or successor graphs. Keep real policy data out of public logs and demonstrations.
 
@@ -438,11 +622,11 @@ Exercise two strategy variants, the rule that a later cash flow cannot cover an 
 
 | Decision | Why test it now | Evidence that would change the design |
 |---|---|---|
-| Derive direct C++ methods and loops from one representation | Independent addressing rules tend to diverge | If the direct call loses speed, isolate wrapper cost and test a different adapter |
+| Derive direct C++ methods and loops from one representation | Independent addressing rules tend to diverge | Generate one typed operation in the retained worker. Verify the linked reads and first failure, vary the inputs and compare the unchanged work |
 | Share partial results through memory | Duplicate computation can erase gains even when isolated blocks are fast | If handoff dominates, enlarge the scheduled region and keep ordinary calls outside it |
 | Use explicit bounds and a compact declaration language | A single sample cannot establish every required fact | Add an inference rule only for a recurring case, validate it on an unseen model and demonstrate that it removes a costlier manual mechanism |
 | Provide a library, CLI and GPU path from the start | Discovering a Python dependency late can force changes to input formats and APIs | If changing a rate or another supported input requires Python, fix the boundary before expanding coverage |
-| Preserve distinct recursive and report-only interfaces | A shared implementation can accidentally hide a valid Cell or expose a private intermediate | Require independent tests of arbitrary recursive Cell access and rejection of undeclared report requests on every delivery target |
+| Preserve distinct recursive and report-only interfaces | A shared implementation can accidentally hide a valid Cell or expose a private intermediate | Require independent tests of unrestricted ordinary Python calls, bounded recursive calls and rejection of undeclared report requests on every delivery target |
 | Keep full prototypes as independent mandatory controls | A weak intermediate baseline can hide loss of an original advantage | A failing mandatory case blocks promotion. Changes to tolerances and inventories require a separate owner decision |
 
 These decisions establish component responsibilities and observable behavior. Select concrete data structures and the amount of reuse through measurements on complete prototypes. Continue with the [implementation and qualification plan](MILESTONES.md) and [development workflow](DEVELOPMENT.md).

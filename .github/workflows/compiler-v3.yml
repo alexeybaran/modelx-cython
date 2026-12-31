@@ -1,0 +1,126 @@
+name: Compiler v3 functional checks
+on:
+  pull_request:
+    paths: ["compiler-v3/**", ".github/workflows/compiler-v3.yml"]
+  push:
+    branches: ["codex/compiler-v3", "codex/compiler-v3-upstream"]
+  workflow_dispatch:
+    inputs:
+      macos:
+        type: boolean
+        description: Run the separate macOS matrix when runners are available
+        default: false
+permissions:
+  contents: read
+jobs:
+  inventory:
+    runs-on: ubuntu-latest
+    outputs:
+      selected: ${{ steps.plan.outputs.selected }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: plan
+        run: echo "selected=$(python3 compiler-v3/upstream.py matrix ${{ inputs.macos && 'macos' || 'standard' }})" >> "$GITHUB_OUTPUT"
+  upstream:
+    needs: inventory
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.inventory.outputs.selected) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - run: python compiler-v3/upstream.py ${{ matrix.suite }} ${{ matrix.python }}
+  smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - working-directory: compiler-v3
+        run: |
+          python3 -B -m unittest discover -s gate
+          bash native/check.sh "$RUNNER_TEMP/probe"
+          node native/web/check.mjs "$RUNNER_TEMP/probe/dashboard"
+          node native/check-access.mjs "$RUNNER_TEMP/probe"
+          bash native/static-check.sh
+  m1-functional:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      MX_PORTABLE_CYTHON: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - working-directory: compiler-v3
+        run: |
+          mx=$(python -B -c 'from upstream import MX; print(MX)')
+          python -m pip install "modelx @ git+https://github.com/fumitoh/modelx.git@$mx" Cython==3.3.2 setuptools islpy==2026.2.2
+          python -B -m unittest discover -s m1 -t .
+          python -B -m m1.cy_build "$RUNNER_TEMP/extensions"
+          python -B -m m1.cy_test "$RUNNER_TEMP/extensions" --bindings
+  m1-windows-cpu:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - working-directory: compiler-v3
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          & (Join-Path $vs 'Common7/Tools/Launch-VsDevShell.ps1') -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+
+          $mx = python -B -c 'from upstream import MX; print(MX)'
+          python -m pip install "modelx @ git+https://github.com/fumitoh/modelx.git@$mx" Cython==3.3.2 setuptools
+          python -B -m unittest discover -s gate
+          python -B -m unittest m1.test_cpp m1.test_results m1.test_program
+          python -B -m unittest m1.test_resolved
+          python -B -m m1.cy_build "$env:RUNNER_TEMP/extensions"
+          python -B -m m1.cy_test "$env:RUNNER_TEMP/extensions" --bindings
+
+          $control = Join-Path $env:RUNNER_TEMP 'probe'
+          & ./native/check.ps1 $control
+          $builds = @($control)
+          foreach ($mode in 'unprofiled', 'profiled') {
+            $generated = Join-Path $env:RUNNER_TEMP "generated-$mode"
+            $options = @()
+            if ($mode -eq 'profiled') { $options += '--profile' }
+            python -B -m m1 cpp report $generated @options
+            $bin = Join-Path $generated 'build'
+            & (Join-Path $generated 'check.ps1') $bin
+            $builds += $bin
+          }
+
+          $node = (Get-Command node.exe).Source
+          $env:Path = Join-Path $env:SystemRoot 'System32'
+          foreach ($bin in $builds) {
+            & $node native/web/check.mjs (Join-Path $bin 'dashboard.exe')
+            & $node native/check-access.mjs $bin
+          }

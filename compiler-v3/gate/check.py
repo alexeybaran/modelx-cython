@@ -31,6 +31,31 @@ def positive(x):
     return type(x) in (int, float) and math.isfinite(x) and x > 0
 
 
+POC7_REVISION = "04ed423a047a0e8154727513223024a58da04fbe"
+POC7_BOOKS = (
+    ("myga", "myga-base", 11200, 16),
+    ("va", "base-2", 6647, 20),
+    ("ulsg", "ulsg-base", 9000, 15),
+)
+
+
+def require_poc7(cases):
+    seen = set()
+    required = set()
+    for model, variant, n, outputs in POC7_BOOKS:
+        name = f"cpp_cpu/poc7/P/{model}/{variant}/fp64/policies/{n}"
+        required.add(name)
+        c = cases.get(name, {})
+        expected = dict(control="cpp_cpu", precision="fp64", unit="policies", n=n,
+                        revision=POC7_REVISION, outputs=outputs, route="P")
+        require(all(c.get(k) == v for k, v in expected.items()), f"Missing or changed {name}")
+        require(type(c["outputs"]) is int and digest(c.get("work")) and c["work"] not in seen,
+                f"Invalid work or output count {name}")
+        seen.add(c["work"])
+    require({k for k in cases if k.startswith("cpp_cpu/poc7/")} == required,
+            "Expected one PoC 7 base per product")
+
+
 def collect(inventory, plan, run):
     kind = inventory["kind"]
     require(kind in ("measured", "synthetic") and run["kind"] == kind, "Evidence kind mismatch")
@@ -39,6 +64,8 @@ def collect(inventory, plan, run):
             set(cases) == set(plan["cases"]) and digest(plan["host"]), "Case mismatch or missing host")
     require({(c["control"], c["precision"]) for c in cases.values()} == REQUIRED,
             "Incomplete or unknown prototype/precision matrix")
+    if kind == "measured":
+        require_poc7(cases)
     groups, receipts = {}, set()
     for name, c in cases.items():
         require(all(isinstance(v, str) and v and v == v.strip() for v in (name, c["unit"])) and

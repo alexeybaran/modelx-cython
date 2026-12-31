@@ -9,7 +9,7 @@ double pv(const double *fee, uint32_t months) noexcept {
     return (*fee + pv(fee + 1, months - 1)) / 1.002;
 }
 
-double policy(mx_row_v1 row, double growth) noexcept {
+double policy(const mx_row_v1 &row, double growth) noexcept {
     double fee[MX_MONTHS];
     double balance = row.opening;
     for (uint32_t t = 0; t < row.months; ++t) {
@@ -42,7 +42,7 @@ extern "C" int mx_project_v1(const mx_request_v1 *q, mx_result_v1 *out) {
             #pragma omp single
             team = omp_get_num_threads();
             #pragma omp for schedule(static)
-            for (uint32_t i = 0; i < n; ++i)
+            for (int i = 0; i < static_cast<int>(n); ++i)
                 pending[i] = policy(q->rows[i], q->growth);
         }
     }

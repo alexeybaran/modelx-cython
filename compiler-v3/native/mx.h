@@ -24,6 +24,8 @@ enum { MX_ROWS = 1024, MX_MONTHS = 120 };
 #ifdef __cplusplus
 extern "C"
 #endif
+#ifndef _WIN32
 __attribute__((visibility("default")))
+#endif
 int mx_project_v1(const mx_request_v1 *q, mx_result_v1 *out);
 #endif
