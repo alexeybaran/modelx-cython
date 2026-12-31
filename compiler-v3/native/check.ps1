@@ -26,7 +26,15 @@ function Read-NativeSmokeOutput([string]$Program, [string[]]$InputLines) {
     $start.RedirectStandardInput = $true
     $start.RedirectStandardOutput = $true
     $start.RedirectStandardError = $true
-    $process = [System.Diagnostics.Process]::Start($start)
+    # Windows PowerShell can inherit UTF-8 with a preamble from the runner.
+    # The fixture protocol begins with a number and accepts plain ASCII.
+    $previousEncoding = [Console]::InputEncoding
+    try {
+        [Console]::InputEncoding = [Text.Encoding]::ASCII
+        $process = [System.Diagnostics.Process]::Start($start)
+    } finally {
+        [Console]::InputEncoding = $previousEncoding
+    }
     try {
         $stdout = $process.StandardOutput.ReadToEndAsync()
         $stderr = $process.StandardError.ReadToEndAsync()
